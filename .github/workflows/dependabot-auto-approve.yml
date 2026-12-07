@@ -125,9 +125,8 @@ jobs:
           set -euo pipefail
           marker='<!-- dependabot-major-review -->'
           # GraphQL logins drop the [bot] suffix; only the workflow's own bot counts.
-          if gh pr view "$PR_URL" --json comments \
-            --jq '.comments[] | select(.author.login == "github-actions") | .body' \
-            | grep -qF "$marker"; then
+          if grep -qF "$marker" < <(gh pr view "$PR_URL" --json comments \
+            --jq '.comments[] | select(.author.login == "github-actions") | .body'); then
             echo "Already commented on $PR_URL"
             exit 0
           fi
