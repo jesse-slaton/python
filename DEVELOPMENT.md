@@ -277,7 +277,19 @@ file uploaded after it, so the resolution is reproducible. To change a pin:
 
 `bash scripts/check-ci-locks-fresh.sh` (run in the Lint job and by the local
 gate) fails when a lock no longer matches a fresh resolution of its `.in`, and
-refuses to run with a uv other than the pinned one.
+refuses to run with a uv other than the pinned one. It resolves with
+`--prerelease disallow`, so a requirement that only a release newer than
+`EXCLUDE_NEWER` satisfies fails to resolve (advance `EXCLUDE_NEWER`) instead of
+silently locking a pre-release. Pre-release pins are not allowed in CI locks;
+pin a stable release instead.
+
+The Lint job's ruff comes from `lint.in`, while the test legs get the ruff that
+`test.lock` resolves, which comes from `update-catalog-fetcher/requirements-dev.txt`
+(included by `test.in`). A ruff bump there (or an `EXCLUDE_NEWER` advance that
+moves the resolved ruff) needs the matching `ruff==` bump in `lint.in`. The
+script fails when `lint.in`'s ruff differs from the one `test.lock` resolves.
+It does not check the root `requirements-dev.txt`'s ruff floor.
+
 Dependabot does not update these locks (see the comment in
 `.github/dependabot.yml`). The uv that runs the check is itself hash-pinned in
 `.github/ci-tools/lock-tools.lock`; regenerate it with the command in its header.
