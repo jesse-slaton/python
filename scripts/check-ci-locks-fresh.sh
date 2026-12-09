@@ -49,8 +49,12 @@ UV_BIN="${CI_LOCKS_UV:-uv}"
 # The one compile recipe. --universal emits environment markers so a single
 # lock serves every interpreter/OS CI uses (Linux 3.12 + 3.14, Windows 3.12);
 # --python-version 3.12 is the floor (root requires-python).
+# --prerelease disallow: without it, a requirement that only a release
+# uploaded after EXCLUDE_NEWER satisfies does not fail; uv silently falls back
+# to an older pre-release/dev build (#65 resolved httpx>=0.29.0 to 1.0.dev6).
+# With it, that case is a resolution failure naming the cutoff.
 UV_FLAGS=(pip compile --quiet --generate-hashes --universal --python-version 3.12
-  --exclude-newer "$EXCLUDE_NEWER"
+  --exclude-newer "$EXCLUDE_NEWER" --prerelease disallow
   --custom-compile-command "bash scripts/check-ci-locks-fresh.sh --write")
 
 mode="check"
@@ -113,7 +117,7 @@ for src in "${sources[@]}"; do
 
   # Always compile into a path that does not exist yet: no preference seeding.
   if ! "$UV_BIN" "${UV_FLAGS[@]}" "$src" -o "$tmp/$lock"; then
-    echo "::error file=$rel::uv could not resolve $src (exclude-newer $EXCLUDE_NEWER) -- see output above"
+    echo "::error file=$rel::uv could not resolve $src (exclude-newer $EXCLUDE_NEWER, pre-releases disallowed) -- see output above. Either (a) a requirement is only satisfied by a release uploaded after that cutoff: advance EXCLUDE_NEWER in scripts/check-ci-locks-fresh.sh and re-run with --write; or (b) a requirement pins a pre-release: pre-releases are disallowed by policy in CI locks, so change the pin to a stable release."
     failed=1
     continue
   fi
@@ -152,5 +156,57 @@ for src in "${sources[@]}"; do
   echo "::error file=$rel::$lock does not match a fresh resolution of $src at exclude-newer $EXCLUDE_NEWER. Committed-only pins: ${only_committed:-none}. Resolver's pins: ${only_fresh:-none} (if both are none, only hashes/annotations differ). Never edit a lock by hand: run scripts/check-ci-locks-fresh.sh --write and commit the .in and .lock together."
   failed=1
 done
+
+# Lint/test ruff parity: the Lint job runs the ruff pinned in lint.in, while
+# the test legs install the ruff that test.lock resolves. test.lock is compiled
+# from test.in, which includes update-catalog-fetcher/requirements-dev.txt (NOT
+# the root requirements-dev.txt, whose ruff floor this script does not check).
+# A ruff bump there (or an EXCLUDE_NEWER advance that moves it) must carry the
+# matching lint.in bump, or CI lints with a different ruff.
+# Runs in --write mode too, so a regenerate that leaves them apart fails.
+
+# Print the version of the single ruff==<version> line in $1 (case-insensitive,
+# optional whitespace around ==, CR stripped). Prints nothing and returns 1 when
+# there is not exactly one such line.
+ruff_pin() {
+  local lines
+  lines="$(tr -d '\r' <"$1" | grep -i -E '^[[:space:]]*ruff[[:space:]]*==' || true)"
+  if [ "$(printf '%s\n' "$lines" | grep -c .)" -ne 1 ]; then
+    return 1
+  fi
+  printf '%s\n' "$lines" | sed -E 's/^[[:space:]]*[Rr][Uu][Ff][Ff][[:space:]]*==[[:space:]]*([^ ;\\#]+).*/\1/'
+}
+
+if [ ! -f lint.in ] || [ ! -f test.lock ]; then
+  for f in lint.in test.lock; do
+    if [ ! -f "$f" ]; then
+      echo "::error file=.github/ci-requirements/$f::$f is missing, so the lint/test ruff parity check cannot run"
+    fi
+  done
+  failed=1
+else
+  parity_ok=1
+  lint_ruff=""
+  test_ruff=""
+  for f in lint.in test.lock; do
+    if ! v="$(ruff_pin "$f")" || [ -z "$v" ]; then
+      echo "::error file=.github/ci-requirements/$f::expected exactly one ruff==<version> line in $f (found zero or more than one)"
+      failed=1
+      parity_ok=0
+    elif [ "$f" = lint.in ]; then
+      lint_ruff="$v"
+    else
+      test_ruff="$v"
+    fi
+  done
+  if [ "$parity_ok" -eq 1 ]; then
+    if [ "$lint_ruff" != "$test_ruff" ]; then
+      echo "::error file=.github/ci-requirements/lint.in::lint.in pins ruff==$lint_ruff but test.lock (from update-catalog-fetcher/requirements-dev.txt via test.in) resolves ruff==$test_ruff. Set lint.in to ruff==$test_ruff, then run scripts/check-ci-locks-fresh.sh --write and commit the .in and .lock together."
+      failed=1
+    else
+      echo "ruff parity: lint.in and test.lock both use ruff==$lint_ruff"
+    fi
+  fi
+fi
 
 exit "$failed"
