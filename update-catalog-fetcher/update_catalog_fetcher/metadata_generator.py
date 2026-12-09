@@ -2,6 +2,7 @@
 
 import json
 import re
+from datetime import datetime
 from pathlib import Path
 
 from .models import TaniumDeployMetadata, WindowsUpdate, validate_kb
@@ -220,6 +221,7 @@ class MetadataGenerator:
         """
         if update.kb:
             validate_kb(update.kb)
+        generated_on = datetime.now()
 
         return f"""# {update.kb or "Windows Update"} - Tanium Deploy Package
 
@@ -284,5 +286,5 @@ To remove manually:
 
 This package was generated using `update-catalog-fetcher`.
 
-**Generated on**: {Path.ctime}
+**Generated on**: {generated_on.strftime("%Y-%m-%d")}
 """
