@@ -8,6 +8,7 @@ Built with Textual framework for async operations and rich UI.
 import argparse
 import asyncio
 import sys
+from typing import Any
 
 from textual.app import App, ComposeResult
 from textual.binding import Binding
@@ -86,7 +87,7 @@ class PackageManagerTUI(App):
         Binding("ctrl+r", "refresh", "Refresh"),
     ]
 
-    def __init__(self, *args, **kwargs) -> None:
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
         """Initialize the application."""
         super().__init__(*args, **kwargs)
         self.winget = WingetManager()
@@ -182,7 +183,7 @@ class PackageManagerTUI(App):
             return
 
         status_bar = self.query_one("#discover_status", StatusBar)
-        status_bar.set_loading(f"Searching for '{message.query}'...")
+        status_bar.show_loading(f"Searching for '{message.query}'...")
 
         try:
             packages = await self.winget.search(message.query)
@@ -223,7 +224,7 @@ class PackageManagerTUI(App):
             return
 
         status_bar = self.query_one("#discover_status", StatusBar)
-        status_bar.set_loading(f"Installing {len(selected)} package(s)...")
+        status_bar.show_loading(f"Installing {len(selected)} package(s)...")
 
         success_count = 0
         for pkg in selected:
@@ -247,7 +248,7 @@ class PackageManagerTUI(App):
             return
 
         status_bar = self.query_one("#updates_status", StatusBar)
-        status_bar.set_loading(f"Updating {len(selected)} package(s)...")
+        status_bar.show_loading(f"Updating {len(selected)} package(s)...")
 
         success_count = 0
         for pkg in selected:
@@ -272,7 +273,7 @@ class PackageManagerTUI(App):
             return
 
         status_bar = self.query_one("#updates_status", StatusBar)
-        status_bar.set_loading(f"Updating all {len(all_packages)} package(s)...")
+        status_bar.show_loading(f"Updating all {len(all_packages)} package(s)...")
 
         success_count = 0
         for pkg in all_packages:
@@ -299,7 +300,7 @@ class PackageManagerTUI(App):
             return
 
         status_bar = self.query_one("#installed_status", StatusBar)
-        status_bar.set_loading(f"Uninstalling {len(selected)} package(s)...")
+        status_bar.show_loading(f"Uninstalling {len(selected)} package(s)...")
 
         success_count = 0
         for pkg in selected:
@@ -322,7 +323,7 @@ class PackageManagerTUI(App):
             return
 
         status_bar = self.query_one("#updates_status", StatusBar)
-        status_bar.set_loading("Scanning for updates...")
+        status_bar.show_loading("Scanning for updates...")
 
         try:
             packages = await self.winget.get_updates()
@@ -337,7 +338,7 @@ class PackageManagerTUI(App):
             return
 
         status_bar = self.query_one("#installed_status", StatusBar)
-        status_bar.set_loading("Loading installed packages...")
+        status_bar.show_loading("Loading installed packages...")
 
         try:
             packages = await self.winget.get_installed()
