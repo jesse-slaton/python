@@ -8,6 +8,8 @@ from pathlib import Path
 
 import httpx
 
+from glyphs import status_mark
+
 
 class Updater:
     """Handle self-update operations."""
@@ -112,7 +114,7 @@ class Updater:
             # Replace with new version
             try:
                 shutil.copy2(new_exe_path, current_exe)
-                print("✓ Update applied successfully!")
+                print(f"{status_mark('ok')} Update applied successfully!")
                 print(f"Restart the application to use version {Updater.VERSION}")
 
                 # Clean up backup
@@ -142,7 +144,7 @@ class Updater:
         new_version = await Updater.check_for_updates()
 
         if not new_version:
-            print("✓ You are running the latest version")
+            print(f"{status_mark('ok')} You are running the latest version")
             return True
 
         print(f"New version available: {new_version}")
@@ -150,7 +152,7 @@ class Updater:
         # Download update
         update_file = await Updater.download_update(new_version)
         if not update_file:
-            print("❌ Failed to download update")
+            print(f"{status_mark('fail')} Failed to download update")
             return False
 
         # Apply update
@@ -158,7 +160,7 @@ class Updater:
             # Clean up downloaded file
             update_file.unlink()
             return True
-        print("❌ Failed to apply update")
+        print(f"{status_mark('fail')} Failed to apply update")
         return False
 
 

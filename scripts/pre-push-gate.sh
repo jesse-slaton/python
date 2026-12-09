@@ -6,8 +6,8 @@
 #   1. ruff check          -- lint (ruff version from .github/ci-requirements/lint.lock)
 #   2. ruff format --check -- formatting
 #   3. pre-commit          -- pre-commit run --all-files (gitleaks, typos, ...)
-#   4. pytest              -- update-catalog-fetcher suite, as the Test legs run
-#                             it; FAILS when 0 tests are collected (pytest exit 5)
+#   4. pytest              -- update-catalog-fetcher suite + repo-level tests/, as the Test legs run
+#                             them; FAILS when 0 tests are collected (pytest exit 5)
 #   5. bandit              -- same args as CI (-c pyproject.toml -r . -ll)
 #   6. pip-audit           -- all four requirements files, then every CI hash
 #                             lock (--disable-pip: exactly the pinned versions),
@@ -143,7 +143,7 @@ elif have uv; then
 else step_skip "pre-commit" "neither pre-commit nor uv installed"; fi
 
 echo ""
-echo "=== pytest (update-catalog-fetcher) ==="
+echo "=== pytest (update-catalog-fetcher + repo-level tests) ==="
 # pytest exits 5 when it collects no tests; that must fail the gate, as in CI.
 # fetcher_tests -- run the update-catalog-fetcher suite as the CI Test legs do.
 fetcher_tests() {
@@ -156,7 +156,13 @@ fetcher_tests() {
         else
             exit 127
         fi
-    )
+    ) || return $?
+    # Repo-level tests (scripts/, packagemanager-tui/glyphs.py); --cov addopts cleared as in CI.
+    if have uv; then
+        uv run --no-project --python "$PY" --with-requirements "$TEST_LOCK" -- python -m pytest tests -o addopts=""
+    else
+        python3 -m pytest tests -o addopts=""
+    fi
 }
 if have uv || { have python3 && python3 -c 'import pytest' 2>/dev/null; }; then
     run_step "pytest" fetcher_tests

@@ -126,6 +126,11 @@ jobs:
         working-directory: update-catalog-fetcher
         run: python -m pytest
 
+      # Repo-level tests (scripts/ and packagemanager-tui/glyphs.py). Coverage is
+      # not meaningful here, so the root addopts (--cov ...) are cleared.
+      - name: Pytest (repo-level tests)
+        run: python -m pytest tests -o addopts=""
+
   # Required check: `Test`. Summary of every leg; fails unless all succeeded.
   test:
     name: Test

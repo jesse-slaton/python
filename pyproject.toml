@@ -134,6 +134,11 @@ strict_equality = true
 module = "tests.*"
 disallow_untyped_defs = false
 
+[[tool.mypy.overrides]]
+# The typecheck lock does not install pytest (tests run from the test lock).
+module = "pytest"
+ignore_missing_imports = true
+
 [tool.bandit]
 exclude_dirs = ["tests", "venv", "env"]
 skips = []
