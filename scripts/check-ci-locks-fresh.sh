@@ -82,10 +82,22 @@ fi
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
+# strip_header FILE
+#   Print FILE from its first line that is neither empty nor a comment through
+#   EOF (drops uv's generated header so two compiles compare equal).
+# Arguments: $1 - lock file path.
+# Globals set: none. Prints to stdout.
+# Returns: awk's exit status (0 unless FILE cannot be read).
 strip_header() {
   awk 'started || ($0 != "" && $0 !~ /^#/) { started = 1; print }' "$1"
 }
 
+# pins FILE
+#   Print the sorted, de-duplicated `name==version` pins in FILE, one per line
+#   (hashes, markers and annotations dropped), for a readable pin diff.
+# Arguments: $1 - lock file path.
+# Globals set: none. Prints to stdout.
+# Returns: 0 (no pins is an empty list, not an error).
 pins() {
   { grep -E '^[A-Za-z0-9][A-Za-z0-9._-]*==' "$1" || true; } | sed -E 's/ .*//' | sort -u
 }

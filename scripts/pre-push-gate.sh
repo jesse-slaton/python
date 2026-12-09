@@ -55,11 +55,20 @@ export PYTHONDONTWRITEBYTECODE=1
 failed=()
 skipped=()
 
-# have CMD -- true when CMD is on PATH.
+# have CMD
+#   Test whether CMD is on PATH.
+# Arguments: $1 - command name.
+# Globals set: none.
+# Returns: 0 when found; non-zero otherwise.
 have() { command -v "$1" >/dev/null 2>&1; }
 
-# pin NAME LOCK -> "NAME==x.y.z" as pinned in hash lock LOCK; fails the gate
-# loudly if the pin cannot be read, rather than running an unpinned tool.
+# pin NAME LOCK
+#   Read the exact pin of package NAME from hash lock LOCK, so a tool never
+#   runs unpinned.
+# Arguments: $1 - package name; $2 - lock file path.
+# Globals set: none. Prints "NAME==x.y.z" on stdout (no newline).
+# Exit: exits the whole script with 1 (and a FAIL line on stderr) when the
+#   pin cannot be read; returns 0 otherwise.
 pin() {
     local line
     line="$(grep -oE "^${1}==[0-9][0-9A-Za-z.]*" "$2" | head -n1)" || true
@@ -70,23 +79,46 @@ pin() {
     printf '%s' "$line"
 }
 
-# step_ok / step_fail / step_skip -- print and record a step outcome.
+# step_ok
+#   Print the OK line for a step that passed.
+# Arguments: none. Globals set: none.
+# Returns: 0.
 step_ok() { echo "OK"; }
+
+# step_fail LABEL
+#   Print a FAIL line and record the step as failed.
+# Arguments: $1 - step label (may include the exit code).
+# Globals set: appends LABEL to failed.
+# Returns: 0.
 step_fail() { echo "FAIL: $1"; failed+=("$1"); }
+
+# step_skip NAME REASON
+#   Print a loud WARN line and record the step as skipped (it did not run).
+# Arguments: $1 - step name; $2 - why it could not run.
+# Globals set: appends NAME to skipped.
+# Returns: 0.
 step_skip() {
     echo "WARN: SKIP $1 -- $2 (this step did NOT run; install uv or the tool)"
     skipped+=("$1")
 }
 
-# run_step NAME COMMAND...  -- runs COMMAND, records the outcome, never aborts.
+# run_step NAME COMMAND...
+#   Run COMMAND and record its outcome; never aborts the gate.
+# Arguments: $1 - step name; $2... - the command and its arguments.
+# Globals set: via step_fail, appends to failed when COMMAND fails.
+# Returns: 0 (the outcome is recorded, not returned).
 run_step() {
     local name="$1"
     shift
     if "$@"; then step_ok; else step_fail "$name (exit $?)"; fi
 }
 
-# uvrun "<with args>" cmd... : uv run --no-project --python 3.12 <with args> -- cmd...
-# $1 is a space-separated list of requirement specs, each passed as --with.
+# uvrun SPECS CMD...
+#   Run CMD via `uv run --no-project --python $PY --with <spec>... -- CMD...`.
+# Arguments: $1 - space-separated requirement specs, each passed as --with;
+#   $2... - the command and its arguments.
+# Globals set: none (reads PY).
+# Returns: the exit status of uv run (that of CMD, or uv's own on failure).
 uvrun() {
     local specs="$1" args=() s
     shift
@@ -94,15 +126,26 @@ uvrun() {
     uv run --no-project --python "$PY" "${args[@]}" -- "$@"
 }
 
-# uvlock LOCK cmd... : uv run --no-project --python 3.12 --with-requirements LOCK -- cmd...
+# uvlock LOCK CMD...
+#   Run CMD via `uv run --no-project --python $PY --with-requirements LOCK -- CMD...`,
+#   i.e. with exactly the tools pinned in hash lock LOCK.
+# Arguments: $1 - lock file path; $2... - the command and its arguments.
+# Globals set: none (reads PY).
+# Returns: the exit status of uv run (that of CMD, or uv's own on failure).
 uvlock() {
     local lock="$1"
     shift
     uv run --no-project --python "$PY" --with-requirements "$lock" -- "$@"
 }
 
-# tool_run NAME LOCK CMD...  -- run CMD via uv (with hash lock LOCK) or from PATH.
-# Returns 127 (and prints nothing) only when the tool is unavailable both ways.
+# tool_run BIN LOCK CMD...
+#   Run CMD via uv with hash lock LOCK when uv is installed, else directly when
+#   BIN is on PATH.
+# Arguments: $1 - the tool's binary name; $2 - lock file path; $3... - the
+#   command and its arguments.
+# Globals set: none.
+# Returns: CMD's exit status; 127 (printing nothing) only when the tool is
+#   unavailable both ways.
 tool_run() {
     local bin="$1" lock="$2"
     shift 2
@@ -115,7 +158,11 @@ tool_run() {
     fi
 }
 
-# available TOOL -- true when TOOL can run via uv or from PATH.
+# available TOOL
+#   Test whether TOOL can run, via uv or from PATH.
+# Arguments: $1 - the tool's binary name.
+# Globals set: none.
+# Returns: 0 when uv or TOOL is on PATH; non-zero otherwise.
 available() { have uv || have "$1"; }
 
 RUFF="$(pin ruff "$LINT_LOCK")"
@@ -145,7 +192,13 @@ else step_skip "pre-commit" "neither pre-commit nor uv installed"; fi
 echo ""
 echo "=== pytest (update-catalog-fetcher) ==="
 # pytest exits 5 when it collects no tests; that must fail the gate, as in CI.
-# fetcher_tests -- run the update-catalog-fetcher suite as the CI Test legs do.
+# fetcher_tests
+#   Run the update-catalog-fetcher pytest suite as the CI Test legs do (in a
+#   subshell, from update-catalog-fetcher/).
+# Arguments: none.
+# Globals set: none.
+# Returns: pytest's exit status (5 when no tests are collected); 127 when
+#   neither uv nor a python3 with pytest is available.
 fetcher_tests() {
     (
         cd update-catalog-fetcher
@@ -176,7 +229,14 @@ echo "=== pip-audit ($PIPAUDIT) ==="
 # libpython, so ensurepip dies with SIGABRT), so prefer a system interpreter
 # >= 3.12 (e.g. Homebrew) and fall back to uv's managed 3.12 (fine on Linux).
 # Only the audit uses this; resolution of these pins does not depend on 3.12.
-# audit_all -- pip-audit every requirements file; nonzero if any audit fails.
+# audit_all
+#   pip-audit the four project requirements files, then every CI hash lock as
+#   pinned (--disable-pip --require-hashes). Every audit runs even after one
+#   fails.
+# Arguments: none.
+# Globals set: none (reads PY, SECURITY_LOCK, LOCKS, LOCK_TOOLS).
+# Returns: 0 when every audit passed; otherwise the exit status of the last
+#   audit that failed.
 audit_all() {
     local req rc=0 audit_py
     audit_py="$PY"
@@ -219,7 +279,13 @@ else step_skip "zizmor" "neither uvx nor zizmor on PATH"; fi
 
 echo ""
 echo "=== mypy ratchet ($MYPY) ==="
-# mypy_ratchet -- fail when mypy errors exceed MYPY_BASELINE from ci.yml.
+# mypy_ratchet
+#   Run mypy and compare its error count with MYPY_BASELINE read from ci.yml.
+#   mypy's own exit code is ignored; the count decides.
+# Arguments: none.
+# Globals set: none (reads CI_YML, TMP; writes $TMP/mypy.log).
+# Returns: 0 when the count is at or below the baseline; 1 when it is above,
+#   the baseline cannot be read, or mypy printed no result summary.
 mypy_ratchet() {
     local baseline log="$TMP/mypy.log" count
     baseline="$(grep -oE 'MYPY_BASELINE: "[0-9]+"' "$CI_YML" | head -n1 | grep -oE '[0-9]+')" || true
@@ -242,7 +308,11 @@ mypy_ratchet() {
         return 1
     fi
 }
-# mypy_cmd -- run mypy via uv, or from PATH when uv is absent.
+# mypy_cmd
+#   Run `mypy .` with the typecheck lock via uv, or from PATH when uv is absent.
+# Arguments: none.
+# Globals set: none (reads TYPECHECK_LOCK).
+# Returns: mypy's exit status.
 mypy_cmd() {
     if have uv; then
         uvlock "$TYPECHECK_LOCK" mypy .
