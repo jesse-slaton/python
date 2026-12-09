@@ -241,7 +241,7 @@ replace the shim). `bash scripts/check-hooks.sh` verifies the wiring. The hooks 
   skip switch; `PUSH_GATE` accepts only empty or `full`.
 
 The gate mirrors `.github/workflows/ci.yml` (ruff, pre-commit, fetcher pytest,
-bandit, pip-audit, zizmor, the mypy ratchet, actionlint, CI lock freshness). Run it by hand with:
+bandit, pip-audit, zizmor, mypy, actionlint, CI lock freshness). Run it by hand with:
 
 ```bash
 bash scripts/pre-push-gate.sh

@@ -33,7 +33,7 @@ class Updater:
                 response.raise_for_status()
                 data = response.json()
 
-                latest_version = data.get("tag_name", "").lstrip("v")
+                latest_version: str = data.get("tag_name", "").lstrip("v")
                 if latest_version and latest_version != Updater.VERSION:
                     return latest_version
 

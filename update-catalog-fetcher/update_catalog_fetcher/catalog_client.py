@@ -1,7 +1,7 @@
 """Client for interacting with Microsoft Update Catalog."""
 
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import datetime
 
 import requests
@@ -195,11 +195,13 @@ class UpdateCatalogClient:
 
         # Extract download URL using regex
         # Pattern matches URLs from various Microsoft download domains
-        url_pattern = r"https?://[a-zA-Z0-9\-\.]+\.?(download\.)?windowsupdate\.com/[^\s'\"]+"
-        matches = re.findall(url_pattern, response.text)
+        # The group must be non-capturing: re.findall() with a capturing group
+        # returns the group text, not the URL.
+        url_pattern = r"https?://[a-zA-Z0-9\-\.]+\.?(?:download\.)?windowsupdate\.com/[^\s'\"]+"
+        match = re.search(url_pattern, response.text)
 
-        if matches:
-            return matches[0]
+        if match:
+            return match.group(0)
 
         return None
 
@@ -207,7 +209,7 @@ class UpdateCatalogClient:
         self,
         update: WindowsUpdate,
         output_path: str,
-        progress_callback: callable | None = None,
+        progress_callback: Callable[[int, int], None] | None = None,
     ) -> str:
         """Download an update file.
 

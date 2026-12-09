@@ -22,8 +22,8 @@ if not results_table:
     print("Results table not found!")
     print("\nSearching for any table with 'update' in ID:")
     for table in soup.find_all("table"):
-        table_id = table.get("id", "")
-        if "update" in table_id.lower():
+        table_id = table.get("id")
+        if isinstance(table_id, str) and "update" in table_id.lower():
             print(f"Found table: {table_id}")
 else:
     print("Results table found!")
