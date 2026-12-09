@@ -230,8 +230,35 @@ This writes small shims into the clone's shared hooks directory
 (`git rev-parse --git-common-dir`/hooks). Each shim runs the checked-out
 worktree's `.githooks/<hook>` and refuses the commit or push when that branch has
 no such hook (a branch cut before the hooks existed: merge main into it).
-`core.hooksPath` must stay unset, and do not run `pre-commit install` (it would
-replace the shim). `bash scripts/check-hooks.sh` verifies the wiring. The hooks are:
+Do not run `pre-commit install` (it would replace the shim).
+`bash scripts/check-hooks.sh` verifies the wiring.
+
+`core.hooksPath` makes git run hooks from that directory INSTEAD of the shared
+one, so both scripts refuse it, with one exception: a chaining hooks directory
+(typically a global one, `git config --global core.hooksPath ~/.config/git/hooks`)
+whose `pre-commit`, `commit-msg` and `pre-push` each end by running
+`"$(git rev-parse --git-common-dir)/hooks/<name>"` with the same arguments (and,
+for `pre-push`, the same stdin) and exit with its status. For example:
+
+```sh
+#!/bin/sh
+# ... your own global checks ...
+repo_hooks="$(git rev-parse --git-common-dir)/hooks"
+[ -x "$repo_hooks/commit-msg" ] && exec "$repo_hooks/commit-msg" "$@"
+exit 0
+```
+
+The scripts do not read the hook text to decide this. They PROBE it: in a
+throwaway repository (with a linked worktree, so the common dir differs from the
+worktree's git dir) they place a sentinel hook in the shared hooks directory and
+run each of your hooks there, once with the sentinel passing and once failing.
+Your directory is accepted only if every hook ran the sentinel with git's
+arguments and input and passed its result through; otherwise both scripts fail,
+name the hook and the reason, and change nothing. A relative `core.hooksPath` is
+always refused (it names a different directory in each worktree). Note that the
+probe RUNS your global hooks, just as git does on every commit; keep them free
+of side effects outside the repository they run in. The scripts never change
+your global configuration.
 
 - `pre-commit`: runs the pre-commit framework's pre-commit hooks (gitleaks,
   typos, actionlint, whitespace). Warns and skips when `pre-commit` is not installed.
