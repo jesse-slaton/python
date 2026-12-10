@@ -299,6 +299,11 @@ FIND_EXEC = {"-exec", "-execdir", "-ok", "-okdir"}
 # hide a hook skip.
 MAX_SCRIPT_DEPTH = 8
 MAX_SCRIPT_CHECKS = 256
+# Characters of `$(` / backtick tails (see all_commands) read on one line,
+# nested scripts included; past it the line is denied like a too-deep one.
+# Real PR bodies in a `gh pr create --body "$(cat <<EOF ...)"` line read up
+# to about 0.1 M; 4 M (a 10 KB body with 700 backticks) parses in about 1 s.
+MAX_SUBST_CHARS = 4_000_000
 # A Windows executable suffix on a program name (`git.exe`, `GIT.EXE`, `git.cmd`).
 WINDOWS_SUFFIX = re.compile(r"\.(?:exe|cmd|bat)$")
 # Shell reserved words that can start a command segment before the command word.
@@ -1103,7 +1108,9 @@ def unquote_dollar(cmd: list[str]) -> list[str]:
     return [t.replace("$", "") for t in cmd if t != "$"]
 
 
-def all_commands(line: str, commands: list[list[str]] | None) -> list[list[str]]:
+def all_commands(
+    line: str, commands: list[list[str]] | None, budget: list[int]
+) -> list[list[str]] | None:
     """Every command rules 1 and 3 check in LINE, given its shlex split COMMANDS.
 
     An unparsable line takes the rough split. A heredoc line takes both: shlex
@@ -1112,15 +1119,23 @@ def all_commands(line: str, commands: list[list[str]] | None) -> list[list[str]]
     up to the end of the line, is read as commands too: that covers a
     substitution inside double quotes (`out="$(git commit -n)"`), which shlex
     keeps in one quoted word. Every addition fails toward deny.
+
+    Reading every tail costs work quadratic in the number of markers, so the
+    total tail length is charged to BUDGET[1] (characters, shared by the whole
+    recursion) BEFORE any tail is parsed; None when it would run out (the
+    caller denies, as for the nested-check budget). The result is a new list.
     """
-    if commands is None:
-        commands = rough_commands(line)
-    elif "\n" in line and HEREDOC.search(line):
-        commands = commands + rough_commands(line)
-    for start in SUBST.finditer(line):
-        tail = line[start.end() :]
-        commands = commands + (split_commands(tail) or rough_commands(tail))
-    return commands
+    result = rough_commands(line) if commands is None else list(commands)
+    if commands is not None and "\n" in line and HEREDOC.search(line):
+        result.extend(rough_commands(line))
+    starts = [m.end() for m in SUBST.finditer(line)]
+    budget[1] -= sum(len(line) - s for s in starts)
+    if budget[1] < 0:
+        return None
+    for start in starts:
+        tail = line[start:]
+        result.extend(split_commands(tail) or rough_commands(tail))
+    return result
 
 
 def shell_script(args: list[str]) -> str | None:
@@ -1485,7 +1500,7 @@ def check(line: str, depth: int = 0, budget: list[int] | None = None) -> str | N
     DEPTH is the nesting level and BUDGET (shared by the whole recursion) the
     number of checks left; past either cap the line is denied.
     """
-    budget = [MAX_SCRIPT_CHECKS] if budget is None else budget
+    budget = [MAX_SCRIPT_CHECKS, MAX_SUBST_CHARS] if budget is None else budget
     budget[0] -= 1
     if depth > MAX_SCRIPT_DEPTH or budget[0] < 0:
         return REASON_NESTED
@@ -1495,11 +1510,36 @@ def check(line: str, depth: int = 0, budget: list[int] | None = None) -> str | N
     commands = split_commands(line)
     if mentions_hookspath(line, commands):
         return REASON_HOOKSPATH
-    pending = all_commands(line, commands)
+    pending = all_commands(line, commands, budget)
+    if pending is None:
+        return REASON_NESTED
     env = line_env(pending)
     reason = check_scripts(env_scripts(env), depth, budget)
-    # `pending` grows while iterating: find -exec slices are appended.
-    for cmd in pending if reason is None else []:
+    return reason or check_pending(pending, env, depth, budget)
+
+
+def check_pending(pending: list[list[str]], env: Env, depth: int, budget: list[int]) -> str | None:
+    """Rules 1 and 3, and the scripts they run, for each simple command in PENDING.
+
+    `pending` grows while iterating: find -exec slices are appended. The
+    `$(` tails repeat the same commands many times over; each distinct
+    command is checked once, and a repeat is charged the budget its first
+    check used (its find -exec slices and every nested check), so the budget
+    runs out exactly where checking each repeat again would run it out.
+    """
+    seen: dict[tuple[str, ...], tuple[list[list[str]], int]] = {}
+    for cmd in pending:
+        key = tuple(cmd)
+        if key in seen:
+            runs, cost = seen[key]
+            budget[0] -= len(runs)
+            if budget[0] < 0:
+                return REASON_NESTED
+            pending.extend(runs)
+            budget[0] -= cost
+            if budget[0] < 0:
+                return REASON_NESTED
+            continue
         scripts, runs = nested_scripts(cmd)
         try:
             scripts = [*scripts, *git_scripts(cmd, env)]
@@ -1511,10 +1551,12 @@ def check(line: str, depth: int = 0, budget: list[int] | None = None) -> str | N
         if budget[0] < 0:
             return REASON_NESTED
         pending.extend(runs)
+        before = budget[0]
         reason = check_scripts(scripts, depth, budget) or check_git(cmd)
         if reason:
-            break
-    return reason
+            return reason
+        seen[key] = (runs, before - budget[0])
+    return None
 
 
 def check_scripts(scripts: list[str], depth: int, budget: list[int]) -> str | None:

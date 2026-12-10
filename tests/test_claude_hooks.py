@@ -15,6 +15,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from typing import Any
@@ -1451,6 +1452,20 @@ class GuardGitBypassTest(HookTestCase):
                 result = run_hook("guard_git_bypass.py", payload)
                 self.assertEqual(self.decision(result), "deny")
                 self.assertIn("nested", result.stdout)
+
+    def test_substitution_scan_is_bounded(self) -> None:
+        # CR-75-R7e: the `$(` / backtick tails are charged to a character
+        # budget BEFORE any is parsed, so thousands of markers are denied
+        # quickly (the nested message) instead of reparsed quadratically.
+        guard = load_hook("guard_git_bypass")
+        for line in ("echo " + "$(true) " * 5000, 'echo "' + "`true` " * 5000 + '"'):
+            with self.subTest(markers=line[:12]):
+                start = time.perf_counter()
+                self.assertEqual(guard.check(line), guard.REASON_NESTED)
+                self.assertLess(time.perf_counter() - start, 2.0)
+        # A few hundred markers still get the full scan, and are allowed.
+        self.assertIsNone(guard.check("echo " + "$(true) " * 200))
+        self.assertIsNotNone(guard.check("echo " + "$(true) " * 200 + "$(git commit -n)"))
 
     def test_config_option_denied_by_token_path(self) -> None:
         # CP-75-R3b: a git global -c / --config-env that sets core.hooksPath or an
