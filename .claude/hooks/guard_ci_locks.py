@@ -36,14 +36,21 @@ Gortex tools (`mcp__gortex__{edit,refactor}` and the plugin prefix
   not name, so it fails closed. Any unknown or missing `operation` fails closed.
 
 Legacy Gortex write tools (`edit_file`, `write_file`, `edit_symbol`,
-`batch_edit`, `apply_code_action`, `export_graph`, both prefixes): their
-schemas are not all confirmed, so every likely path field is checked: `path`,
-`file_path`, `file`, `source`, `destination`, `output_path` as files,
-`output_dir` as a directory, `id` as a symbol id, and the same fields in each
-`edits[]` / `changes[]` item. A call with no recognized field, a non-string
-field, an `id` with no file part, or an item with no path fails CLOSED
-(`export_graph` with no output field returns inline and is allowed).
-`dry_run` is not honored for them.
+`batch_edit`, `apply_code_action`, `export_graph`, `generate_docs`,
+`generate_wiki`, `generate_skill`, `move_symbol`, `scaffold`,
+`inline_symbol`, `safe_delete_symbol`, both prefixes): their schemas are not
+all confirmed, so every likely path field is checked: `path`, `file_path`,
+`file`, `source`, `destination`, `output_path`, `target_file` as files
+(`destination`, `output_path` and `target_file` also as directories, since
+each may name one), `output_dir` as a directory, `id` as a
+symbol id (the file before `::`; `scaffold`, `inline_symbol` and
+`safe_delete_symbol` write that file), and the same fields in each `edits[]`
+/ `changes[]` item. A call with no recognized field, a non-string field, an
+`id` with no file part, or an item with no path fails CLOSED (`export_graph`
+and the `generate_*` tools with no output field return inline and are
+allowed). `move_symbol` needs both `id` and `target_file`, and the three
+symbol-id tools need `id`: a missing one fails closed. `dry_run` is not
+honored for them.
 """
 
 from __future__ import annotations
@@ -67,17 +74,41 @@ LEGACY_TOOLS = (
     "batch_edit",
     "apply_code_action",
     "export_graph",
+    "generate_docs",
+    "generate_wiki",
+    "generate_skill",
+    "move_symbol",
+    "scaffold",
+    "inline_symbol",
+    "safe_delete_symbol",
 )
+# Legacy tools that return their output inline when no output field is set.
+INLINE_OK_TOOLS = {"export_graph", "generate_docs", "generate_wiki", "generate_skill"}
+# Legacy tools whose write target is in these fields: a missing one fails closed.
+LEGACY_REQUIRED = {
+    "move_symbol": ("id", "target_file"),
+    "scaffold": ("id",),
+    "inline_symbol": ("id",),
+    "safe_delete_symbol": ("id",),
+}
 GORTEX_TOOL = re.compile(
     rf"mcp__(?:plugin_gortex_)?gortex__(edit|refactor|{'|'.join(LEGACY_TOOLS)})"
 )
 # Legacy tools: fields that may name a written file, and batch item lists.
-LEGACY_FILE_KEYS = ("path", "file_path", "file", "output_path", "source", "destination")
+LEGACY_FILE_KEYS = (
+    "path",
+    "file_path",
+    "file",
+    "output_path",
+    "source",
+    "destination",
+    "target_file",
+)
 LEGACY_LIST_KEYS = ("edits", "changes")
 # A destination or output path may name a directory (move into it, write into
 # it), so it is checked as a file AND as a directory (any write into a lock
 # directory is denied).
-DIRECTORY_SHAPED_KEYS = ("destination", "output_path")
+DIRECTORY_SHAPED_KEYS = ("destination", "output_path", "target_file")
 REASON_REQUIREMENTS = (
     "{path} is a generated CI hash lock; never edit it by hand. Edit the matching "
     ".in source under .github/ci-requirements/ (or advance EXCLUDE_NEWER in "
@@ -218,12 +249,15 @@ def legacy_fields(obj: object, files: list[str], dirs: list[str]) -> bool:
 def legacy_targets(tool: str, args: dict[str, Any]) -> tuple[list[str], list[str]]:
     """(file paths, directories) a legacy Gortex write TOOL can write; fails closed.
 
-    The legacy schemas (edit_file, write_file, edit_symbol, batch_edit) are not
-    confirmed, so every likely path field is checked and a call with none
-    recognized raises Unknown. dry_run is not trusted here.
+    The legacy schemas are not all confirmed, so every likely path field is
+    checked and a call with none recognized raises Unknown (except the
+    INLINE_OK_TOOLS, which then return inline). dry_run is not trusted here.
     """
     files: list[str] = []
     dirs: list[str] = []
+    for key in LEGACY_REQUIRED.get(tool, ()):
+        if args.get(key) is None:
+            raise Unknown(f"{tool} without {key}")
     found = legacy_fields(args, files, dirs)
     for key in LEGACY_LIST_KEYS:
         items = args.get(key)
@@ -235,7 +269,7 @@ def legacy_targets(tool: str, args: dict[str, Any]) -> tuple[list[str], list[str
             if not legacy_fields(item, files, dirs):
                 raise Unknown(f"{key} item without a path")
         found = True
-    if not found and tool != "export_graph":
+    if not found and tool not in INLINE_OK_TOOLS:
         raise Unknown(f"{tool} without a recognized path field")
     return files, dirs
 

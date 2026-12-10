@@ -27,6 +27,14 @@ GORTEX_LEGACY_TOOLS = (
     "batch_edit",
     "apply_code_action",
     "export_graph",
+    # CG4-4: more disk-writing tools in the Gortex catalog.
+    "generate_docs",
+    "generate_wiki",
+    "generate_skill",
+    "move_symbol",
+    "scaffold",
+    "inline_symbol",
+    "safe_delete_symbol",
 )
 GORTEX_WRITE_TOOLS = tuple(
     f"{p}{t}" for p in GORTEX_PREFIXES for t in ("edit", "refactor", *GORTEX_LEGACY_TOOLS)
@@ -79,6 +87,9 @@ class SettingsTest(unittest.TestCase):
         git = [e for e in entries if "guard_git_bypass.py" in json.dumps(e["hooks"])]
         self.assertEqual(len(lock), 1)
         self.assertEqual([e["matcher"] for e in git], ["Bash"])
+        alternatives = lock[0]["matcher"].split("|")
+        self.assertEqual(len(alternatives), len(set(alternatives)), "duplicate alternative")
+        self.assertEqual(sorted(alternatives), sorted((*NATIVE_EDIT_TOOLS, *GORTEX_WRITE_TOOLS)))
         matcher = re.compile(lock[0]["matcher"])
         for tool in (*NATIVE_EDIT_TOOLS, *GORTEX_WRITE_TOOLS):
             with self.subTest(tool):
@@ -89,6 +100,8 @@ class SettingsTest(unittest.TestCase):
             "mcp__gortex__read",
             "mcp__gortex__search",
             "mcp__gortex__edit_memory",
+            "mcp__gortex__generate_docsx",
+            "mcp__gortex__get_symbol",
         ):
             with self.subTest(tool):
                 self.assertIsNone(matcher.fullmatch(tool), tool)
@@ -314,6 +327,26 @@ GORTEX_DENIED: list[tuple[str, dict[str, Any]]] = [
         "batch_edit",
         {"edits": [{"op": "move_file", "source": SRC, "destination": ".github/ci-tools"}]},
     ),
+    # CG4-4: generate_* output fields, move_symbol target_file (also a directory),
+    # and the symbol-id tools (the file before `::` in `id`).
+    ("generate_docs", {"output_path": REQ_LOCK}),
+    ("generate_docs", {"format": "json", "output_path": "/r/.github/ci-tools/"}),
+    ("generate_wiki", {"output_dir": ".github/ci-requirements"}),
+    ("generate_skill", {"directory": "scripts", "output_dir": ".github/ci-tools/sub"}),
+    ("move_symbol", {"id": f"python/{SRC}::f", "target_file": LOCK}),
+    ("move_symbol", {"id": f"python/{SRC}::f", "target_file": ".github/ci-requirements"}),
+    ("move_symbol", {"id": f"python/{LOCK}::f", "target_file": "pkg/b.go"}),
+    ("scaffold", {"id": f"python/{LOCK}::x", "new_name": "y"}),
+    ("inline_symbol", {"id": f"python/{REQ_LOCK}::x"}),
+    ("safe_delete_symbol", {"id": f"python/{LOCK}::x", "dry_run": False}),
+    # Fail closed: a required target missing, an id with no file part, a non-string.
+    ("move_symbol", {"id": f"python/{SRC}::f"}),
+    ("move_symbol", {"target_file": "pkg/b.go"}),
+    ("scaffold", {"new_name": "y"}),
+    ("inline_symbol", {"id": "no-file-part"}),
+    ("safe_delete_symbol", {}),
+    ("generate_docs", {"output_path": 3}),
+    ("generate_skill", {"output_dir": ["x"]}),
 ]
 GORTEX_ALLOWED: list[tuple[str, dict[str, Any]]] = [
     ("edit", {"operation": "file", "target": {"file": SRC}, "match": "a", "replacement": "b"}),
@@ -370,6 +403,17 @@ GORTEX_ALLOWED: list[tuple[str, dict[str, Any]]] = [
         "refactor",
         {"operation": "move", "target": {"symbol": f"python/{SRC}::f"}, "destination": ".github/"},
     ),
+    # CG4-4: the generate tools return inline with no output field.
+    ("generate_docs", {}),
+    ("generate_docs", {"format": "json", "output_path": "docs/living.md"}),
+    ("generate_wiki", {}),
+    ("generate_wiki", {"output_dir": "wiki"}),
+    ("generate_skill", {"directory": ".github/ci-tools"}),
+    ("generate_skill", {"directory": "scripts", "output_dir": ".gortex/generated-skills/s"}),
+    ("move_symbol", {"id": "python/a.go::F", "target_file": "pkg/b.go"}),
+    ("scaffold", {"id": f"python/{SRC}::f", "new_name": "g"}),
+    ("inline_symbol", {"id": "python/x.go::f"}),
+    ("safe_delete_symbol", {"id": f"python/{SRC}::f", "dry_run": False}),
 ]
 
 DENIED = [
