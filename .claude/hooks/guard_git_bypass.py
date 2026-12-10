@@ -12,9 +12,13 @@ does before splitting words (a continuation inside `hooksPath` hides nothing).
    such an abbreviation (for them -n is --dry-run / --no-stat and stays
    allowed). git is found at the start of a simple command,
    after shell reserved words (`{`, `!`, `if`, `then`, `do`, ...), redirections
-   (`>/dev/null`, `2>&1`) and NAME=VALUE prefixes, or anywhere after a wrapper
-   such as `env -i`, `sudo -u x`, `nice -n 5`, `timeout 60`, `coproc` or
-   `function`; `git-commit` counts too, and names match case-insensitively
+   (`>/dev/null`, `2>&1`) and NAME=VALUE prefixes, or after a wrapper such
+   as `env -i`, `sudo -u x`, `nice -n 5`, `timeout 60`, `coproc` or
+   `function`. Each wrapper's own options and their values are stepped over
+   (`sudo -u git git commit` runs the second git), and the first git word
+   after the wrapper is checked too; a wrapper option the guard does not know
+   makes it check every later word. `env -S` runs its value as a command
+   line, which is checked as a script. `git-commit` counts too, and names match case-insensitively
    on the basename (`/` or a backslash) without a .exe / .cmd / .bat suffix. Redirections between git and its
    subcommand are skipped as well. The text after every `$(` and backtick
    is checked as commands too, so a substitution inside double quotes
@@ -61,27 +65,197 @@ sys.path.insert(0, str(PurePath(__file__).parent))
 from _hookio import deny, read_input, tool_input
 
 SEPARATORS = {";", "&", "&&", "|", "||", "|&", "\n", "(", ")"}
-# Commands that run another command given in their arguments. Their own
-# options may take values, so git is searched for anywhere after them.
-WRAPPERS = {
-    "builtin",
-    "caffeinate",
-    "command",
-    "coproc",
-    "doas",
-    "env",
-    "exec",
-    "function",
-    "ionice",
-    "nice",
-    "nohup",
-    "stdbuf",
-    "sudo",
-    "taskset",
-    "time",
-    "timeout",
-    "xargs",
+
+
+class Opts:
+    """The options of a wrapper: how to step over them to the command it runs.
+
+    VALUE: short options whose value is the rest of the cluster or the next
+    token; ATTACHED: short options with an optional value that may only be
+    attached (`-hhost`); FLAGS: short options without a value. LONG_VALUE /
+    LONG_FLAGS: long options that take a value (`--user x`, `--user=x`) or not;
+    a long option with an optional value (`--preserve-env[=list]`) is a flag,
+    since its value can only be attached. OPERANDS: operands before the
+    command (timeout's duration, chrt's priority, taskset's mask). DIGITS: `-5`
+    is an option (nice's obsolete form). Built from the getopt strings of
+    sudo 1.9, doas, GNU coreutils 9 and BSD (macOS) env / time / xargs,
+    util-linux 2.40 (ionice, chrt, taskset) and bash builtins. Where the GNU
+    and BSD tools disagree on a letter, it is listed as taking a value; the
+    first-git-word scan kept in candidate_starts still covers a wrong guess.
+    """
+
+    def __init__(  # noqa: PLR0913 - one field per kind of option
+        self,
+        *,
+        value: str = "",
+        attached: str = "",
+        flags: str = "",
+        long_value: tuple[str, ...] = (),
+        long_flags: tuple[str, ...] = (),
+        operands: int = 0,
+        digits: bool = False,
+    ) -> None:
+        self.value = value
+        self.attached = attached
+        self.flags = flags
+        self.long = dict.fromkeys(long_value, True) | dict.fromkeys(long_flags, False)
+        self.operands = operands
+        self.digits = digits
+
+
+# Commands that run another command given in their arguments, with their
+# options. An option the table does not know (or a wrapper with no table,
+# None) makes the guard check every word after the wrapper instead (see
+# command_starts).
+WRAPPER_OPTIONS: dict[str, Opts | None] = {
+    "builtin": Opts(),
+    "caffeinate": Opts(value="tw", flags="dimsu"),
+    "command": Opts(flags="pvV"),
+    # coproc NAME and function NAME take a name, not a command: always scanned.
+    "coproc": None,
+    "doas": Opts(value="aCu", flags="Lns"),
+    "env": Opts(
+        value="aCLPSUu",
+        flags="0iv",
+        long_value=("argv0", "chdir", "split-string", "unset"),
+        long_flags=(
+            "block-signal",
+            "debug",
+            "default-signal",
+            "help",
+            "ignore-environment",
+            "ignore-signal",
+            "list-signal-handling",
+            "null",
+            "version",
+        ),
+    ),
+    "exec": Opts(value="a", flags="cl"),
+    "function": None,
+    "ionice": Opts(
+        value="cnpPu",
+        flags="tVh",
+        long_value=("class", "classdata", "pid", "pgid", "uid"),
+        long_flags=("ignore", "help", "version"),
+    ),
+    "nice": Opts(
+        value="n", long_value=("adjustment",), long_flags=("help", "version"), digits=True
+    ),
+    "nohup": Opts(long_flags=("help", "version")),
+    "stdbuf": Opts(
+        value="ioe", long_value=("input", "output", "error"), long_flags=("help", "version")
+    ),
+    "sudo": Opts(
+        value="aCcDgpRrTtUu",
+        attached="h",
+        flags="ABbEeHiKklNnPSsVv",
+        long_value=(
+            "auth-type",
+            "chdir",
+            "chroot",
+            "close-from",
+            "command-timeout",
+            "group",
+            "host",
+            "login-class",
+            "other-user",
+            "prompt",
+            "role",
+            "type",
+            "user",
+        ),
+        long_flags=(
+            "askpass",
+            "background",
+            "bell",
+            "edit",
+            "help",
+            "list",
+            "login",
+            "no-update",
+            "non-interactive",
+            "preserve-env",
+            "preserve-groups",
+            "remove-timestamp",
+            "reset-timestamp",
+            "set-home",
+            "shell",
+            "stdin",
+            "validate",
+            "version",
+        ),
+    ),
+    "taskset": Opts(
+        flags="acphV",
+        long_flags=("all-tasks", "cpu-list", "pid", "help", "version"),
+        operands=1,
+    ),
+    "chrt": Opts(
+        value="TPD",
+        flags="abdefimoprRvhV",
+        long_value=("sched-runtime", "sched-period", "sched-deadline"),
+        long_flags=(
+            "all-tasks",
+            "batch",
+            "deadline",
+            "ext",
+            "fifo",
+            "idle",
+            "max",
+            "other",
+            "pid",
+            "rr",
+            "reset-on-fork",
+            "verbose",
+            "help",
+            "version",
+        ),
+        operands=1,
+    ),
+    "time": Opts(
+        value="fo",
+        flags="ahlpqvV",
+        long_value=("format", "output"),
+        long_flags=("append", "help", "portability", "quiet", "verbose", "version"),
+    ),
+    "timeout": Opts(
+        value="ks",
+        flags="fpv",
+        long_value=("kill-after", "signal"),
+        long_flags=("foreground", "help", "preserve-status", "verbose", "version"),
+        operands=1,
+    ),
+    "xargs": Opts(
+        value="adEIJLnPRSs",
+        attached="eil",
+        flags="0oprtx",
+        long_value=(
+            "arg-file",
+            "delimiter",
+            "max-args",
+            "max-chars",
+            "max-procs",
+            "process-slot-var",
+        ),
+        long_flags=(
+            "eof",
+            "exit",
+            "help",
+            "interactive",
+            "max-lines",
+            "no-run-if-empty",
+            "null",
+            "open-tty",
+            "replace",
+            "show-limits",
+            "verbose",
+            "version",
+        ),
+    ),
 }
+WRAPPERS = set(WRAPPER_OPTIONS)
+# env options whose value is a command line env splits and runs (`env -S 'git commit -n'`).
+SPLIT_STRING = {"S", "split-string"}
 # Shells whose `-c` option takes a script to run (`busybox sh` counts too).
 SHELLS = {"sh", "bash", "rbash", "zsh", "dash", "ksh", "mksh", "ash", "yash"}
 # Commands that run text or arguments as commands: a shell -c script, eval, find -exec.
@@ -247,9 +421,8 @@ def skip_redirect(cmd: list[str], i: int) -> int:
     return i
 
 
-def skip_prefix(cmd: list[str]) -> int:
-    """Index of the command word: skips reserved words, NAME=VALUE and redirections."""
-    i = 0
+def skip_prefix(cmd: list[str], i: int = 0) -> int:
+    """Index of the command word from I: skips reserved words, NAME=VALUE and redirections."""
     while i < len(cmd):
         if cmd[i] in RESERVED or ("=" in cmd[i] and not cmd[i].startswith("-")):
             i += 1
@@ -259,6 +432,112 @@ def skip_prefix(cmd: list[str]) -> int:
             break
         i = j
     return i
+
+
+def long_option(opts: Opts, name: str) -> tuple[str, bool] | None:
+    """(full name, takes a value) of long option NAME, else None (unknown).
+
+    getopt_long accepts any unambiguous prefix (`--us` is `--user`); an
+    ambiguous or unknown one is None.
+    """
+    if name in opts.long:
+        return name, opts.long[name]
+    matches = [full for full in opts.long if full.startswith(name)]
+    return (matches[0], opts.long[matches[0]]) if name and len(matches) == 1 else None
+
+
+def skip_long_option(cmd: list[str], i: int, opts: Opts, split: list[str]) -> int | None:
+    """Index after the long option CMD[i] (and a separate value), None if unknown.
+
+    The value of env's `--split-string` is added to SPLIT.
+    """
+    name, eq, attached = cmd[i][2:].partition("=")
+    found = long_option(opts, name)
+    if found is None:
+        return None
+    full, takes_value = found
+    separate = takes_value and not eq
+    if full in SPLIT_STRING:
+        split.append((cmd[i + 1] if i + 1 < len(cmd) else "") if separate else attached)
+    return i + 2 if separate else i + 1
+
+
+def skip_short_cluster(cmd: list[str], i: int, opts: Opts, split: list[str]) -> int | None:
+    """Index after the short-option cluster CMD[i] (and a separate value), None if unknown.
+
+    The value of env's `-S` (a command line env splits and runs) is added to SPLIT.
+    """
+    body = cmd[i][1:]
+    for pos, ch in enumerate(body):
+        if ch in opts.value:
+            rest = body[pos + 1 :]
+            value = rest or (cmd[i + 1] if i + 1 < len(cmd) else "")
+            if ch in SPLIT_STRING:
+                split.append(value)
+            return i + 1 if rest else i + 2
+        if ch in opts.attached:
+            return i + 1
+        if ch not in opts.flags:
+            return None
+    return i + 1
+
+
+def skip_wrapper_options(cmd: list[str], i: int, opts: Opts, split: list[str]) -> int | None:
+    """Index of the command a wrapper runs, given its arguments from CMD[i].
+
+    Steps over the wrapper's options (with their values), `--`, redirections
+    and its operands. None when an option is not in OPTS: the caller then
+    falls back to checking every later word.
+    """
+    while i < len(cmd):
+        j = skip_redirect(cmd, i)
+        tok = cmd[i]
+        if j != i:
+            i = j
+        elif tok == "--":
+            i += 1
+            break
+        elif opts.digits and re.fullmatch(r"--?\d+", tok):
+            i += 1  # nice -5 / nice --5 (obsolete adjustment form)
+        elif tok.startswith("--"):
+            k = skip_long_option(cmd, i, opts, split)
+            if k is None:
+                return None
+            i = k
+        elif tok.startswith("-") and len(tok) > 1:
+            k = skip_short_cluster(cmd, i, opts, split)
+            if k is None:
+                return None
+            i = k
+        elif tok.startswith("-"):
+            return None  # a bare `-` (env: -i); read conservatively
+        else:
+            break
+    for _ in range(opts.operands):
+        i = skip_prefix(cmd, i) + 1
+    return i
+
+
+def command_starts(cmd: list[str], names: list[str]) -> tuple[list[int], list[str]]:
+    """(indexes where the command CMD runs may start, env -S command lines).
+
+    Normally one index: the command word after the prefix and any chain of
+    wrappers (`sudo -u git env -u x git ...`), each wrapper's own options and
+    their values stepped over (so `sudo -u git` runs the git AFTER the user
+    name). NAMES are the program names of CMD. When a wrapper has an option
+    its table does not know, or no table, every word after that wrapper is
+    returned: the conservative scan, a superset of checking the first git
+    word (fails toward deny).
+    """
+    split: list[str] = []
+    i = skip_prefix(cmd)
+    while i < len(cmd) and names[i] in WRAPPERS:
+        opts = WRAPPER_OPTIONS[names[i]]
+        j = skip_wrapper_options(cmd, i + 1, opts, split) if opts is not None else None
+        if j is None:
+            return list(range(i + 1, len(cmd))), split
+        i = skip_prefix(cmd, j)
+    return [i], split
 
 
 def join_continuations(line: str) -> str:
@@ -329,16 +608,46 @@ def is_git_name(name: str) -> bool:
     return name == "git" or (name.startswith("git-") and len(name) > len("git-"))
 
 
-def git_invocation(cmd: list[str]) -> tuple[str, list[str], list[str]] | None:
-    """For a git command return (subcommand, its args, the config keys it sets).
+def candidate_starts(cmd: list[str], names: list[str], wanted: set[str] | None) -> list[int]:
+    """Indexes in CMD where a command the guard checks may start, in order.
+
+    The parsed command word (see command_starts; every later word when a
+    wrapper option is unknown), plus, after a wrapper, the first word whose
+    name is WANTED (None: any git name). That first match is the scan this
+    guard used before wrapper options were parsed; keeping it means parsing
+    never checks less than that scan did.
+    """
+    starts, _ = command_starts(cmd, names)
+    first = skip_prefix(cmd)
+    if first < len(cmd) and names[first] in WRAPPERS:
+        later = range(first + 1, len(cmd))
+        if wanted is None:
+            legacy = next((j for j in later if is_git_name(names[j])), None)
+        else:
+            legacy = next((j for j in later if names[j] in wanted), None)
+        if legacy is not None and legacy not in starts:
+            starts = sorted([*starts, legacy])
+    return starts
+
+
+def git_invocations(cmd: list[str]) -> list[tuple[str, list[str], list[str]]]:
+    """Every git command CMD may run, as (subcommand, its args, the config keys it sets).
+
+    Usually at most one: the command word, after any wrappers and their
+    options (`sudo -u git git commit` runs the second git). See
+    candidate_starts for when more than one word is checked.
+    """
+    names = [program_name(t) for t in cmd]
+    found = (git_at(cmd, names, i) for i in candidate_starts(cmd, names, None))
+    return [f for f in found if f is not None]
+
+
+def git_at(cmd: list[str], names: list[str], i: int) -> tuple[str, list[str], list[str]] | None:
+    """For a git command word at CMD[i] return (subcommand, its args, the config keys it sets).
 
     The config keys come from the global options `-c key[=value]`,
     `-ckey=value` and `--config-env[=]key=ENV`. None for anything but git.
     """
-    names = [program_name(t) for t in cmd]
-    i = skip_prefix(cmd)
-    if i < len(cmd) and names[i] in WRAPPERS:
-        i = next((j for j in range(i, len(cmd)) if is_git_name(names[j])), len(cmd))
     if i >= len(cmd):
         return None
     if names[i] != "git" and is_git_name(names[i]):
@@ -569,15 +878,25 @@ def nested_scripts(cmd: list[str]) -> tuple[list[str], list[list[str]]]:
     """(script texts, token commands) that the simple command CMD runs itself.
 
     A shell (bare name or a path, also `busybox sh`) with `-c` runs its
-    script, `eval` runs its arguments joined by spaces, and `find` runs each
-    -exec / -execdir slice. The runner is the command word or, after a
-    wrapper (`env`, `sudo`, `nice`, `timeout`, `xargs`, ...), the first
-    runner name after it.
+    script, `eval` runs its arguments joined by spaces, `find` runs each
+    -exec / -execdir slice, and `env -S` / `--split-string` runs its value as
+    a command line. The runner is the command word, after any wrappers and
+    their options (`sudo -u bash bash -c ...` runs the second bash); see
+    candidate_starts for when more than one word is checked.
     """
-    names = [program_name(t.replace("$", "")) for t in cmd]
-    i = skip_prefix(cmd)
-    if i < len(cmd) and names[i] in WRAPPERS:
-        i = next((j for j in range(i + 1, len(cmd)) if names[j] in RUNNERS), len(cmd))
+    plain = [t.replace("$", "") for t in cmd]
+    names = [program_name(t) for t in plain]
+    scripts: list[str] = list(command_starts(plain, names)[1])
+    runs: list[list[str]] = []
+    for i in candidate_starts(plain, names, RUNNERS):
+        more_scripts, more_runs = runner_scripts(cmd, names, i)
+        scripts.extend(more_scripts)
+        runs.extend(more_runs)
+    return scripts, runs
+
+
+def runner_scripts(cmd: list[str], names: list[str], i: int) -> tuple[list[str], list[list[str]]]:
+    """(script texts, token commands) the runner whose name is at CMD[i] runs."""
     if i >= len(cmd):
         return [], []
     if names[i] == "busybox" and i + 1 < len(cmd) and names[i + 1] in SHELLS:
@@ -626,10 +945,15 @@ def check(line: str, depth: int = 0, budget: list[int] | None = None) -> str | N
 
 def check_git(cmd: list[str]) -> str | None:
     """Rules 1 and 3 for the simple command CMD: a deny reason, or None."""
-    found = git_invocation(unquote_dollar(cmd))
-    if found is None:
-        return None
-    sub, args, keys = found
+    for found in git_invocations(unquote_dollar(cmd)):
+        reason = check_invocation(*found)
+        if reason:
+            return reason
+    return None
+
+
+def check_invocation(sub: str, args: list[str], keys: list[str]) -> str | None:
+    """Rules 1 and 3 for one git invocation: subcommand SUB, ARGS, config KEYS it sets."""
     # Defense in depth for rule 2a: a `-c` / `--config-env` that sets
     # core.hooksPath or an include is denied from the tokens too.
     if any(is_hooks_key(k) for k in keys):

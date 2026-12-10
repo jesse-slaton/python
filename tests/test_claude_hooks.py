@@ -784,6 +784,34 @@ DENIED = [
     "/mnt/c/Program\\ Files/Git/cmd/git.exe commit -n -m x",
     "git.exe config core.autocrlf false",
     "git-commit.exe -n -m x",
+    # CP-75-R4a: a wrapper option value named git or bash is not the wrapped
+    # command. Each env / exec / xargs / time / bash -c row committed past a
+    # failing hook on real bash 5.3 and git 2.56.1; sudo needs a password and
+    # doas is not installed here, so those rows are by specification, as is
+    # the first timeout row (GNU timeout rejects the signal name `git`).
+    "sudo -u git git commit -n -m x",
+    "sudo -u bash bash -c 'git commit -n -m x'",
+    "sudo --user git git commit -n -m x",
+    "sudo --us git git commit -n -m x",
+    "sudo -nu git git commit -n -m x",
+    "sudo -u git -- git commit -n -m x",
+    "sudo -u git HOME=/x git commit --no-verify -m x",
+    "env -u git git commit -n -m x",
+    "env -u bash bash -c 'git commit -n -m x'",
+    "env -S 'git commit -n -m x'",
+    "env --split-string='git commit -n -m x'",
+    "timeout -s git 5 git commit -n -m x",
+    "timeout -k 1 -s KILL 5 git commit -n -m x",
+    "doas -u git git commit -n",
+    "exec -a git git commit -n -m x",
+    "echo git | xargs -I git git commit -n -m x",
+    "/usr/bin/time -o git git commit -n -m x",
+    "nice -n 5 env -u git git commit -n -m x",
+    "sudo -u git env -u git git commit -n -m x",
+    "stdbuf -o L nohup git commit -n -m x",
+    # An option the guard cannot read: every git word after the wrapper is checked.
+    "sudo --frobnicate git git commit -n -m x",
+    "sudo --frobnicate git commit -n -m x",
 ]
 ALLOWED = [
     "git commit -m 'skip with --no-verify -n later'",
@@ -907,6 +935,13 @@ ALLOWED = [
     "digit.exe -n",
     "'C:\\Tools\\legit.exe' commit -n",
     "git.exe config --get core.hooksPath",
+    # CP-75-R4a: a wrapped harmless git command stays allowed.
+    "sudo -u git git status",
+    "sudo git log -n 3",
+    "env -u git git log -n 3",
+    "exec -a git git status",
+    "env -S 'git log -n 3'",
+    "sudo -u bash bash -c 'git status'",
 ]
 
 

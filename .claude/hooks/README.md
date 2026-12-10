@@ -82,7 +82,13 @@ hides nothing from the text rule or the token rules.
    and their targets (`>/dev/null`, `2>&1`, `<f`, `&>log`, a bash `{fd}>x`), after `NAME=VALUE`
    prefixes, after any wrapper (`env`, `env -i`, `sudo -u x`, `nice -n 5`,
    `timeout 60`, `time`, `exec`, `command`, `coproc`, `function`, `xargs`,
-   ...; wrapper options are skipped by searching for the git word), inside a
+   `doas`, `stdbuf`, `ionice`, `chrt`, `taskset`, `nohup`, ...; each
+   wrapper's own options and their values are stepped over from a table of
+   its options, short and long, so `sudo -u git git commit -n`, `env -u git
+   git commit -n` and `xargs -I git git commit -n` check the git that runs,
+   not the option value; the first git word after the wrapper is checked as
+   well, and a wrapper option not in the table makes the guard check every
+   later word; `env -S '...'` / `--split-string` is checked as a script), inside a
    subshell or `<(...)`, inside a command substitution `$(...)` or backticks
    (also inside double quotes: `out="$(git commit -n)"`, `echo "`...`"`), and
    as `git-commit`. Program names match on the basename (`/` or `\`
