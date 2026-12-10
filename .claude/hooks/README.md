@@ -22,4 +22,6 @@ an unparsable line is allowed. It is conservative by design: it catches honest
 mistakes, not deliberate evasion (`bash -c '...'`, aliases, scripts). The
 server-side ruleset on main is the enforcement.
 
+Accepted gap: `GIT_CONFIG_GLOBAL` / `GIT_CONFIG_SYSTEM` pointing at another file (which could carry `core.hooksPath`) is not denied. The file's content cannot be inspected reliably from the command line (it may not exist yet, or be written by an earlier command), and denying every redirect would break legitimate scripted use such as isolated test configs.
+
 Tests: `tests/test_claude_hooks.py`. They run in CI through the repo-level `pytest tests` step added by the separate PR #73 (not yet merged, so until it lands CI does not run them); run locally with `python3 -m unittest tests.test_claude_hooks`.
