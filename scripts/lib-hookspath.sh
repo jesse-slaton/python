@@ -127,10 +127,12 @@ hookspath_run_bounded() {
 #   at all, then three updates of existing refs with main LAST. So a hook that
 #   forwards only the first ref, delegates only for main, only for new refs or
 #   only for short pushes, or skips origin, is caught. DIR/HOOK delegates only
-#   if, every time, it ran the sentinel with git's arguments (and, for
-#   pre-push, git's stdin byte for byte) unchanged, and its own exit status
-#   followed the sentinel's (0 on pass, non-zero on every failure). Each run is bounded by HOOKS_PROBE_TIMEOUT seconds
-#   (default 60); a run that does not finish in time is a refusal.
+#   if, every time, it ran the sentinel with git's arguments and git's stdin
+#   byte for byte (the ref list for pre-push, an empty stdin for pre-commit
+#   and commit-msg, as in real git) unchanged, and its own exit status
+#   followed the sentinel's (0 on pass, non-zero on every failure). Each run
+#   is bounded by HOOKS_PROBE_TIMEOUT seconds (default 60); a run that does
+#   not finish in time is a refusal.
 # Arguments: $1 - absolute hooks directory; $2 - hook name (pre-commit,
 #   commit-msg or pre-push); $3 - sandbox directory.
 # Globals read: HOOKS_PROBE_TIMEOUT (validated by hookspath_delegates).
@@ -173,7 +175,13 @@ refs/heads/main $commit refs/heads/main $parent"
         for want_rc in 0 1 2 3 127 128; do
             rm -f "$sb/ran" "$sb/out" "$sb/stdin.got"
             printf '%s\n' "$want_rc" >"$sb/rc"
-            printf '%s\n' "$stdin_data" >"$sb/stdin"
+            # git gives pre-commit and commit-msg an empty stdin, so those
+            # hooks get a zero-byte file; pre-push gets its ref list exactly.
+            if [ "$h" = pre-push ]; then
+                printf '%s\n' "$stdin_data" >"$sb/stdin"
+            else
+                : >"$sb/stdin"
+            fi
             got=0
             hookspath_run_bounded "${HOOKS_PROBE_TIMEOUT:-60}" "$sb" \
                 "$dir/$h" ${args[@]+"${args[@]}"} || got=$?
@@ -193,10 +201,10 @@ refs/heads/main $commit refs/heads/main $parent"
                 echo "  $dir/$h exited 0 although the repository's $h hook failed (it ignores the repo hook's result)" >&2
                 return 1
             fi
-            # pre-push input is compared byte for byte (blank lines and the
-            # final newline included); the other hooks get none from git.
-            if ! cmp -s "$sb/want" "$sb/out" ||
-                { [ "$h" = pre-push ] && ! cmp -s "$sb/stdin" "$sb/stdin.got"; }; then
+            # The input the repo hook saw is compared byte for byte with what
+            # git passed (blank lines and the final newline included); for
+            # the other hooks that is nothing, so injected input is caught.
+            if ! cmp -s "$sb/want" "$sb/out" || ! cmp -s "$sb/stdin" "$sb/stdin.got"; then
                 echo "  $dir/$h ran the repository's $h hook with different arguments or input than git passed" >&2
                 return 1
             fi
@@ -278,7 +286,7 @@ hookspath_delegates() {
 #!/bin/sh
 : >'$sb/ran'
 for a in "\$@"; do printf 'args:%s\n' "\$a"; done >'$sb/out'
-if [ '$h' = pre-push ]; then cat >'$sb/stdin.got'; fi
+cat >'$sb/stdin.got'
 exit "\$(cat '$sb/rc')"
 EOF
             chmod +x "$sb/main/.git/hooks/$h"

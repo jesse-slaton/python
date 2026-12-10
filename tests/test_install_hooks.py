@@ -70,6 +70,35 @@ rc=$?
 case "$rc" in 0|1|3) exit "$rc" ;; esac
 exit 0
 """
+# Git hands pre-commit and commit-msg an EMPTY stdin. Hands off only when stdin
+# is empty (as it is in real git): must be accepted.
+HANDS_OFF_ON_EMPTY_STDIN = """#!/bin/sh
+n=$(wc -c | tr -d ' ')
+[ "$n" -eq 0 ] || exit 0
+exec "$(git rev-parse --git-common-dir)/hooks/{name}" "$@"
+"""
+# Skips the hand-off when stdin is empty, so in real git it never runs the
+# repo hook: must be refused.
+SKIPS_ON_EMPTY_STDIN = """#!/bin/sh
+n=$(wc -c | tr -d ' ')
+[ "$n" -eq 0 ] && exit 0
+exec "$(git rev-parse --git-common-dir)/hooks/{name}" "$@"
+"""
+# Feeds the repo hook a line git never sent it: must be refused.
+INJECTS_STDIN = """#!/bin/sh
+echo injected | "$(git rev-parse --git-common-dir)/hooks/{name}" "$@"
+"""
+# Maps every failing status to 1. Git only tells zero from non-zero, so this
+# is a correct hand-off: must be accepted.
+MAPS_FAILURE_TO_1 = """#!/bin/sh
+"$(git rev-parse --git-common-dir)/hooks/{name}" "$@" || exit 1
+exit 0
+"""
+MAPS_FAILURE_TO_1_PRE_PUSH = """#!/bin/sh
+refs=$(cat)
+printf '%s\\n' "$refs" | "$(git rev-parse --git-common-dir)/hooks/pre-push" "$@" || exit 1
+exit 0
+"""
 # Forwards only the first ref of a multi-ref push: must be refused.
 PRE_PUSH_FIRST_REF_ONLY = """#!/bin/sh
 IFS= read -r first
@@ -275,6 +304,27 @@ class InstallHooksTest(unittest.TestCase):
         self.assert_shims_installed()
         result = self.check()
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_hooks_that_hand_off_correctly_in_real_git_are_accepted(self) -> None:
+        cases = {
+            "pre-commit and commit-msg hand off only on empty stdin": {
+                **chaining_bodies(),
+                "pre-commit": HANDS_OFF_ON_EMPTY_STDIN,
+                "commit-msg": HANDS_OFF_ON_EMPTY_STDIN,
+            },
+            "maps every failing status to 1": {
+                "pre-commit": MAPS_FAILURE_TO_1,
+                "commit-msg": MAPS_FAILURE_TO_1,
+                "pre-push": MAPS_FAILURE_TO_1_PRE_PUSH,
+            },
+        }
+        for label, bodies in cases.items():
+            with self.subTest(label):
+                self.setUp()
+                self.set_global_hookspath(bodies)
+                result = self.install()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("delegates every repo hook", result.stdout)
 
     def test_install_prints_the_accepted_note_once(self) -> None:
         self.set_global_hookspath(chaining_bodies())
@@ -486,6 +536,14 @@ class InstallHooksTest(unittest.TestCase):
             "pre-push skips the remote named origin": {
                 **chaining_bodies(),
                 "pre-push": PRE_PUSH_SKIPS_ORIGIN,
+            },
+            "pre-commit skips the hand-off on empty stdin": {
+                **chaining_bodies(),
+                "pre-commit": SKIPS_ON_EMPTY_STDIN,
+            },
+            "commit-msg feeds the repo hook input git never sent": {
+                **chaining_bodies(),
+                "commit-msg": INJECTS_STDIN,
             },
             "commit-msg drops its argument": {**chaining_bodies(), "commit-msg": DROPS_ARGS},
             "looks in --git-dir, not --git-common-dir": dict.fromkeys(HOOKS, USES_GIT_DIR),
