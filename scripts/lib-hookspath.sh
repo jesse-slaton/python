@@ -82,18 +82,21 @@ hookspath_resolve() {
 #   Run DIR/HOOK the way git would, from the throwaway linked worktree
 #   SANDBOX/wt whose shared hooks directory holds a sentinel HOOK (written by
 #   hookspath_delegates), once with the sentinel passing and once per failing
-#   exit status (1 and 3). DIR/HOOK delegates only if, every time, it ran
-#   the sentinel with git's arguments (and, for pre-push, git's stdin)
-#   unchanged, and its own exit status followed the sentinel's (0 on pass,
-#   non-zero on every failure).
+#   exit status (1 and 3). pre-push is probed with two multi-ref inputs, one
+#   naming no main branch at all and one with main as its LAST ref, so a hook
+#   that forwards only the first ref, or delegates only for pushes to main, is
+#   caught. DIR/HOOK delegates only if, every time, it ran the sentinel with
+#   git's arguments (and, for pre-push, every line of git's stdin) unchanged,
+#   and its own exit status followed the sentinel's (0 on pass, non-zero on
+#   every failure).
 # Arguments: $1 - absolute hooks directory; $2 - hook name (pre-commit,
 #   commit-msg or pre-push); $3 - sandbox directory.
 # Globals set: none. Rewrites SANDBOX/{ran,out,rc,want,log}. Prints the
 #   reason for a failure on stderr.
 # Returns: 0 when DIR/HOOK delegates; 1 otherwise.
 hookspath_probe_one() {
-    local dir="$1" h="$2" sb="$3" want_rc got stdin_data=""
-    local -a args=()
+    local dir="$1" h="$2" sb="$3" want_rc got stdin_data commit zero
+    local -a args=() inputs=("")
     if [ ! -x "$dir/$h" ]; then
         echo "  $dir/$h is missing or not executable, so git would run no $h hook at all" >&2
         return 1
@@ -102,39 +105,48 @@ hookspath_probe_one() {
         commit-msg) args=("$sb/msg") ;;
         pre-push)
             args=(probe-remote "$sb/remote.git")
-            stdin_data="refs/heads/main $(cat "$sb/commit") refs/heads/main 0000000000000000000000000000000000000000"
+            commit="$(cat "$sb/commit")"
+            zero=0000000000000000000000000000000000000000
+            inputs=(
+                "refs/heads/probe-a $commit refs/heads/probe-a $zero
+refs/tags/probe-b $commit refs/tags/probe-b $zero"
+                "refs/heads/probe-c $commit refs/heads/probe-c $zero
+refs/heads/main $commit refs/heads/main $zero"
+            )
             ;;
     esac
-    {
-        if [ "${#args[@]}" -gt 0 ]; then printf 'args:%s\n' "${args[@]}"; fi
-        if [ -n "$stdin_data" ]; then printf 'stdin:%s\n' "$stdin_data"; fi
-    } >"$sb/want"
-    # 1 is how the repo hooks (and the pre-commit framework) fail, so a hook
-    # that passes on only some non-zero statuses must be caught on 1 too.
-    for want_rc in 0 1 3; do
-        rm -f "$sb/ran" "$sb/out"
-        printf '%s\n' "$want_rc" >"$sb/rc"
-        got=0
-        (
-            cd "$sb/wt" || exit 1
-            printf '%s\n' "$stdin_data" | "$dir/$h" ${args[@]+"${args[@]}"}
-        ) >"$sb/log" 2>&1 || got=$?
-        if [ ! -f "$sb/ran" ]; then
-            echo "  $dir/$h did not run the repository's shared $h hook (\$(git rev-parse --git-common-dir)/hooks/$h)" >&2
-            return 1
-        fi
-        if [ "$want_rc" -eq 0 ] && [ "$got" -ne 0 ]; then
-            echo "  $dir/$h exited $got although the repository's $h hook passed" >&2
-            return 1
-        fi
-        if [ "$want_rc" -ne 0 ] && [ "$got" -eq 0 ]; then
-            echo "  $dir/$h exited 0 although the repository's $h hook failed (it ignores the repo hook's result)" >&2
-            return 1
-        fi
-        if ! cmp -s "$sb/want" "$sb/out"; then
-            echo "  $dir/$h ran the repository's $h hook with different arguments or input than git passed" >&2
-            return 1
-        fi
+    for stdin_data in "${inputs[@]}"; do
+        {
+            if [ "${#args[@]}" -gt 0 ]; then printf 'args:%s\n' "${args[@]}"; fi
+            if [ -n "$stdin_data" ]; then printf '%s\n' "$stdin_data" | sed 's/^/stdin:/'; fi
+        } >"$sb/want"
+        # 1 is how the repo hooks (and the pre-commit framework) fail, so a hook
+        # that passes on only some non-zero statuses must be caught on 1 too.
+        for want_rc in 0 1 3; do
+            rm -f "$sb/ran" "$sb/out"
+            printf '%s\n' "$want_rc" >"$sb/rc"
+            got=0
+            (
+                cd "$sb/wt" || exit 1
+                printf '%s\n' "$stdin_data" | "$dir/$h" ${args[@]+"${args[@]}"}
+            ) >"$sb/log" 2>&1 || got=$?
+            if [ ! -f "$sb/ran" ]; then
+                echo "  $dir/$h did not run the repository's shared $h hook (\$(git rev-parse --git-common-dir)/hooks/$h)" >&2
+                return 1
+            fi
+            if [ "$want_rc" -eq 0 ] && [ "$got" -ne 0 ]; then
+                echo "  $dir/$h exited $got although the repository's $h hook passed" >&2
+                return 1
+            fi
+            if [ "$want_rc" -ne 0 ] && [ "$got" -eq 0 ]; then
+                echo "  $dir/$h exited 0 although the repository's $h hook failed (it ignores the repo hook's result)" >&2
+                return 1
+            fi
+            if ! cmp -s "$sb/want" "$sb/out"; then
+                echo "  $dir/$h ran the repository's $h hook with different arguments or input than git passed" >&2
+                return 1
+            fi
+        done
     done
     return 0
 }

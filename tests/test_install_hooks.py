@@ -51,6 +51,23 @@ rc=$?
 [ "$rc" -ge 2 ] && exit "$rc"
 exit 0
 """
+# Forwards only the first ref of a multi-ref push: must be refused.
+PRE_PUSH_FIRST_REF_ONLY = """#!/bin/sh
+IFS= read -r first
+printf '%s\\n' "$first" | "$(git rev-parse --git-common-dir)/hooks/pre-push" "$@"
+"""
+# Delegates only when the push includes main, so feature-branch pushes skip
+# the repo checks: must be refused.
+PRE_PUSH_MAIN_ONLY = """#!/bin/sh
+refs=$(cat)
+case "$refs" in
+  *refs/heads/main*)
+    printf '%s\\n' "$refs" | "$(git rev-parse --git-common-dir)/hooks/pre-push" "$@"
+    exit $?
+    ;;
+esac
+exit 0
+"""
 
 
 def make_hooks_dir(root: Path, bodies: dict[str, str]) -> Path:
@@ -180,6 +197,14 @@ class InstallHooksTest(unittest.TestCase):
             "pre-push missing": {"pre-commit": CHAIN, "commit-msg": CHAIN},
             "empty directory": {},
             "swallows exit status 1": dict.fromkeys(HOOKS, SWALLOWS_RC1),
+            "pre-push forwards only the first ref": {
+                **chaining_bodies(),
+                "pre-push": PRE_PUSH_FIRST_REF_ONLY,
+            },
+            "pre-push delegates only for main": {
+                **chaining_bodies(),
+                "pre-push": PRE_PUSH_MAIN_ONLY,
+            },
         }
         for label, bodies in cases.items():
             with self.subTest(label):
