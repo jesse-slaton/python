@@ -311,11 +311,12 @@ class GuardCiLocksTest(HookTestCase):
             with self.subTest(tool=tool, args=args):
                 payload = {"tool_name": tool, "tool_input": args, "cwd": "/r"}
                 self.assertEqual(self.decision(run_hook("guard_ci_locks.py", payload)), "deny")
-        for tool, args in (
+        allowed: tuple[tuple[str, dict[str, object]], ...] = (
             ("NotebookEdit", {"file_path": SRC, "notebook_path": "nb/a.ipynb"}),
             ("Edit", {"file_path": SRC, "notebook_path": "", "path": None}),
             ("Write", {"file_path": SRC, "notebook_path": 3, "content": "x"}),
-        ):
+        )
+        for tool, args in allowed:
             with self.subTest(allowed=args):
                 payload = {"tool_name": tool, "tool_input": args, "cwd": "/r"}
                 result = run_hook("guard_ci_locks.py", payload)
@@ -547,6 +548,9 @@ GORTEX_DENIED: list[tuple[str, dict[str, Any]]] = [
     ("refactor", {"operation": "fix_all", "target": {"file": SRC, "path": LOCK}}),
     ("refactor", {"operation": "rename", "target": {"symbol": f"python/{SRC}::f", "file": LOCK}}),
     ("edit_file", {"path": SRC, "notebook_path": REQ_LOCK}),
+    # A legacy tool whose only path field is notebook_path (not a legacy
+    # field) still fails closed.
+    ("write_file", {"notebook_path": SRC}),
 ]
 GORTEX_ALLOWED: list[tuple[str, dict[str, Any]]] = [
     ("edit", {"operation": "file", "target": {"file": SRC}, "match": "a", "replacement": "b"}),

@@ -123,7 +123,6 @@ GORTEX_TOOL = re.compile(
 LEGACY_FILE_KEYS = (
     "path",
     "file_path",
-    "notebook_path",
     "file",
     "output_path",
     "source",
@@ -137,7 +136,10 @@ LEGACY_LIST_KEYS = ("edits", "changes")
 DIRECTORY_SHAPED_KEYS = ("destination", "output_path", "target_file")
 # Every field that may name a written file, on any tool: each one present is
 # checked (never only the first one set), on native and Gortex inputs alike.
-PATH_KEYS = LEGACY_FILE_KEYS
+# `notebook_path` is checked wherever it appears but never counts as a legacy
+# Gortex tool's write target: such a call with no other path field still
+# fails closed.
+PATH_KEYS = (*LEGACY_FILE_KEYS, "notebook_path")
 # Sub-objects of a Gortex input scanned for stray path fields too.
 NESTED_KEYS = ("target", "options")
 REASON_REQUIREMENTS = (
