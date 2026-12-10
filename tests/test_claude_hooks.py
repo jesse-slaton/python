@@ -8,6 +8,7 @@ stdout.
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 import unittest
@@ -16,6 +17,9 @@ from typing import Any
 
 REPO = Path(__file__).resolve().parents[1]
 HOOKS = REPO / ".claude" / "hooks"
+NATIVE_EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
+GORTEX_PREFIXES = ("mcp__gortex__", "mcp__plugin_gortex_gortex__")
+GORTEX_WRITE_TOOLS = tuple(f"{p}{t}" for p in GORTEX_PREFIXES for t in ("edit", "refactor"))
 
 
 def run_hook(
@@ -56,6 +60,21 @@ class SettingsTest(unittest.TestCase):
         for script in ("guard_ci_locks.py", "guard_git_bypass.py"):
             self.assertIn(script, text)
             self.assertTrue((HOOKS / script).is_file(), script)
+
+    def test_lock_guard_matcher_covers_native_and_gortex_edit_tools(self) -> None:
+        data = json.loads((REPO / ".claude" / "settings.json").read_text())
+        entries = data["hooks"]["PreToolUse"]
+        lock = [e for e in entries if "guard_ci_locks.py" in json.dumps(e["hooks"])]
+        git = [e for e in entries if "guard_git_bypass.py" in json.dumps(e["hooks"])]
+        self.assertEqual(len(lock), 1)
+        self.assertEqual([e["matcher"] for e in git], ["Bash"])
+        matcher = re.compile(lock[0]["matcher"])
+        for tool in (*NATIVE_EDIT_TOOLS, *GORTEX_WRITE_TOOLS):
+            with self.subTest(tool):
+                self.assertTrue(matcher.fullmatch(tool), tool)
+        for tool in ("Bash", "Read", "mcp__gortex__read", "mcp__gortex__search"):
+            with self.subTest(tool):
+                self.assertIsNone(matcher.fullmatch(tool), tool)
 
 
 class GuardCiLocksTest(HookTestCase):
@@ -141,6 +160,111 @@ class GuardCiLocksTest(HookTestCase):
             with self.subTest(payload=payload):
                 self.assertIsNone(self.decision(run_hook("guard_ci_locks.py", payload)))
 
+
+LOCK = ".github/ci-tools/lock-tools.lock"
+REQ_LOCK = ".github/ci-requirements/lint.lock"
+SRC = "scripts/run.py"
+# (tool, tool_input) rows for the Gortex edit/refactor MCP tools; each runs
+# under both tool-name prefixes. Shapes follow the Gortex facade-v1 schemas.
+GORTEX_DENIED: list[tuple[str, dict[str, Any]]] = [
+    ("edit", {"operation": "file", "target": {"file": LOCK}, "match": "a", "replacement": "b"}),
+    ("edit", {"operation": "file", "target": {"file": f"/abs/r/{REQ_LOCK}"}}),
+    ("edit", {"operation": "file", "target": {"file": REQ_LOCK}, "dry_run": False}),
+    ("edit", {"operation": "file", "target": {"file": "scripts/../.GitHub/CI-Tools/x.LOCK"}}),
+    ("edit", {"operation": "write", "target": {"file": LOCK}, "content": "x"}),
+    ("edit", {"operation": "write", "target": {"file": f"python/{LOCK}"}, "content": "x"}),
+    ("edit", {"operation": "symbol", "target": {"symbol": f"python/{LOCK}::x"}}),
+    ("edit", {"operation": "batch", "changes": [{"op": "edit_file", "path": LOCK}]}),
+    ("edit", {"operation": "batch", "changes": [{"op": "delete_file", "path": REQ_LOCK}]}),
+    (
+        "edit",
+        {
+            "operation": "batch",
+            "changes": [{"op": "move_file", "source": LOCK, "destination": "x"}],
+        },
+    ),
+    (
+        "edit",
+        {
+            "operation": "batch",
+            "changes": [
+                {"op": "edit_file", "path": SRC},
+                {"op": "move_file", "source": "/abs/x", "destination": REQ_LOCK},
+            ],
+        },
+    ),
+    ("edit", {"operation": "batch", "changes": [{"op": "edit_symbol", "id": f"python/{LOCK}::x"}]}),
+    ("edit", {"operation": "scaffold", "target": {"symbol": f"python/{LOCK}::x"}}),
+    ("edit", {"operation": "docs", "options": {"output_path": REQ_LOCK}}),
+    ("edit", {"operation": "export_graph", "options": {"output_path": f"/r/{LOCK}"}}),
+    ("edit", {"operation": "export_graph", "options": {"output_dir": "/r/.github/ci-tools"}}),
+    ("edit", {"operation": "wiki", "options": {"output_dir": ".github/ci-requirements"}}),
+    ("edit", {"operation": "skill", "options": {"output_dir": ".github/ci-tools/"}}),
+    ("refactor", {"operation": "rename", "target": {"symbol": f"python/{LOCK}::x"}}),
+    ("refactor", {"operation": "delete", "target": {"symbol": f"python/{REQ_LOCK}::x"}}),
+    ("refactor", {"operation": "inline", "target": {"symbol": f"python/{LOCK}::x"}}),
+    (
+        "refactor",
+        {"operation": "move", "target": {"symbol": f"python/{SRC}::f"}, "destination": LOCK},
+    ),
+    ("refactor", {"operation": "apply_code_action", "target": {"file": LOCK}}),
+    ("refactor", {"operation": "fix_all", "target": {"file": REQ_LOCK}}),
+    # Fail closed: the write target cannot be determined but could be a lock.
+    ("edit", {"operation": "file", "target": {}}),
+    ("edit", {"operation": "write", "target": "oops"}),
+    ("edit", {"operation": "batch", "changes": [{"op": "edit_file"}]}),
+    ("edit", {"operation": "batch", "changes": [{"op": "move_file", "source": SRC}]}),
+    ("edit", {"operation": "batch", "changes": [{"op": "future_op", "path": SRC}]}),
+    ("edit", {"operation": "batch", "changes": ["oops"]}),
+    ("edit", {"operation": "batch", "changes": {"op": "edit_file"}}),
+    ("edit", {"operation": "apply_overlay", "options": {"from": "feature"}}),
+    ("edit", {"operation": "future_write_op", "target": {"file": SRC}}),
+    ("edit", {"target": {"file": SRC}}),
+    ("refactor", {"operation": "move", "target": {"symbol": f"python/{SRC}::f"}}),
+    ("refactor", {"operation": "fix_all"}),
+    ("refactor", {"operation": "apply_code_action", "target": {"file": 3}}),
+    ("refactor", {"operation": "future_op", "target": {"symbol": "python/x.py::f"}}),
+]
+GORTEX_ALLOWED: list[tuple[str, dict[str, Any]]] = [
+    ("edit", {"operation": "file", "target": {"file": SRC}, "match": "a", "replacement": "b"}),
+    ("edit", {"operation": "file", "target": {"file": ".github/ci-requirements/lint.in"}}),
+    ("edit", {"operation": "write", "target": {"file": "uv.lock"}, "content": "x"}),
+    ("edit", {"operation": "file", "target": {"file": LOCK}, "dry_run": True}),
+    ("edit", {"operation": "write", "target": {"file": REQ_LOCK}, "dry_run": True}),
+    ("edit", {"operation": "symbol", "target": {"symbol": f"python/{SRC}::main"}}),
+    ("edit", {"operation": "symbol", "target": {}}),
+    ("edit", {"operation": "batch", "changes": [{"op": "edit_file", "path": SRC}]}),
+    ("edit", {"operation": "batch", "changes": [{"op": "delete_file", "path": "old.py"}]}),
+    (
+        "edit",
+        {"operation": "batch", "changes": [{"op": "move_file", "source": SRC, "destination": "b"}]},
+    ),
+    ("edit", {"operation": "batch", "changes": [{"op": "edit_symbol", "id": f"python/{SRC}::f"}]}),
+    (
+        "edit",
+        {"operation": "batch", "changes": [{"op": "edit_file", "path": LOCK}], "dry_run": True},
+    ),
+    ("edit", {"operation": "batch", "options": {"transaction_id": "t1", "status_only": True}}),
+    ("edit", {"operation": "scaffold", "target": {"symbol": f"python/{SRC}::f"}}),
+    ("edit", {"operation": "docs"}),
+    ("edit", {"operation": "docs", "options": {"output_path": "docs/api.md"}}),
+    ("edit", {"operation": "export_graph", "options": {"output_dir": "/abs/graph"}}),
+    ("edit", {"operation": "wiki"}),
+    ("edit", {"operation": "skill", "options": {"directory": ".github/ci-tools"}}),
+    (
+        "refactor",
+        {"operation": "rename", "target": {"symbol": f"python/{SRC}::f"}, "new_name": "g"},
+    ),
+    ("refactor", {"operation": "delete", "target": {"symbol": f"python/{SRC}::f"}}),
+    ("refactor", {"operation": "inline", "target": {"symbol": "python/x.go::f"}}),
+    (
+        "refactor",
+        {"operation": "move", "target": {"symbol": f"python/{SRC}::f"}, "destination": "b.py"},
+    ),
+    ("refactor", {"operation": "apply_code_action", "target": {"file": SRC}}),
+    ("refactor", {"operation": "fix_all", "target": {"file": SRC}}),
+    ("refactor", {"operation": "move", "target": {"symbol": "x"}, "dry_run": True}),
+]
 
 DENIED = [
     "git commit --no-verify -m x",
@@ -340,6 +464,49 @@ ALLOWED = [
     "git config --expiry-date --get gc.pruneExpire",
     "git -cuser.name=x commit -m x",
 ]
+
+
+class GuardCiLocksGortexTest(HookTestCase):
+    """guard_ci_locks.py on the Gortex edit/refactor MCP tools (both prefixes)."""
+
+    def run_gortex(
+        self, tool: str, prefix: str, args: dict[str, Any]
+    ) -> subprocess.CompletedProcess[str]:
+        payload = {"tool_name": prefix + tool, "tool_input": args, "cwd": "/r"}
+        return run_hook("guard_ci_locks.py", payload)
+
+    def test_gortex_lock_writes_denied(self) -> None:
+        for prefix in GORTEX_PREFIXES:
+            for tool, args in GORTEX_DENIED:
+                with self.subTest(prefix=prefix, tool=tool, args=args):
+                    result = self.run_gortex(tool, prefix, args)
+                    self.assertEqual(self.decision(result), "deny")
+
+    def test_gortex_other_writes_allowed(self) -> None:
+        for prefix in GORTEX_PREFIXES:
+            for tool, args in GORTEX_ALLOWED:
+                with self.subTest(prefix=prefix, tool=tool, args=args):
+                    result = self.run_gortex(tool, prefix, args)
+                    self.assertIsNone(self.decision(result))
+                    self.assertEqual(result.stdout, "")
+
+    def test_gortex_family_message(self) -> None:
+        for prefix in GORTEX_PREFIXES:
+            with self.subTest(prefix):
+                tools = self.run_gortex("edit", prefix, GORTEX_DENIED[0][1])
+                self.assertIn("header comment", tools.stdout)
+                req = self.run_gortex(
+                    "edit", prefix, {"operation": "write", "target": {"file": REQ_LOCK}}
+                )
+                self.assertIn("Edit the matching .in", req.stdout)
+                blind = self.run_gortex("edit", prefix, {"operation": "apply_overlay"})
+                self.assertIn("cannot tell", blind.stdout)
+
+    def test_non_write_gortex_tools_ignored(self) -> None:
+        for name in ("mcp__gortex__read", "mcp__plugin_gortex_gortex__search", "mcp__other__edit"):
+            with self.subTest(name):
+                payload = {"tool_name": name, "tool_input": {"target": {"file": LOCK}}}
+                self.assertIsNone(self.decision(run_hook("guard_ci_locks.py", payload)))
 
 
 class GuardGitBypassTest(HookTestCase):

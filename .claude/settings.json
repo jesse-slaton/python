@@ -2,7 +2,7 @@
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "Edit|Write|MultiEdit|NotebookEdit",
+        "matcher": "Edit|Write|MultiEdit|NotebookEdit|mcp__gortex__edit|mcp__gortex__refactor|mcp__plugin_gortex_gortex__edit|mcp__plugin_gortex_gortex__refactor",
         "hooks": [
           {
             "type": "command",

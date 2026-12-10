@@ -1,22 +1,54 @@
 #!/usr/bin/env python3
-"""PreToolUse (Edit|Write|MultiEdit|NotebookEdit): deny hand edits of CI locks.
+"""PreToolUse (native edit tools + Gortex edit/refactor): deny hand edits of CI locks.
 
 The hash locks under .github/ci-requirements/ and .github/ci-tools/ are
 generated; a hand edit either fails the lock-freshness check or, worse, pins
-something the .in source never asked for. Fails open on any internal error.
+something the .in source never asked for. Fails open on an internal error, but
+a Gortex write whose target cannot be determined fails CLOSED (see below).
+
+Native tools: `file_path` (Edit, Write, MultiEdit) or `notebook_path`.
+
+Gortex tools (`mcp__gortex__{edit,refactor}` and the plugin prefix
+`mcp__plugin_gortex_gortex__`), per `operation` (facade-v1 schemas):
+
+* `dry_run: true` on any operation writes nothing and is allowed.
+* edit `file` / `write`: `target.file`; refactor `apply_code_action` /
+  `fix_all`: `target.file`. A missing or non-string file fails closed.
+* edit `batch`: every `changes[]` item; `edit_file` / `delete_file` check
+  `path`, `move_file` checks `source` and `destination`, `edit_symbol` checks
+  the file in `id`. A missing path, a non-object item or an unknown `op` fails
+  closed. A call with no `changes` is a transaction status query (no write).
+* edit `symbol` / `scaffold`, refactor `rename` / `delete` / `inline`: the
+  file in `target.symbol` (`<repo>/<repo-relative path>::<name>`). A lock file
+  holds no symbols, so these cannot write one: a missing id is allowed (Gortex
+  rejects it), and a rename's edits to OTHER files are symbol references,
+  never lock content.
+* refactor `move`: the symbol's file and `destination`; a missing
+  `destination` fails closed (it is the file written).
+* edit `docs` (`options.output_path`) and `export_graph`
+  (`options.output_path` / `options.output_dir`), `wiki` (`options.output_dir`)
+  and `skill` (`options.output_dir`): inline output when unset; a file target
+  is checked as a path, a directory is denied when it is or is inside a lock
+  directory (the file names it writes there are Gortex's choice).
+* edit `apply_overlay` writes unsaved overlay buffers for files the input does
+  not name, so it fails closed. Any unknown or missing `operation` fails closed.
 """
 
 from __future__ import annotations
 
+import itertools
 import os
+import re
 import sys
 from pathlib import PurePath
+from typing import Any
 
 sys.path.insert(0, str(PurePath(__file__).parent))
 
 from _hookio import deny, read_input, tool_input
 
 LOCK_DIRS = {(".github", "ci-requirements"), (".github", "ci-tools")}
+GORTEX_TOOL = re.compile(r"mcp__(?:plugin_gortex_)?gortex__(edit|refactor)")
 REASON_REQUIREMENTS = (
     "{path} is a generated CI hash lock; never edit it by hand. Edit the matching "
     ".in source under .github/ci-requirements/ (or advance EXCLUDE_NEWER in "
@@ -31,6 +63,28 @@ REASON_TOOLS = (
     ".github/ci-tools/lock-tools.lock` command, then re-add the header block). Follow "
     "that header comment; see DEVELOPMENT.md 'Updating CI tool pins'."
 )
+REASON_UNKNOWN = (
+    "Blocked: this Gortex {tool} call ({what}) writes to disk, and the guard cannot tell "
+    "from its input which files it writes, so it could hit a generated CI hash lock under "
+    ".github/ci-requirements/ or .github/ci-tools/. Name the target file explicitly "
+    "(edit operation file/write/batch with every path set), or pass dry_run: true to preview."
+)
+REASON_LOCK_DIR = (
+    "Blocked: {path} is a generated CI hash lock directory; Gortex output written there "
+    "could overwrite a lock. Choose another output directory."
+)
+
+
+class Unknown(Exception):  # noqa: N818 - a signal, not an error condition
+    """The write target of a Gortex call cannot be determined."""
+
+
+def _parts(path: str, cwd: str) -> tuple[str, ...]:
+    """Lowercased parts of PATH resolved against CWD when relative, normalized."""
+    path = path.replace("\\", "/")
+    if cwd and not PurePath(path).is_absolute():
+        path = str(PurePath(cwd) / path)
+    return tuple(p.lower() for p in PurePath(os.path.normpath(path)).parts)
 
 
 def lock_family(path: str, cwd: str = "") -> str | None:
@@ -42,10 +96,7 @@ def lock_family(path: str, cwd: str = "") -> str | None:
     extension match case-insensitively (macOS default filesystems are
     case-insensitive).
     """
-    path = path.replace("\\", "/")
-    if cwd and not PurePath(path).is_absolute():
-        path = str(PurePath(cwd) / path)
-    parts = tuple(p.lower() for p in PurePath(os.path.normpath(path)).parts)
+    parts = _parts(path, cwd)
     if len(parts) < 3:  # noqa: PLR2004 - .github, dir, file
         return None
     if (parts[-3], parts[-2]) in LOCK_DIRS and parts[-1].endswith(".lock"):
@@ -58,20 +109,121 @@ def is_ci_lock(path: str, cwd: str = "") -> bool:
     return lock_family(path, cwd) is not None
 
 
+def in_lock_dir(path: str, cwd: str = "") -> bool:
+    """True when directory PATH is a lock directory or inside one."""
+    parts = _parts(path, cwd)
+    return any(pair in LOCK_DIRS for pair in itertools.pairwise(parts))
+
+
+def _str(value: object, what: str) -> str:
+    """VALUE when it is a non-empty string, else raise Unknown(WHAT)."""
+    if isinstance(value, str) and value:
+        return value
+    raise Unknown(what)
+
+
+def _get(obj: object, key: str) -> object:
+    """obj[key] when OBJ is a dict, else None."""
+    return obj.get(key) if isinstance(obj, dict) else None
+
+
+def symbol_file(symbol: object) -> list[str]:
+    """The file part of a Gortex symbol id (`repo/path::name`), as a path list."""
+    if isinstance(symbol, str) and "::" in symbol:
+        return [symbol.split("::", 1)[0]]
+    return []
+
+
+def batch_targets(changes: object) -> list[str]:
+    """Every path an edit `batch` writes; raise Unknown when one cannot be told."""
+    if changes is None:
+        return []  # status query: options.transaction_id only
+    if not isinstance(changes, list):
+        raise Unknown("batch changes is not a list")
+    paths: list[str] = []
+    for item in changes:
+        op = _get(item, "op")
+        if op in {"edit_file", "delete_file"}:
+            paths.append(_str(_get(item, "path"), f"batch {op} without a path"))
+        elif op == "move_file":
+            paths.append(_str(_get(item, "source"), "batch move_file without a source"))
+            paths.append(_str(_get(item, "destination"), "batch move_file without a destination"))
+        elif op == "edit_symbol":
+            paths.extend(symbol_file(_get(item, "id")))
+        else:
+            raise Unknown(f"batch change with op {op!r}")
+    return paths
+
+
+def gortex_targets(tool: str, args: dict[str, Any]) -> tuple[list[str], list[str]]:
+    """(file paths, directories) a Gortex TOOL call can write; raise Unknown if unsure."""
+    if args.get("dry_run") is True:
+        return [], []
+    op = args.get("operation")
+    target = args.get("target")
+    options = args.get("options")
+    files: list[str] = []
+    dirs: list[str] = []
+    if tool == "edit" and op in {"file", "write"}:
+        files.append(_str(_get(target, "file"), f"{op} without target.file"))
+    elif tool == "edit" and op == "batch":
+        files.extend(batch_targets(args.get("changes")))
+    elif (tool == "edit" and op in {"symbol", "scaffold"}) or (
+        tool == "refactor" and op in {"rename", "delete", "inline"}
+    ):
+        files.extend(symbol_file(_get(target, "symbol")))
+    elif tool == "refactor" and op == "move":
+        files.extend(symbol_file(_get(target, "symbol")))
+        files.append(_str(args.get("destination"), "move without destination"))
+    elif tool == "refactor" and op in {"apply_code_action", "fix_all"}:
+        files.append(_str(_get(target, "file"), f"{op} without target.file"))
+    elif tool == "edit" and op in {"docs", "export_graph", "wiki", "skill"}:
+        out_path = _get(options, "output_path")
+        out_dir = _get(options, "output_dir")
+        if op == "wiki" and out_dir is None:
+            out_dir = "wiki"
+        if out_path is not None:
+            files.append(_str(out_path, f"{op} with a non-string output_path"))
+        if out_dir is not None:
+            dirs.append(_str(out_dir, f"{op} with a non-string output_dir"))
+    else:
+        raise Unknown(f"operation {op!r}")
+    return files, dirs
+
+
+def check(data: dict[str, Any]) -> str | None:
+    """Return a deny reason for the hook input DATA, or None to allow it."""
+    args = tool_input(data)
+    cwd = data.get("cwd")
+    cwd = cwd if isinstance(cwd, str) else ""
+    name = data.get("tool_name")
+    match = GORTEX_TOOL.fullmatch(name) if isinstance(name, str) else None
+    if match:
+        try:
+            files, dirs = gortex_targets(match.group(1), args)
+        except Unknown as exc:
+            return REASON_UNKNOWN.format(tool=match.group(1), what=exc)
+    else:
+        path = args.get("file_path") or args.get("notebook_path")
+        files, dirs = ([path] if isinstance(path, str) else []), []
+    for path in files:
+        family = lock_family(path, cwd)
+        if family:
+            return (REASON_TOOLS if family == "ci-tools" else REASON_REQUIREMENTS).format(path=path)
+    for path in dirs:
+        if in_lock_dir(path, cwd):
+            return REASON_LOCK_DIR.format(path=path)
+    return None
+
+
 def main() -> int:
-    """Deny the tool call when it targets a CI lock; otherwise do nothing."""
+    """Deny the tool call when it can write a CI lock; otherwise print nothing."""
     data = read_input()
     if data is None:
         return 0
-    args = tool_input(data)
-    path = args.get("file_path") or args.get("notebook_path")
-    cwd = data.get("cwd")
-    family = (
-        lock_family(path, cwd if isinstance(cwd, str) else "") if isinstance(path, str) else None
-    )
-    if family:
-        reason = REASON_TOOLS if family == "ci-tools" else REASON_REQUIREMENTS
-        deny(reason.format(path=path))
+    reason = check(data)
+    if reason:
+        deny(reason)
     return 0
 
 

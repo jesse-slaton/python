@@ -4,17 +4,45 @@ Wired up in `.claude/settings.json` (project scope, committed). That file holds
 hooks only; permission grants stay in each user's own settings. Every script
 is Python 3 stdlib, reads the hook input JSON on stdin, and FAILS OPEN: a
 malformed input or an internal error never blocks a tool call, it just means
-the hook did nothing.
+the hook did nothing. The one deliberate exception is a well-formed Gortex
+write whose target cannot be determined, which the lock guard denies (below).
 
 | Script | Event / matcher | What it does |
 | --- | --- | --- |
-| `guard_ci_locks.py` | PreToolUse `Edit\|Write\|MultiEdit\|NotebookEdit` | Denies edits of the generated hash locks (`.github/ci-requirements/*.lock`, `.github/ci-tools/*.lock`) and points at `bash scripts/check-ci-locks-fresh.sh --write` for the `ci-requirements` locks (edit the `.in` first) and at the regeneration recipe in the file's header comment for `ci-tools/lock-tools.lock` (it has no `.in`). Paths are normalized (`..` collapsed, relative paths resolved against the hook input `cwd`) and the directory names match case-insensitively. `MultiEdit` is kept in the matchers: Context7 was not reachable during this round, so its removal from current Claude Code was not confirmed (a stale matcher alternative is harmless). |
+| `guard_ci_locks.py` | PreToolUse `Edit\|Write\|MultiEdit\|NotebookEdit\|mcp__gortex__edit\|mcp__gortex__refactor\|mcp__plugin_gortex_gortex__edit\|mcp__plugin_gortex_gortex__refactor` | Denies edits of the generated hash locks (`.github/ci-requirements/*.lock`, `.github/ci-tools/*.lock`) and points at `bash scripts/check-ci-locks-fresh.sh --write` for the `ci-requirements` locks (edit the `.in` first) and at the regeneration recipe in the file's header comment for `ci-tools/lock-tools.lock` (it has no `.in`). Paths are normalized (`..` collapsed, relative paths resolved against the hook input `cwd`), the message family comes from that resolved path, and the directory names match case-insensitively. The Gortex MCP edit tools are covered too (Gortex section below). `MultiEdit` is kept in the matchers: Context7 was not reachable during this round, so its removal from current Claude Code was not confirmed (a stale matcher alternative is harmless). |
 | `guard_git_bypass.py` | PreToolUse `Bash` | Denies commands that skip or rewire the repo's git hooks (the local gate): hook-skipping `git commit` / `git push` flags, and anything that can change `core.hooksPath`. Rules below. |
 | `_hookio.py` | (shared) | stdin parsing and the PreToolUse deny output. |
 
 A deny is exit 0 with `{"hookSpecificOutput": {"hookEventName": "PreToolUse",
 "permissionDecision": "deny", "permissionDecisionReason": ...}}` on stdout; the
 reason is shown to Claude.
+
+## `guard_ci_locks.py` and the Gortex tools
+
+In this environment most edits go through the Gortex MCP tools, not the native
+ones, so the lock guard also matches `edit` and `refactor` under both tool-name
+prefixes (`mcp__gortex__` and the plugin form `mcp__plugin_gortex_gortex__`).
+Read-only Gortex tools are not matched. Per `operation`:
+
+| Operation | Paths checked | When the target is unknown |
+| --- | --- | --- |
+| any, with `dry_run: true` | none (nothing is written) | allowed |
+| edit `file`, `write`; refactor `apply_code_action`, `fix_all` | `target.file` | deny (fail closed) |
+| edit `batch` | each `changes[]` item: `edit_file` / `delete_file` `path`, `move_file` `source` and `destination`, `edit_symbol` the file in `id` | deny for a missing path, a non-object item or an unknown `op`; no `changes` is a status query and is allowed |
+| edit `symbol`, `scaffold`; refactor `rename`, `delete`, `inline` | the file part of `target.symbol` (`<repo>/<repo-relative path>::<name>`) | allowed: a lock file holds no symbols, so these cannot write one (a rename's edits to other files touch only symbol references) |
+| refactor `move` | the symbol's file and `destination` | deny when `destination` is missing |
+| edit `docs`, `export_graph` | `options.output_path` as a file; `options.output_dir` as a directory | inline output when unset: allowed |
+| edit `wiki`, `skill` | `options.output_dir` as a directory (`wiki` defaults to `wiki`) | allowed: the defaults are outside the lock dirs |
+| edit `apply_overlay`, any unknown or missing operation | none can be read from the input | deny (fail closed) |
+
+A directory is denied when it is a lock directory or inside one. Symbol ids
+carry the repo name first (`python/.github/...`); the check matches the last
+three path parts, so the prefix does not matter. The schemas come from the
+Gortex `capabilities` tool (facade-v1). Coexisting with Gortex's own hooks
+(`gortex hook` on PreToolUse `*` and the other events, from the user's global
+settings): this hook never modifies `tool_input`, prints nothing unless it
+denies, and runs in about 25 ms. Do not run `gortex init` here: it would merge
+permissions into this tracked settings file, which must hold hooks only.
 
 ## `guard_git_bypass.py` rules
 
