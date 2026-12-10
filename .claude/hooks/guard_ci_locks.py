@@ -15,21 +15,23 @@ Gortex tools (`mcp__gortex__{edit,refactor}` and the plugin prefix
 * edit `file` / `write`: `target.file`; refactor `apply_code_action` /
   `fix_all`: `target.file`. A missing or non-string file fails closed.
 * edit `batch`: every `changes[]` item; `edit_file` / `delete_file` check
-  `path`, `move_file` checks `source` and `destination`, `edit_symbol` checks
-  the file in `id`. A missing path, a non-object item or an unknown `op` fails
+  `path`, `move_file` checks `source` and `destination` (the destination also
+  as a directory: it may name one to move into), `edit_symbol` checks the file
+  in `id`. A missing path, a non-object item or an unknown `op` fails
   closed. A call with no `changes` is a transaction status query (no write).
 * edit `symbol` / `scaffold`, refactor `rename` / `delete` / `inline`: the
   file in `target.symbol` (`<repo>/<repo-relative path>::<name>`). A lock file
   holds no symbols, so these cannot write one: a missing id is allowed (Gortex
   rejects it), and a rename's edits to OTHER files are symbol references,
   never lock content.
-* refactor `move`: the symbol's file and `destination`; a missing
-  `destination` fails closed (it is the file written).
+* refactor `move`: the symbol's file and `destination` (also as a
+  directory); a missing `destination` fails closed (it is the file written).
 * edit `docs` (`options.output_path`) and `export_graph`
   (`options.output_path` / `options.output_dir`), `wiki` (`options.output_dir`)
   and `skill` (`options.output_dir`): inline output when unset; a file target
-  is checked as a path, a directory is denied when it is or is inside a lock
-  directory (the file names it writes there are Gortex's choice).
+  is checked as a path (an `output_path` also as a directory), a directory is
+  denied when it is or is inside a lock directory (the file names it writes
+  there are Gortex's choice).
 * edit `apply_overlay` writes unsaved overlay buffers for files the input does
   not name, so it fails closed. Any unknown or missing `operation` fails closed.
 
