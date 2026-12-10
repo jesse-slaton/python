@@ -254,7 +254,7 @@ exit 0
 The scripts do not read the hook text to decide this. They PROBE it: in a
 throwaway repository (with a linked worktree, so the common dir differs from the
 worktree's git dir) they place a sentinel hook in the shared hooks directory and
-run each of your hooks there, once with the sentinel passing and once per
+run each of your hooks there, every hook from both the main worktree and the linked one (so a hook that hands off only in a linked worktree, or only in the main clone, is refused), once with the sentinel passing and once per
 failing exit status (1, 2, 3, 126, 127, 128, 130, 143 and 255); `pre-push` is run as a push to a
 remote named `origin` with two multi-ref inputs, one creating refs and naming no
 `main` branch at all, one updating three existing refs. `commit-msg` is run with git's own message path, in both forms git uses: the relative `.git/COMMIT_EDITMSG` from the main worktree and the absolute `<git-dir>/COMMIT_EDITMSG` (from `git rev-parse --git-path COMMIT_EDITMSG`) from the linked worktree, so a hook that conditions on that path is probed the way a real commit runs it. Your directory is

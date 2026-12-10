@@ -120,10 +120,12 @@ hookspath_run_bounded() {
 }
 
 # hookspath_probe_one DIR HOOK SANDBOX
-#   Run DIR/HOOK the way git would, from the throwaway linked worktree
-#   SANDBOX/wt whose shared hooks directory holds a sentinel HOOK (written by
-#   hookspath_delegates), once with the sentinel passing and once per failing
-#   exit status (1, 2, 3, 126, 127, 128, 130, 143 and 255). pre-push is probed, with the remote
+#   Run DIR/HOOK the way git would, from BOTH the main worktree SANDBOX/main
+#   and the throwaway linked worktree SANDBOX/wt (every hook, both contexts, so
+#   a hook that hands off only from a linked worktree, or only from the main
+#   clone, is refused), whose shared hooks directory holds a sentinel HOOK
+#   (written by hookspath_delegates), once with the sentinel passing and once
+#   per failing exit status (1, 2, 3, 126, 127, 128, 130, 143 and 255). pre-push is probed, with the remote
 #   named origin, using two multi-ref inputs: two new refs and no main branch
 #   at all, then three updates of existing refs with main LAST. So a hook that
 #   forwards only the first ref, delegates only for main, only for new refs or
@@ -148,14 +150,13 @@ hookspath_run_bounded() {
 # Returns: 0 when DIR/HOOK delegates; 1 otherwise.
 hookspath_probe_one() {
     local dir="$1" h="$2" sb="$3" want_rc got stdin_data commit parent zero
-    local -a args=() inputs=("") forms=(wt)
+    local -a args=() inputs=("") forms=(wt main)
     local expect_cwd got_cwd form workdir
     if [ ! -x "$dir/$h" ]; then
         echo "  $dir/$h is missing or not executable, so git would run no $h hook at all" >&2
         return 1
     fi
     case "$h" in
-        commit-msg) forms=(wt main) ;;
         pre-push)
             # Named origin, like most real pushes; the probe never contacts it.
             args=(origin "$sb/remote.git")
@@ -257,8 +258,9 @@ refs/heads/main $commit refs/heads/main $parent"
 #   hooks directory does. Builds a throwaway repository plus a linked worktree
 #   of it (so the per-worktree git dir and the common dir differ, and a hook
 #   that looks in the wrong one is caught), installs a sentinel for each hook
-#   in its shared hooks directory, and runs DIR/<hook> there through
-#   hookspath_probe_one. Repository-locating variables (GIT_DIR and friends)
+#   in its shared hooks directory, and runs DIR/<hook> there, from both the main
+#   and the linked worktree, through hookspath_probe_one. The sandbox repository
+#   has a remote named origin, so the pre-push probe's remote resolves from both. Repository-locating variables (GIT_DIR and friends)
 #   are cleared for the probe. This RUNS the hooks in DIR, just as git already
 #   does on every commit and push while that core.hooksPath is set. The
 #   sandbox is removed, and any probe hook still running is killed, on every
@@ -323,6 +325,9 @@ hookspath_delegates() {
         # No hook may fire while the sandbox itself is built.
         g=(git -C "$sb/main" -c "core.hooksPath=$sb/nohooks")
         git init -q "$sb/main" || exit 1
+        # A pre-push hook is handed the remote name, so `origin` must resolve
+        # (to a path nothing contacts) from the main and the linked worktree.
+        "${g[@]}" remote add origin "$sb/remote.git" || exit 1
         tree="$("${g[@]}" mktree </dev/null)" || exit 1
         parent="$("${g[@]}" -c user.name=probe -c user.email=probe@invalid \
             commit-tree -m probe-parent "$tree")" || exit 1

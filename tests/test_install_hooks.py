@@ -191,6 +191,31 @@ case "$1" in
 esac
 exit 0
 """
+# Hands off only from a linked worktree (its git dir is under worktrees/), so a
+# commit or push from the main clone, the common case, skips the repo hook:
+# must be refused (only a probe run from the main worktree can tell).
+HANDS_OFF_ONLY_IN_LINKED_WORKTREE = """#!/bin/sh
+case "$(git rev-parse --git-dir)" in
+  */worktrees/*) exec "$(git rev-parse --git-common-dir)/hooks/{name}" "$@" ;;
+esac
+exit 0
+"""
+# The converse: hands off only from the main worktree, so a linked worktree
+# skips the repo hook: must be refused.
+HANDS_OFF_ONLY_IN_MAIN_WORKTREE = """#!/bin/sh
+case "$(git rev-parse --git-dir)" in
+  */worktrees/*) exit 0 ;;
+esac
+exec "$(git rev-parse --git-common-dir)/hooks/{name}" "$@"
+"""
+# Looks the repo hook up by two different routes depending on the worktree
+# kind, but hands off in both: must be accepted.
+HANDS_OFF_IN_BOTH_WORKTREE_KINDS = """#!/bin/sh
+case "$(git rev-parse --git-dir)" in
+  */worktrees/*) exec "$(git rev-parse --git-common-dir)/hooks/{name}" "$@" ;;
+  *) exec "$(git rev-parse --git-dir)/hooks/{name}" "$@" ;;
+esac
+"""
 # Saves the shared hooks path, changes to /tmp, then hands off: the repo hook
 # would run from the wrong directory, so it must be refused.
 CHANGES_DIRECTORY = """#!/bin/sh
@@ -364,6 +389,9 @@ class InstallHooksTest(unittest.TestCase):
                 **chaining_bodies(),
                 "commit-msg": HANDS_OFF_ON_COMMIT_EDITMSG,
             },
+            "hands off from both the main and a linked worktree": dict.fromkeys(
+                HOOKS, HANDS_OFF_IN_BOTH_WORKTREE_KINDS
+            ),
             "steps into another directory and back before handing off": dict.fromkeys(
                 HOOKS, CD_AWAY_AND_BACK
             ),
@@ -664,6 +692,26 @@ class InstallHooksTest(unittest.TestCase):
                 "commit-msg": HANDS_OFF_ONLY_ON_ABSOLUTE_PATH,
             },
             "commit-msg drops its argument": {**chaining_bodies(), "commit-msg": DROPS_ARGS},
+            "pre-commit hands off only from a linked worktree": {
+                **chaining_bodies(),
+                "pre-commit": HANDS_OFF_ONLY_IN_LINKED_WORKTREE,
+            },
+            "pre-push hands off only from a linked worktree": {
+                **chaining_bodies(),
+                "pre-push": HANDS_OFF_ONLY_IN_LINKED_WORKTREE,
+            },
+            "commit-msg hands off only from a linked worktree": {
+                **chaining_bodies(),
+                "commit-msg": HANDS_OFF_ONLY_IN_LINKED_WORKTREE,
+            },
+            "pre-commit hands off only from the main worktree": {
+                **chaining_bodies(),
+                "pre-commit": HANDS_OFF_ONLY_IN_MAIN_WORKTREE,
+            },
+            "pre-push hands off only from the main worktree": {
+                **chaining_bodies(),
+                "pre-push": HANDS_OFF_ONLY_IN_MAIN_WORKTREE,
+            },
             "looks in --git-dir, not --git-common-dir": dict.fromkeys(HOOKS, USES_GIT_DIR),
             "changes directory before handing off": dict.fromkeys(HOOKS, CHANGES_DIRECTORY),
         }
