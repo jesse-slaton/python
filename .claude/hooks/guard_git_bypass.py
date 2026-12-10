@@ -27,7 +27,10 @@ does before splitting words (a continuation inside `hooksPath` hides nothing).
    same way: an accepted over-block. `env -S` runs its value as a command
    line, which is checked as a script. `git-commit` counts too, and names match case-insensitively
    on the basename (`/` or a backslash) without a .exe / .cmd / .bat suffix. Redirections between git and its
-   subcommand are skipped as well. The text after every `$(` and backtick
+   subcommand are skipped as well. Only an UNQUOTED operator ends a
+   command: a quoted or escaped `;`, `&&`, `|`, `(` or newline (`-m ';'`,
+   `\\;`) is a word, in both the shlex-equivalent tokenizer and the fallback
+   one. The text after every `$(` and backtick
    is checked as commands too, so a substitution inside double quotes
    (`out="$(git commit -n)"`) is seen. A script given as text is checked
    by this whole function, recursively: the `-c` script of a shell (sh,
@@ -314,9 +317,21 @@ SUBST = re.compile(r"\$\(|`")
 OPERATOR = re.compile(r"&&|\|\||;;|\|&|&>>?|<<<|<<|<>|>>|>\||[<>]&|[;&|()<>\n]")
 # Fallback tokenizer for an unparsable line: an operator, a word (a run of
 # non-space, non-operator text in which a balanced quote on one line stays whole,
-# spaces included), or a lone unbalanced quote. A quote never spans a newline,
-# so a heredoc apostrophe cannot swallow a later command line.
-ROUGH_TOKEN = re.compile(rf"{OPERATOR.pattern}|(?:\"[^\"\n]*\"|'[^'\n]*'|[^\s;&|()<>'\"])+|['\"]")
+# spaces included, and a backslash keeps the next character in the word), or a
+# lone unbalanced quote. A quote never spans a newline here, so a heredoc
+# apostrophe cannot swallow a later command line; ROUGH_TOKEN_SPAN lets a
+# quote span lines (a quoted newline in a message) and both splits are checked.
+ROUGH_TOKEN = re.compile(
+    rf"(?P<op>{OPERATOR.pattern})"
+    r"|(?:\"[^\"\n]*\"|'[^'\n]*'|\\[\s\S]|[^\s;&|()<>'\"\\])+|['\"\\]"
+)
+ROUGH_TOKEN_SPAN = re.compile(
+    rf"(?P<op>{OPERATOR.pattern})"
+    r"|(?:\"[^\"]*\"|'[^']*'|\\[\s\S]|[^\s;&|()<>'\"\\])+|['\"\\]"
+)
+# Characters split_commands treats as blanks between words.
+BLANKS = " \t\r"
+Token = tuple[str, bool]  # (text, is an unquoted operator run)
 # A heredoc operator (`<<`, `<<-`; not the `<<<` here-string). Its body lines
 # are literal text to the shell but shlex may pair quotes across them.
 HEREDOC = re.compile(r"(?<!<)<<(?!<)")
@@ -680,40 +695,116 @@ def split_commands(line: str) -> list[list[str]] | None:
     NOT a comment here (shlex would also cut a word such as `fix#1`), so a
     trailing comment is scanned like any other text.
     """
-    lex = shlex.shlex(join_continuations(line), posix=True, punctuation_chars=PUNCTUATION)
-    lex.whitespace = " \t\r"
-    lex.whitespace_split = True
-    lex.commenters = ""
-    try:
-        tokens = list(lex)
-    except ValueError:
+    tokens = shell_tokens(join_continuations(line))
+    return None if tokens is None else group_commands(tokens)
+
+
+def shell_tokens(text: str) -> list[Token] | None:  # noqa: PLR0912 - one state machine
+    """The words and operator runs of TEXT, each marked when it is an operator; None if unparsable.
+
+    The words are exactly those of `shlex.shlex(text, posix=True,
+    punctuation_chars=PUNCTUATION)` with whitespace " \\t\\r", whitespace_split
+    and no commenters (the same state machine), but each token also says
+    whether it is an UNQUOTED run of operator characters. A quoted or escaped
+    `;` (`-m ';'`, `\\;`) is a word, so only a real operator ends a command.
+    None for an unclosed quote or a trailing backslash, as shlex raises.
+    """
+    tokens: list[Token] = []
+    word: list[str] = []
+    state = " "  # " " between tokens, "a" in a word, "c" in an operator run, or a quote
+    quoted = False
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        i += 1
+        if state in "'\"":
+            if ch == state:
+                state = "a"
+            elif ch == "\\" and state == '"':
+                if i >= n:
+                    return None
+                nxt = text[i]
+                i += 1
+                word.append(nxt if nxt in '\\"' else "\\" + nxt)
+            else:
+                word.append(ch)
+            continue
+        if state == "c":
+            if ch in PUNCTUATION:
+                word.append(ch)
+                continue
+            tokens.append(("".join(word), True))
+            word, state = [], " "
+        if ch in BLANKS:
+            if state == "a":
+                tokens.append(("".join(word), False))
+                word, quoted, state = [], False, " "
+        elif ch in PUNCTUATION:
+            if state == "a":
+                tokens.append(("".join(word), False))
+                word, quoted = [], False
+            word, state = [ch], "c"
+        elif ch in "'\"":
+            state, quoted = ch, True
+        elif ch == "\\":
+            if i >= n:
+                return None
+            word.append(text[i])
+            i += 1
+            state = "a"
+        else:
+            word.append(ch)
+            state = "a"
+    if state in "'\"":
         return None
-    return group_commands(tokens)
+    if state == "c" or (state == "a" and (word or quoted)):
+        tokens.append(("".join(word), state == "c"))
+    return tokens
+
+
+def rough_tokens(line: str, pattern: re.Pattern[str]) -> list[Token]:
+    """The fallback words and operators of LINE by PATTERN (ROUGH_TOKEN or ROUGH_TOKEN_SPAN)."""
+    tokens: list[Token] = []
+    for m in pattern.finditer(join_continuations(line)):
+        if m.group("op"):
+            tokens.append((m.group(), True))
+        else:
+            word = m.group().translate(QUOTES)
+            if word:
+                tokens.append((word, False))
+    return tokens
 
 
 def rough_commands(line: str) -> list[list[str]]:
     """Fallback split for a line shlex cannot parse (an apostrophe in a comment or heredoc).
 
     Words are runs of non-space, non-operator characters in which a quoted
-    run on one line stays together (so a quoted `-m` / `--` / `-n` is one
-    word, as the shell reads it); quote characters and backslashes are then
-    removed. An unbalanced quote is a word of its own and is dropped.
-    Operators split words as in `split_commands`. Heredoc body lines are not
-    git commands, so a heredoc commit without a hook-skip flag stays allowed.
+    run stays together and a backslash keeps the next character (so a quoted
+    `-m` / `--` / `-n` / `;` is one word, as the shell reads it); quote
+    characters and backslashes are then removed. An unbalanced quote is a
+    word of its own and is dropped. Two splits are returned together: one in
+    which a quote never spans a newline (a heredoc apostrophe cannot swallow
+    a later command line) and one in which it may (a quoted newline in a
+    message is not a command boundary). Only an unquoted operator splits.
+    Heredoc body lines are not git commands, so a heredoc commit without a
+    hook-skip flag stays allowed.
     """
-    tokens = [t.translate(QUOTES) for t in ROUGH_TOKEN.findall(join_continuations(line))]
-    return group_commands([t for t in tokens if t])
+    commands = group_commands(rough_tokens(line, ROUGH_TOKEN))
+    spanning = group_commands(rough_tokens(line, ROUGH_TOKEN_SPAN))
+    return commands + [c for c in spanning if c not in commands]
 
 
-def group_commands(tokens: list[str]) -> list[list[str]]:
-    """Group shell TOKENS into simple commands at separators."""
+def group_commands(tokens: list[Token]) -> list[list[str]]:
+    """Group shell TOKENS into simple commands at their unquoted separators."""
     commands: list[list[str]] = [[]]
-    for tok in tokens:
-        # A punctuation run is split into operators; a separator (`;`, `&&`,
-        # `(`, ...) ends the command, a redirection stays in it.
-        pieces = OPERATOR.findall(tok) if tok and set(tok) <= set(PUNCTUATION) else [tok]
+    for tok, is_operator in tokens:
+        # An operator run is split into operators; a separator (`;`, `&&`,
+        # `(`, ...) ends the command, a redirection stays in it. A quoted or
+        # escaped word made of operator characters is just a word.
+        pieces = OPERATOR.findall(tok) if is_operator else [tok]
         for piece in pieces:
-            if piece in SEPARATORS or piece == ";;":
+            if is_operator and (piece in SEPARATORS or piece == ";;"):
                 commands.append([])
             else:
                 commands[-1].append(piece)

@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import random
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -1045,7 +1047,28 @@ DENIED = [
     "git merge --no-edit -m -- --no-verify side",
     "git pull -o -- --no-verify origin main",
     "git push -o -- --no-verify origin HEAD",
+    # CP-75-R7a: a quoted or escaped operator is a word, not a command
+    # boundary (QUOTED_OPERATOR_ROWS below adds every operator in single
+    # quotes, double quotes and escaped, in both tokenizers).
+    "git commit -m ';' -n",
+    "git commit -m '&&' -n",
+    "find . -maxdepth 0 -exec git commit -n -m ';' {} \\;",
 ]
+# CP-75-R7a: every shell operator as a quoted or escaped -m value. Each of
+# `;`, `&&`, `||`, `|`, `&`, `(`, `)` and a newline in quotes, and `;` escaped,
+# committed past a failing hook on git 2.56.1. The `# don't` twin of each row
+# makes the line unparsable, so the fallback tokenizer is covered too.
+QUOTED_OPERATOR_ROWS = [
+    f"git commit -m {q} -n{tail}"
+    for op in (";", "&&", "||", "|", "&", "(", ")", "\n", ";;", "|&", ">", "<")
+    for q in (f"'{op}'", f'"{op}"', f"'a {op} b'")
+    for tail in ("", " # don't")
+] + [
+    f"git commit -m {esc} -n{tail}"
+    for esc in ("\\;", "\\&\\&", "\\|", "\\&", "\\(", "\\)", "a\\;b")
+    for tail in ("", " # don't")
+]
+DENIED += QUOTED_OPERATOR_ROWS
 # CP-75-R5a: realistic lines that MENTION git without a hook skip stay allowed
 # under the any-word scan.
 MENTIONS_GIT = [
@@ -1130,6 +1153,13 @@ ALLOWED = [
     # both (`-n` is a pathspec there).
     "git commit -m x -- -n",
     "git commit -C HEAD -- -n",
+    # CP-75-R7a: an escaped `;` still ends a find -exec slice, and an
+    # unquoted operator still splits commands.
+    "find . -name '*.pyc' -exec rm {} \\; -print",
+    "find . -name x -exec echo {} \\; ; git status",
+    "find . -name x -exec echo {} ';' && git log -n 3",
+    "git commit -m ';' && echo -n done",
+    "git log -n 3; echo '&&' -n",
     "bash scripts/install-hooks.sh",
     "git commit -m 'unterminated",
     "git commit --no-verbose -m x",
@@ -1372,6 +1402,31 @@ class GuardGitBypassTest(HookTestCase):
         self.assertIn("environment variable", result.stdout)
         allowed = {"tool_input": {"command": "ZZ=status git --config-env alias.st=ZZ st"}}
         self.assertIsNone(self.decision(run_hook("guard_git_bypass.py", allowed)))
+
+    def test_shell_tokens_match_shlex_words(self) -> None:
+        # CP-75-R7a: the provenance-keeping tokenizer yields exactly shlex's
+        # words (and None exactly where shlex raises) on random shell text;
+        # only the operator flag is new.
+        guard = load_hook("guard_git_bypass")
+        alphabet = [*"ab -n;&|()<>\n\t\r'\"\\$`#{}=", "git", " -m ", "&&", "\\;", "'x y'", '"\\"b"']
+        rng = random.Random(75)  # noqa: S311 - a reproducible test corpus, not crypto
+        for _ in range(5000):
+            text = "".join(rng.choice(alphabet) for _ in range(rng.randint(0, 14)))
+            lex = shlex.shlex(text, posix=True, punctuation_chars=guard.PUNCTUATION)
+            lex.whitespace = " \t\r"
+            lex.whitespace_split = True
+            lex.commenters = ""
+            try:
+                expected: list[str] | None = list(lex)
+            except ValueError:
+                expected = None
+            tokens = guard.shell_tokens(text)
+            got = None if tokens is None else [word for word, _ in tokens]
+            self.assertEqual(got, expected, repr(text))
+        self.assertEqual(
+            guard.shell_tokens("a ';' \\; ; b"),
+            [("a", False), (";", False), (";", False), (";", True), ("b", False)],
+        )
 
     def test_merge_message_names_merge(self) -> None:
         payload = {"tool_name": "Bash", "tool_input": {"command": "git merge --no-verify x"}}

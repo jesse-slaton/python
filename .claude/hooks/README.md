@@ -118,7 +118,11 @@ hides nothing from the text rule or the token rules.
    (the guard would otherwise stop looking). A redirection between `git` and its subcommand
    (`git 2>/dev/null commit`) is skipped too. `$` is dropped from every word
    first, so ANSI-C and locale quoting (`$'--no-verify'`, `$"-n"`,
-   `--no-$'v'erify`) match like the bare word. Quoted text (a commit message)
+   `--no-$'v'erify`) match like the bare word. Only an unquoted operator
+   ends a command: a quoted or escaped `;`, `&&`, `||`, `|`, `&`, `(`, `)` or
+   newline (`git commit -m ';' -n`, `-m \;`) is a word, in the normal
+   tokenizer (shlex's words, plus a mark on each unquoted operator run) and
+   in the fallback one. Quoted text (a commit message)
    is one token and never matches, EXCEPT the text after a `$(` or backtick:
    that is read as commands up to the end of the line, so a quoted message
    that spells out a substitution running a hook-skipping git command
