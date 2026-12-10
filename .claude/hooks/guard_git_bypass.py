@@ -78,9 +78,16 @@ PUNCTUATION = ";&|()<>\n"
 # shlex returns a run of punctuation as one token (`;>`, `<(`, `)>&`); this
 # splits a run into shell operators, longest first.
 OPERATOR = re.compile(r"&&|\|\||;;|\|&|&>>?|<<<|<<|<>|>>|>\||[<>]&|[;&|()<>\n]")
-# Fallback tokenizer for an unparsable line: an operator or a run of other non-space.
-ROUGH_TOKEN = re.compile(rf"{OPERATOR.pattern}|[^\s;&|()<>]+")
-QUOTES = str.maketrans("", "", "'\"")
+# Fallback tokenizer for an unparsable line: an operator, a word (a run of
+# non-space, non-operator text in which a balanced quote on one line stays whole,
+# spaces included), or a lone unbalanced quote. A quote never spans a newline,
+# so a heredoc apostrophe cannot swallow a later command line.
+ROUGH_TOKEN = re.compile(rf"{OPERATOR.pattern}|(?:\"[^\"\n]*\"|'[^'\n]*'|[^\s;&|()<>'\"])+|['\"]")
+# A heredoc operator (`<<`, `<<-`; not the `<<<` here-string). Its body lines
+# are literal text to the shell but shlex may pair quotes across them.
+HEREDOC = re.compile(r"(?<!<)<<(?!<)")
+# Removed from fallback words: quotes and backslashes (`\git`, `g\it` run git).
+QUOTES = str.maketrans("", "", "'\"\\")
 # git global options that consume the next token. Checked against `git -h`
 # and by probing git 2.56.1: global options take no abbreviations, and of the ones
 # with a value only --exec-path requires the attached `=` form (bare
@@ -240,11 +247,12 @@ def split_commands(line: str) -> list[list[str]] | None:
 def rough_commands(line: str) -> list[list[str]]:
     """Fallback split for a line shlex cannot parse (an apostrophe in a comment or heredoc).
 
-    Words are runs of non-space, non-operator characters with the quote
-    characters removed; operators split them as in `split_commands`. Quoted
-    text is NOT kept together, so a quoted ` -n ` in an unparsable line reads
-    as a flag (fails toward deny). Heredoc body lines are not git commands, so
-    a heredoc commit without a hook-skip flag stays allowed.
+    Words are runs of non-space, non-operator characters in which a quoted
+    run on one line stays together (so a quoted `-m` / `--` / `-n` is one
+    word, as the shell reads it); quote characters and backslashes are then
+    removed. An unbalanced quote is a word of its own and is dropped.
+    Operators split words as in `split_commands`. Heredoc body lines are not
+    git commands, so a heredoc commit without a hook-skip flag stays allowed.
     """
     tokens = [t.translate(QUOTES) for t in ROUGH_TOKEN.findall(join_continuations(line))]
     return group_commands([t for t in tokens if t])
@@ -424,6 +432,10 @@ def check(line: str) -> str | None:
         return REASON_HOOKSPATH
     if commands is None:
         commands = rough_commands(line)
+    elif "\n" in line and HEREDOC.search(line):
+        # shlex can pair an apostrophe in a heredoc body with one on a later
+        # command line and read that command as quoted text: check both splits.
+        commands = commands + rough_commands(line)
     for cmd in commands:
         found = git_invocation(unquote_dollar(cmd))
         if found is None:

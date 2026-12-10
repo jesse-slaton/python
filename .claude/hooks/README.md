@@ -128,11 +128,15 @@ Named false positives (accepted; each fails toward deny):
   (treating it as a comment would also cut `fix#1` and hide a later `-n`).
 - A line `shlex` cannot parse (an apostrophe in a `#` comment or in heredoc
   text, such as `git commit -F - <<'EOF'` with `fix: don't crash` in the body)
-  is split by a rougher fallback: words are runs of non-space text with quote
-  characters dropped, so rules 1 and 3 still run on it (and rule 2 on its raw
-  text). Quoted text is not kept together there, so a quoted ` -n ` in such a
-  line reads as a flag and is denied. A heredoc commit without a hook-skip
-  flag stays allowed.
+  is split by a rougher fallback: words are runs of non-space text in which a
+  quoted run on one line stays together (as the shell reads it), with quote
+  characters and backslashes then dropped (`\git`, `g\it`), so rules 1 and 3
+  still run on it (and rule 2 on its raw text). A lone unbalanced quote is
+  dropped. A line with a heredoc (`<<`) and a newline is checked with BOTH
+  splits, because `shlex` can pair an apostrophe in the heredoc body with one
+  on a later command line and read that command as quoted text; so a git
+  command word on a heredoc body line can be denied. A heredoc commit without
+  a hook-skip flag stays allowed.
 
 Accepted gaps (a text guard cannot see these):
 

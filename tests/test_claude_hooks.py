@@ -569,6 +569,16 @@ DENIED = [
     "git push --no-verify origin HEAD # it's fine",
     "git config --remove-section core # don't",
     "git config --edit # it's quick",
+    # CG4-1: the fallback keeps quoted text together and drops backslashes
+    # (each committed past a failing hook on real git, bash and zsh).
+    'git commit -m "a -m" -n # don\'t',
+    'git commit -m "a -- b" -n # don\'t',
+    "\\git commit -n -m x # don't",
+    "g\\it commit -n -m x # don't",
+    # A quoted run stops at a newline, so a heredoc apostrophe cannot pair with
+    # one on a later command line and hide it (both commit on real git).
+    "git commit -F - <<'EOF'\nfix: don't crash\nEOF\ngit commit -n -m y # it's",
+    'git commit -F - <<"EOF"\nfix: say "hi\nEOF\ngit commit -n -m y # say "bye',
     # Already denied, and real bypasses: kept as regression rows.
     "NULLV=/dev/null git --config-env=core.hooksPath=NULLV commit -m x",
     "NULLV=/dev/null git --config-env core.hooksPath=NULLV commit -m x",
@@ -682,6 +692,9 @@ ALLOWED = [
     "git commit -m x # don't",
     "git push origin HEAD # it's done",
     "git config user.name x # don't",
+    # CG4-1: quoted text in an unparsable line is one word, never a flag.
+    'git commit -m "skip -n later" # don\'t',
+    "git commit -m 'a -m' -s # it's",
 ]
 
 
