@@ -9,7 +9,12 @@ a Gortex write whose target cannot be determined fails CLOSED (see below).
 Every path (file or directory) is matched twice: lexically (normalized,
 relative paths taken against the hook input `cwd`) and with its symlinks
 resolved by os.path.realpath, so a symlink into a lock directory or onto a
-lock file cannot hide one.
+lock file cannot hide one. A file path that EXISTS is also compared by
+(st_dev, st_ino) with every current lock file (both lock directories are
+listed at hook time), so a hard link to a lock (`ln lock-tools.lock
+alias.lock`) is denied under any name. Only a positive match denies: a path
+that does not exist yet cannot be a hard link, and a stat failure leaves the
+other checks to decide.
 
 Native tools: `file_path` (Edit, Write, MultiEdit) or `notebook_path`.
 
@@ -70,8 +75,9 @@ import itertools
 import json
 import os
 import re
+import stat
 import sys
-from pathlib import PurePath
+from pathlib import Path, PurePath
 from typing import Any
 
 sys.path.insert(0, str(PurePath(__file__).parent))
@@ -215,6 +221,72 @@ def lock_family(path: str, cwd: str = "") -> str | None:
 def is_ci_lock(path: str, cwd: str = "") -> bool:
     """True when PATH (resolved against CWD) names a generated CI hash lock."""
     return lock_family(path, cwd) is not None
+
+
+def _absolute(path: str, cwd: str) -> Path:
+    """PATH taken against CWD, else $CLAUDE_PROJECT_DIR, else the process cwd."""
+    path = path.replace("\\", "/")
+    base = cwd or os.environ.get("CLAUDE_PROJECT_DIR", "")
+    if base and not PurePath(path).is_absolute():
+        path = str(PurePath(base) / path)
+    return Path(path).absolute()
+
+
+def _lock_roots(target: Path, cwd: str) -> set[Path]:
+    """Directories that may hold this repo's .github lock directories.
+
+    The checkout this hook lives in, $CLAUDE_PROJECT_DIR, and every ancestor of
+    the hook input CWD and of TARGET (a link outside the repo still has a cwd
+    inside it).
+    """
+    roots = {Path(__file__).resolve().parents[2]}
+    starts = [os.environ.get("CLAUDE_PROJECT_DIR", ""), cwd]
+    for start in [*(Path(s).absolute() for s in starts if s), target.parent]:
+        roots.update((start, *start.parents))
+    return roots
+
+
+def _lock_inodes(target: Path, cwd: str) -> dict[tuple[int, int], tuple[str, str]]:
+    """(st_dev, st_ino) -> (lock family, lock path) for every current CI lock file.
+
+    Each lock directory under each root (see _lock_roots) is listed at hook
+    time (the set is small); a directory or file that cannot be read is skipped.
+    """
+    inodes: dict[tuple[int, int], tuple[str, str]] = {}
+    for root in _lock_roots(target, cwd):
+        for parent, family in LOCK_DIRS:
+            try:
+                entries = list(os.scandir(root / parent / family))
+            except OSError:
+                continue
+            for entry in entries:
+                if not entry.name.lower().endswith(".lock"):
+                    continue
+                try:
+                    st = entry.stat()
+                except OSError:
+                    continue
+                inodes[(st.st_dev, st.st_ino)] = (family, entry.path)
+    return inodes
+
+
+def hard_link_lock(path: str, cwd: str = "") -> tuple[str, str] | None:
+    """(lock family, lock path) when existing file PATH is a hard link to a CI lock.
+
+    A hard link shares the lock's inode, so writing it writes the lock whatever
+    its name. PATH (taken against CWD like lock_family, symlinks followed) is
+    compared by (st_dev, st_ino) with every lock file. Only a positive match
+    counts: a path that does not exist (it cannot be a hard link yet), is not a
+    regular file, or cannot be stat'ed gives None, and the other checks decide.
+    """
+    try:
+        target = _absolute(path, cwd)
+        st = target.stat()
+        if not stat.S_ISREG(st.st_mode):
+            return None
+        return _lock_inodes(target, cwd).get((st.st_dev, st.st_ino))
+    except (OSError, ValueError):
+        return None
 
 
 def in_lock_dir(path: str, cwd: str = "") -> bool:
@@ -419,6 +491,13 @@ def check(data: dict[str, Any]) -> str | None:
         family = lock_family(path, cwd)
         if family:
             return (REASON_TOOLS if family == "ci-tools" else REASON_REQUIREMENTS).format(path=path)
+        linked = hard_link_lock(path, cwd)
+        if linked:
+            family, lock = linked
+            shown = f"{path} (a hard link to {lock}, so it is the same file)"
+            return (REASON_TOOLS if family == "ci-tools" else REASON_REQUIREMENTS).format(
+                path=shown
+            )
     for path in dirs:
         if in_lock_dir(path, cwd):
             return REASON_LOCK_DIR.format(path=path)

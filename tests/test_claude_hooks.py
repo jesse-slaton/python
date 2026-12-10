@@ -246,6 +246,49 @@ class GuardCiLocksTest(HookTestCase):
                     payload["cwd"] = str(repo)
                     self.assertIsNone(self.decision(run_hook("guard_ci_locks.py", payload)))
 
+    def test_hard_link_to_lock_denied(self) -> None:
+        # CP-75-R5b: a hard link shares the lock's inode, so editing it edits
+        # the lock. An existing target whose (st_dev, st_ino) is a lock's is
+        # denied, one case per lock directory, inside and outside the repo.
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            req = repo / ".github" / "ci-requirements" / "lint.lock"
+            tools = repo / ".github" / "ci-tools" / "lock-tools.lock"
+            for lock in (req, tools):
+                lock.parent.mkdir(parents=True)
+                lock.write_text("x")
+            (repo / "sub").mkdir()
+            (repo / "alias.lock").hardlink_to(tools)
+            (repo / "sub" / "notes.txt").hardlink_to(req)
+            (Path(tmp) / "outside.txt").hardlink_to(tools)
+            (repo / "a.txt").write_text("a")
+            (repo / "b.txt").hardlink_to(repo / "a.txt")
+            cases = (
+                ("Edit", "alias.lock", str(repo), "header comment"),
+                ("Write", f"{repo}/alias.lock", "", "header comment"),
+                ("Edit", "sub/notes.txt", str(repo), "Edit the matching .in"),
+                ("Edit", "notes.txt", str(repo / "sub"), "Edit the matching .in"),
+                ("Edit", f"{tmp}/outside.txt", str(repo), "header comment"),
+                ("mcp__gortex__edit_file", "alias.lock", str(repo), "header comment"),
+            )
+            for tool, path, cwd, expected in cases:
+                with self.subTest(tool=tool, path=path, cwd=cwd):
+                    key = "path" if tool.startswith("mcp__") else "file_path"
+                    payload = {"tool_name": tool, "tool_input": {key: path}, "cwd": cwd}
+                    result = run_hook("guard_ci_locks.py", payload)
+                    self.assertEqual(self.decision(result), "deny")
+                    self.assertIn(expected, result.stdout)
+                    self.assertIn("hard link", result.stdout)
+            # A hard link between two non-lock files, and a target that does
+            # not exist yet, stay allowed.
+            for path in ("b.txt", "a.txt", "missing.lock", "sub/new.txt"):
+                with self.subTest(allowed=path):
+                    payload = {"tool_name": "Edit", "tool_input": {"file_path": path}}
+                    payload["cwd"] = str(repo)
+                    result = run_hook("guard_ci_locks.py", payload)
+                    self.assertIsNone(self.decision(result))
+                    self.assertEqual(result.stdout + result.stderr, "")
+
     def test_fails_open(self) -> None:
         for payload in ("not json", "[]", {"tool_input": "oops"}, {}):
             with self.subTest(payload=payload):
