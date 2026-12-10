@@ -1,24 +1,40 @@
 #!/usr/bin/env python3
-"""PreToolUse (Bash): deny git command lines that skip or rewire the repo hooks.
+"""PreToolUse (Bash): deny command lines that skip or rewire the repo's git hooks.
 
-Denied:
-  * `git commit` with --no-verify, or -n alone or inside a short-flag cluster;
-  * `git push` with --no-verify (for push, -n is --dry-run and is allowed);
-  * both commands also deny any abbreviation of --no-verify of 6+ chars (`--no-v`...);
-  * any write of core.hooksPath: `git config [--scope] core.hooksPath VALUE`,
-    `--unset`, `--add`, `--replace-all`, `--remove-section core`,
-    `--rename-section core X`, `--edit`, the `git config set|unset|
-    remove-section|rename-section|edit` subcommands, and a command-scope
-    `git -c core.hooksPath=...`. Keys and section names compare case-insensitively.
+Two mechanisms, both deliberately conservative: they fail toward DENY, and the
+false positives that buys are named in README.md.
 
-Matching is token-based (shlex) and deliberately conservative: text inside a
-quoted argument (a commit message) is one token and never matches, and an
-unparsable line is allowed. False negatives are acceptable; this is a guard
-against honest mistakes, not a sandbox. Fails open on any internal error.
+1. Commit / push hook skips (token-based). `git commit` with --no-verify (or a
+   6+ char abbreviation of it), or -n alone or inside a short flag cluster;
+   `git push` with --no-verify or such an abbreviation (for push, -n is
+   --dry-run and stays allowed). git is found at the start of a simple command,
+   after NAME=VALUE prefixes, or anywhere after a wrapper such as `env -i`,
+   `sudo -u x`, `nice -n 5` or `timeout 60`; `git-commit` counts too.
+
+2. core.hooksPath (text rules instead of a full git/env/config parser).
+   a. Deny any line whose text (quotes, backslashes and `$` removed, lowercased)
+      mentions `hookspath`, `include.path`, `includeif.` or an `[include`
+      section AND mentions git (a `git` word, `git_config`, `gitconfig`),
+      unless every command on the line that mentions it is a plain read:
+      `git [-C dir] config [--get|--get-all|get] [scope/origin flags] <one key>`.
+      This covers GIT_CONFIG_COUNT/KEY_n/PARAMETERS whatever wrapper sets them
+      (`env -i`, `export`, `declare -x`), `-c`, `--config-env` and hand edits
+      of .git/config.
+   b. Deny `git config` that edits (`--edit`, `-e`, `edit`), unsets by regex
+      (`--unset-regexp`, any regex), or acts on the core / include / includeIf
+      section or a key in it (set, add, replace-all, unset, unset-all,
+      remove-section, and rename-section in EITHER direction). A long action
+      flag matches any prefix of 2+ characters, since git's parse-options
+      accepts unambiguous prefixes (an ambiguous one is a git error anyway).
+
+Commands built at runtime (variables, eval, base64, a computed `bash -c`
+string, aliases, scripts) are invisible to a text guard: this catches honest
+mistakes, not deliberate evasion. Fails open on any internal error.
 """
 
 from __future__ import annotations
 
+import re
 import shlex
 import sys
 from pathlib import PurePath
@@ -28,7 +44,25 @@ sys.path.insert(0, str(PurePath(__file__).parent))
 from _hookio import deny, read_input, tool_input
 
 SEPARATORS = {";", "&", "&&", "|", "||", "|&", "\n", "(", ")"}
-PREFIX_WORDS = {"command", "env", "exec", "time", "nohup", "builtin"}
+# Commands that run another command given in their arguments. Their own
+# options may take values, so git is searched for anywhere after them.
+WRAPPERS = {
+    "builtin",
+    "caffeinate",
+    "command",
+    "doas",
+    "env",
+    "exec",
+    "ionice",
+    "nice",
+    "nohup",
+    "stdbuf",
+    "sudo",
+    "taskset",
+    "time",
+    "timeout",
+    "xargs",
+}
 # git global options that consume the next token.
 GIT_OPTS_WITH_VALUE = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env"}
 # git commit options that consume the next token (when not given as --opt=value).
@@ -50,23 +84,55 @@ COMMIT_LONG_WITH_VALUE = {
 COMMIT_SHORT_WITH_VALUE = set("mFCct")
 # Short commit options whose value may only be attached (-S<key>, -u<mode>).
 COMMIT_SHORT_OPTIONAL_VALUE = set("Su")
-CONFIG_OPTS_WITH_VALUE = {"-f", "--file", "--blob", "--type", "--default", "--comment"}
-CONFIG_WRITE_FLAGS = {"--unset", "--unset-all", "--add", "--replace-all"}
-CONFIG_SECTION_FLAGS = {"--remove-section", "--rename-section"}
-CONFIG_SUBCOMMANDS = {"set", "unset", "get", "list", "edit", "remove-section", "rename-section"}
-CONFIG_MIN_PREFIX = len("--unset")
-CONFIG_READ_FLAGS = {"--get", "--get-all", "--get-regexp", "--get-urlmatch", "-l", "--list"}
-HOOKS_KEY = "core.hookspath"
-ENV_KEY_PREFIX = "GIT_CONFIG_KEY_"
-ENV_PARAMETERS = "GIT_CONFIG_PARAMETERS"
-CORE_SECTION = "core"
 NO_VERIFY = "--no-verify"
 # git's parse-options accepts any unambiguous prefix of a long option. For
-# commit and push, `--no-v` also prefixes --no-verbose, so git itself rejects
-# the shortest forms as ambiguous; they are still denied here (conservative: a
-# bypass attempt either way, and the denial costs nothing). `--no-` alone and
-# `--no-verbose` are not prefixes of --no-verify with length >= 6 and stay allowed.
+# commit and push, `--no-v` .. `--no-ver` also prefix --no-verbose, so git
+# rejects them as ambiguous (verified on git 2.56.1); they are still denied
+# (a bypass attempt either way). `--no-` and `--no-verbose` stay allowed.
 NO_VERIFY_MIN_PREFIX = len("--no-v")
+
+# Rule 2a: text that names core.hooksPath or pulls in a config file that could.
+# The lookahead keeps names such as `lib-hookspath.sh` / `hookspath_scan` out.
+SENSITIVE = re.compile(r"hookspath(?![\w.-])|include\.path|includeif\.|\[\s*include")
+# Rule 2a: the line involves git or its config. `\bgit\b` also matches
+# `.git/config` and `git-config`; `.githooks` does not match.
+GIT_CONTEXT = re.compile(r"\bgit\b|git_config|gitconfig")
+SQUASH = str.maketrans("", "", "'\"\\$")
+# Rule 2a plain-read allowlist: flags allowed next to the one key.
+READ_FLAGS = {
+    "--get",
+    "--get-all",
+    "--global",
+    "--system",
+    "--local",
+    "--worktree",
+    "--show-origin",
+    "--show-scope",
+}
+# Rule 2b: long `git config` actions that can change core.hooksPath. A token
+# `--<body>` selects one when BODY (2+ chars) is a prefix of it. Checked against
+# every option in `git config -h` (git 2.56.1): the only other real option
+# sharing a 2+ char prefix is `--regexp` (`--re`), which exists only under the
+# `get` subcommand, where rule 2b does not apply; in the legacy syntax git
+# rejects `--re` as ambiguous (rename-section / remove-section).
+CONFIG_ACTIONS = (
+    "edit",
+    "unset-regexp",
+    "rename-section",
+    "remove-section",
+    "replace-all",
+    "unset-all",
+    "unset",
+    "add",
+)
+# `--edit` opens any config file; `--unset-regexp` takes a regex that can match
+# core.hooksPath in ways a text check cannot decide, so both are always denied.
+CONFIG_ALWAYS_DENY = {"edit", "unset-regexp"}
+CONFIG_WRITE_SUBCOMMANDS = {"set", "unset", "rename-section", "remove-section", "edit"}
+CONFIG_READ_SUBCOMMANDS = {"get", "list"}
+CONFIG_OPTS_WITH_VALUE = {"-f", "--file", "--blob", "-t", "--type", "--default", "--comment"}
+PROTECTED_SECTIONS = ("core", "include", "includeif")
+MIN_ACTION_PREFIX = 2
 
 REASON_VERIFY = (
     "Blocked: `{cmd}` with {flag} skips this repo's git hooks. The hooks in .githooks/ "
@@ -74,26 +140,31 @@ REASON_VERIFY = (
     "every commit and push; fix what they report instead of bypassing them."
 )
 REASON_HOOKSPATH = (
-    "Blocked: changing core.hooksPath re-routes or disables this repo's git hooks, which "
-    "are the local gate for every commit and push. scripts/install-hooks.sh owns the hook "
-    "wiring and scripts/check-hooks.sh verifies it; leave core.hooksPath to the maintainer."
+    "Blocked: this command can change core.hooksPath (directly, through a config "
+    "include, the core section, or `git config --edit`), which re-routes or disables "
+    "this repo's git hooks, the local gate for every commit and push. "
+    "scripts/install-hooks.sh owns the hook wiring and scripts/check-hooks.sh verifies "
+    "it; leave core.hooksPath to the maintainer. Reading it on its own is allowed: "
+    "`git config --get core.hooksPath`."
 )
 
 
-def split_commands(line: str) -> list[list[str]]:
-    """Split a shell line into simple commands (token lists); [] if unparsable.
+def split_commands(line: str) -> list[list[str]] | None:
+    """Split a shell line into simple commands (token lists); None if unparsable.
 
-    Backslash-newline continuations are joined first, as the shell does, so a
-    flag on a continuation line is still seen as an argument of the same command.
+    Backslash-newline continuations are joined first, as the shell does. `#` is
+    NOT a comment here (shlex would also cut a word such as `fix#1`), so a
+    trailing comment is scanned like any other text.
     """
     line = line.replace("\\\r\n", "").replace("\\\n", "")
     lex = shlex.shlex(line, posix=True, punctuation_chars=";&|()<>\n")
     lex.whitespace = " \t\r"
     lex.whitespace_split = True
+    lex.commenters = ""
     try:
         tokens = list(lex)
     except ValueError:
-        return []
+        return None
     commands: list[list[str]] = [[]]
     for tok in tokens:
         if tok in SEPARATORS or (tok and set(tok) <= set(";&|\n")):
@@ -103,57 +174,29 @@ def split_commands(line: str) -> list[list[str]]:
     return [c for c in commands if c]
 
 
-def env_assignments(cmd: list[str]) -> list[str]:
-    """NAME=VALUE tokens that set environment for CMD.
-
-    Leading assignment prefixes (also after `env`, `command`, ...) apply to the
-    command itself; the arguments of `export` persist for the rest of the line.
-    """
-    found: list[str] = []
-    if cmd and cmd[0] == "export":
-        return [t for t in cmd[1:] if "=" in t and not t.startswith("-")]
-    for tok in cmd:
-        if "=" in tok and not tok.startswith("-"):
-            found.append(tok)
-        elif tok not in PREFIX_WORDS:
-            break
-    return found
+def is_git_name(name: str) -> bool:
+    """True for a `git` or `git-<subcommand>` program name."""
+    return name == "git" or (name.startswith("git-") and len(name) > len("git-"))
 
 
-def env_sets_hookspath(assignments: list[str]) -> bool:
-    """True when env assignments make git see a core.hooksPath override.
-
-    GIT_CONFIG_KEY_<n>=core.hooksPath (with GIT_CONFIG_COUNT/VALUE_<n>) and
-    GIT_CONFIG_PARAMETERS (git's own serialized -c list) are command-scoped
-    config. GIT_CONFIG_GLOBAL/GIT_CONFIG_SYSTEM redirecting to another file is
-    NOT inspected here (see README: accepted gap).
-    """
-    for item in assignments:
-        name, value = item.split("=", 1)
-        name = name.upper()
-        lowered = value.lower()
-        if name.startswith(ENV_KEY_PREFIX) and name[len(ENV_KEY_PREFIX) :].isdigit():
-            if lowered.strip() == HOOKS_KEY:
-                return True
-        elif name == ENV_PARAMETERS and HOOKS_KEY in lowered:
-            return True
-    return False
-
-
-def git_invocation(cmd: list[str]) -> tuple[list[str], list[str]] | None:
-    """For a git command return (global option tokens, args from the subcommand on)."""
+def git_invocation(cmd: list[str]) -> tuple[str, list[str]] | None:
+    """For a git command return (subcommand, its args); None for anything else."""
+    names = [PurePath(t).name for t in cmd]
     i = 0
-    while i < len(cmd) and (
-        ("=" in cmd[i] and not cmd[i].startswith("-")) or cmd[i] in PREFIX_WORDS
-    ):
+    while i < len(cmd) and "=" in cmd[i] and not cmd[i].startswith("-"):
         i += 1
-    if i >= len(cmd) or PurePath(cmd[i]).name != "git":
+    if i < len(cmd) and names[i] in WRAPPERS:
+        i = next((j for j in range(i, len(cmd)) if is_git_name(names[j])), len(cmd))
+    if i >= len(cmd):
+        return None
+    if names[i] != "git" and is_git_name(names[i]):
+        return names[i][len("git-") :], cmd[i + 1 :]
+    if names[i] != "git":
         return None
     i += 1
-    start = i
     while i < len(cmd) and cmd[i].startswith("-"):
         i += 2 if cmd[i] in GIT_OPTS_WITH_VALUE else 1
-    return cmd[start:i], cmd[i:]
+    return (cmd[i], cmd[i + 1 :]) if i < len(cmd) else ("", [])
 
 
 def is_no_verify(tok: str) -> bool:
@@ -189,100 +232,88 @@ def commit_skips_hooks(args: list[str]) -> str | None:
     return None
 
 
-def _config_flag(tok: str, flags: set[str]) -> bool:
-    """True when TOK is one of FLAGS or a 6+ char abbreviation of a long one."""
-    if tok in flags:
-        return True
-    return (
-        tok.startswith("--")
-        and len(tok) >= CONFIG_MIN_PREFIX
-        and any(f.startswith(tok) for f in flags)
-    )
+def config_action(tok: str) -> str | None:
+    """The `git config` action long flag TOK selects (any 2+ char prefix), else None."""
+    body = tok[2:].split("=", 1)[0].lower()
+    if len(body) < MIN_ACTION_PREFIX:
+        return None
+    return next((a for a in CONFIG_ACTIONS if a.startswith(body)), None)
 
 
-def _scan_config(args: list[str]) -> tuple[list[str], set[str]]:
-    """Split `git config` args (after any subcommand) into positionals and flag kinds."""
+def is_protected_name(tok: str) -> bool:
+    """True when TOK names the core / include / includeIf section or a key in it."""
+    low = tok.translate(SQUASH).lower()
+    return any(low == s or low.startswith(s + ".") for s in PROTECTED_SECTIONS)
+
+
+def config_rewires_hooks(args: list[str]) -> bool:
+    """Rule 2b: True when `git config ARGS` can change core.hooksPath."""
+    sub = args[0].lower() if args and not args[0].startswith("-") else ""
+    if sub in CONFIG_READ_SUBCOMMANDS:
+        return False
+    actions: set[str] = set()
+    if sub in CONFIG_WRITE_SUBCOMMANDS:
+        actions.add(sub)
+        args = args[1:]
+    else:
+        sub = ""
     positional: list[str] = []
-    kinds: set[str] = set()
     i = 0
     while i < len(args):
         tok = args[i]
         i += 1
         if tok in CONFIG_OPTS_WITH_VALUE:
             i += 1
-        elif tok == "-e" or _config_flag(tok, {"--edit"}):
-            kinds.add("edit")
-        elif _config_flag(tok, CONFIG_SECTION_FLAGS):
-            kinds.add("section")
-        elif _config_flag(tok, CONFIG_WRITE_FLAGS):
-            kinds.add("write")
-        elif _config_flag(tok, CONFIG_READ_FLAGS):
-            kinds.add("read")
-        elif not tok.startswith("-"):
-            positional.append(tok)
-    return positional, kinds
-
-
-def config_writes_hookspath(args: list[str]) -> bool:
-    """True when `git config ARGS` can set, unset or rewrite core.hooksPath.
-
-    Covers the key itself (set, add, replace-all, unset), whole-section changes
-    (`--remove-section core`, `--rename-section core X`) and `--edit`, which
-    opens an editor on a config file that may hold the key. Both the classic
-    flag syntax and the git >= 2.46 subcommand syntax (`set`, `unset`,
-    `remove-section`, `rename-section`, `edit`) are handled. Section and
-    variable names are case-insensitive in git, so every compare lowercases.
-    """
-    sub = args[0] if args and args[0] in CONFIG_SUBCOMMANDS else None
-    positional, kinds = _scan_config(args[1:] if sub else args)
-    if sub in {"get", "list"}:
-        return False
-    if sub == "edit" or "edit" in kinds:
-        return True
-    first = positional[0].lower() if positional else ""
-    if sub in {"remove-section", "rename-section"} or "section" in kinds:
-        return first == CORE_SECTION
-    if first != HOOKS_KEY:
-        return False
-    if sub in {"set", "unset"} or "write" in kinds:
-        return True
-    return "read" not in kinds and len(positional) >= 2  # noqa: PLR2004 - key + value
-
-
-def command_scope_hookspath(opts: list[str]) -> bool:
-    """True when git's global options set core.hooksPath.
-
-    Covers `-c core.hooksPath=X`, the attached `-ccore.hooksPath=X`, `--config-env core.hooksPath=ENV` and the
-    single-token `--config-env=core.hooksPath=ENV`, any key case.
-    """
-    for j, opt in enumerate(opts):
-        if opt.startswith("--config-env="):
-            spec = opt.split("=", 1)[1]
-        elif opt.startswith("-c") and not opt.startswith("--") and len(opt) > 2:  # noqa: PLR2004
-            spec = opt[2:]
-        elif opt in {"-c", "--config-env"} and j + 1 < len(opts):
-            spec = opts[j + 1]
+        elif tok.startswith("--"):
+            action = config_action(tok)
+            if action:
+                actions.add(action)
+        elif tok.startswith("-") and len(tok) > 1:
+            if "e" in tok[1:]:
+                actions.add("edit")
         else:
-            continue
-        if spec.split("=", 1)[0].strip().lower() == HOOKS_KEY:
-            return True
-    return False
+            positional.append(tok)
+    if actions & CONFIG_ALWAYS_DENY:
+        return True
+    # A bare `git config <key> <value>` (no action flag) is a set.
+    writes = bool(actions) or (not sub and len(positional) > 1)
+    return writes and any(is_protected_name(p) for p in positional)
+
+
+def is_plain_read(cmd: list[str]) -> bool:
+    """True for `git [-C dir] config [--get|--get-all|get] [read flags] <one key>`."""
+    i = 1
+    while i + 1 < len(cmd) and cmd[i] == "-C":
+        i += 2
+    if not cmd or PurePath(cmd[0]).name != "git" or i >= len(cmd) or cmd[i] != "config":
+        return False
+    args = cmd[i + 1 :]
+    if args and args[0] == "get":
+        args = args[1:]
+    keys = [a for a in args if not a.startswith("-")]
+    flags = [a for a in args if a.startswith("-")]
+    return len(keys) == 1 and all(f in READ_FLAGS for f in flags)
+
+
+def mentions_hookspath(line: str, commands: list[list[str]] | None) -> bool:
+    """Rule 2a: True when the line names core.hooksPath (or an include) next to git."""
+    text = line.translate(SQUASH).lower()
+    if not SENSITIVE.search(text) or not GIT_CONTEXT.search(text):
+        return False
+    hits = [c for c in commands or [] if SENSITIVE.search(" ".join(c).translate(SQUASH).lower())]
+    return not hits or not all(is_plain_read(c) for c in hits)
 
 
 def check(line: str) -> str | None:
     """Return a deny reason for the shell LINE, or None to allow it."""
     commands = split_commands(line)
-    exported = [a for cmd in commands for a in env_assignments(cmd) if cmd[0] == "export"]
-    for cmd in commands:
+    if mentions_hookspath(line, commands):
+        return REASON_HOOKSPATH
+    for cmd in commands or []:
         found = git_invocation(cmd)
         if found is None:
             continue
-        opts, rest = found
-        if command_scope_hookspath(opts) or env_sets_hookspath(exported + env_assignments(cmd)):
-            return REASON_HOOKSPATH
-        if not rest:
-            continue
-        sub, args = rest[0], rest[1:]
+        sub, args = found
         if "--" in args:
             args = args[: args.index("--") + 1]
         if sub == "commit":
@@ -293,7 +324,7 @@ def check(line: str) -> str | None:
             flag = next((a for a in args if is_no_verify(a)), None)
             if flag:
                 return REASON_VERIFY.format(cmd="git push", flag=flag)
-        elif sub == "config" and config_writes_hookspath(args):
+        elif sub == "config" and config_rewires_hooks(args):
             return REASON_HOOKSPATH
     return None
 
