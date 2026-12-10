@@ -162,6 +162,15 @@ REASON_UNKNOWN = (
     ".github/ci-requirements/ or .github/ci-tools/. Name the target file explicitly "
     "(edit operation file/write/batch with every path set), or pass dry_run: true to preview."
 )
+# Legacy tools do not honor dry_run here, so their denial names the missing
+# or unreadable field instead of suggesting a preview.
+REASON_UNKNOWN_LEGACY = (
+    "Blocked: this Gortex {tool} call ({what}) writes to disk, and the guard cannot tell "
+    "from its input which files it writes, so it could hit a generated CI hash lock under "
+    ".github/ci-requirements/ or .github/ci-tools/. Supply the missing or malformed field "
+    "named above as a non-empty path (for move_symbol both `id` and `target_file`). A "
+    "dry_run flag does not help: this guard does not trust it on legacy tools."
+)
 REASON_LOCK_DIR = (
     "Blocked: {path} is a generated CI hash lock directory; Gortex output written there "
     "could overwrite a lock. Choose another output directory."
@@ -535,7 +544,8 @@ def check(data: dict[str, Any]) -> str | None:
         try:
             files, dirs = gortex_targets(match.group(1), args)
         except Unknown as exc:
-            return REASON_UNKNOWN.format(tool=match.group(1), what=exc)
+            reason = REASON_UNKNOWN_LEGACY if match.group(1) in LEGACY_TOOLS else REASON_UNKNOWN
+            return reason.format(tool=match.group(1), what=exc)
         # A facade dry run writes nothing; legacy tools do not honor dry_run.
         if match.group(1) in LEGACY_TOOLS or args.get("dry_run") is not True:
             more_files, more_dirs = stray_paths(args)

@@ -1385,6 +1385,27 @@ class GuardCiLocksGortexTest(HookTestCase):
                 blind = self.run_gortex("edit", prefix, {"operation": "apply_overlay"})
                 self.assertIn("cannot tell", blind.stdout)
 
+    def test_legacy_denial_names_the_missing_field(self) -> None:
+        # CR-75-R7d: a legacy tool never honors dry_run, so its fail-closed
+        # denial names the missing field instead of suggesting a preview; a
+        # facade tool keeps the dry_run advice.
+        for prefix in GORTEX_PREFIXES:
+            for tool, args in (
+                ("move_symbol", {"id": f"python/{SRC}::f"}),
+                ("move_symbol", {"target_file": "pkg/b.go"}),
+                ("edit_file", {"old_string": "a"}),
+                ("scaffold", {"new_name": "y"}),
+            ):
+                with self.subTest(prefix=prefix, tool=tool, args=args):
+                    result = self.run_gortex(tool, prefix, args)
+                    self.assertEqual(self.decision(result), "deny")
+                    self.assertNotIn("pass dry_run: true", result.stdout)
+                    self.assertIn("missing or malformed field", result.stdout)
+            moved = self.run_gortex("move_symbol", prefix, {"id": f"python/{SRC}::f"})
+            self.assertIn("move_symbol without target_file", moved.stdout)
+            facade = self.run_gortex("edit", prefix, {"operation": "file", "target": {}})
+            self.assertIn("pass dry_run: true", facade.stdout)
+
     def test_non_write_gortex_tools_ignored(self) -> None:
         for name in ("mcp__gortex__read", "mcp__plugin_gortex_gortex__search", "mcp__other__edit"):
             with self.subTest(name):
