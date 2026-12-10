@@ -320,7 +320,11 @@ def check(line: str) -> str | None:
         if found is None:
             continue
         sub, args = found
-        if "--" in args:
+        if sub == "config":
+            # git config accepts `--` before its positionals (`--remove-section -- core`):
+            # drop it rather than cutting the arguments there.
+            args = [a for a in args if a != "--"]
+        elif "--" in args:
             args = args[: args.index("--") + 1]
         if sub == "commit":
             flag = commit_skips_hooks(args)

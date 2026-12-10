@@ -399,6 +399,15 @@ DENIED = [
     # CG3-3: --unset of a core key is denied by the action rule itself (no hooksPath text).
     "git config --unset core.bare",
     "git config --global --unset core.editor",
+    # CG3-2: git config accepts `--` before its positionals (verified on real git).
+    "git config --remove-section -- core",
+    "git config remove-section -- core",
+    "git config --global --remove-section -- core",
+    "git config set -- core.bare true",
+    "git config --rename-section -- foo core",
+    "git config --rename-section -- core foo",
+    "git config --unset -- core.bare",
+    "git config -- core.bare true",
     # include.path / includeIf.*.path pull in a file that can set core.hooksPath.
     "git -c include.path=/tmp/inc commit -m x",
     "git -c includeIf.onbranch:main.path=/tmp/inc commit -m x",
@@ -470,6 +479,10 @@ ALLOWED = [
     "git config --unset user.name",
     "git config --global --unset user.email",
     "git config --unset alias.co",
+    # CG3-2: `--` is dropped for git config, so a non-core key after it stays allowed.
+    "git config --unset -- user.name",
+    "git config set -- user.name x",
+    "git config --remove-section -- alias",
 ]
 
 
