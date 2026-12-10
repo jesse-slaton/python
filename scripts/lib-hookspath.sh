@@ -266,6 +266,20 @@ hookspath_delegates() {
         trap 'exit 143' TERM
         sb="$(mktemp -d "${TMPDIR:-/tmp}/hookspath-probe.XXXXXX")" || exit 1
         sb="$(cd "$sb" && pwd -P)" || exit 1
+        # The sentinel below embeds the sandbox path in single-quoted shell
+        # text, so each ' in it is written as '\'' . It is not passed in the
+        # environment: a global hook may scrub that before it hands off. A
+        # newline cannot be told apart from a path separator by the tools that
+        # read these paths back, so it is refused outright.
+        case "$sb" in
+            *"
+"*)
+                echo "  TMPDIR ('${TMPDIR:-/tmp}') contains a newline; set TMPDIR to a directory whose path has none" >&2
+                exit 1
+                ;;
+        esac
+        sq="'\\''"
+        sbq="${sb//\'/$sq}"
         unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_OBJECT_DIRECTORY \
             GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_PREFIX GIT_NAMESPACE GIT_CEILING_DIRECTORIES
         # No hook may fire while the sandbox itself is built.
@@ -284,10 +298,10 @@ hookspath_delegates() {
         for h in $hooks; do
             cat >"$sb/main/.git/hooks/$h" <<EOF
 #!/bin/sh
-: >'$sb/ran'
-for a in "\$@"; do printf 'args:%s\n' "\$a"; done >'$sb/out'
-cat >'$sb/stdin.got'
-exit "\$(cat '$sb/rc')"
+: >'$sbq/ran'
+for a in "\$@"; do printf 'args:%s\n' "\$a"; done >'$sbq/out'
+cat >'$sbq/stdin.got'
+exit "\$(cat '$sbq/rc')"
 EOF
             chmod +x "$sb/main/.git/hooks/$h"
             hookspath_probe_one "$dir" "$h" "$sb" || exit 1

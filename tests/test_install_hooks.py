@@ -326,6 +326,29 @@ class InstallHooksTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn("delegates every repo hook", result.stdout)
 
+    def test_probe_survives_a_quote_and_space_in_tmpdir(self) -> None:
+        # The sentinel is generated shell text with the sandbox path inside
+        # single quotes; a quote in TMPDIR must not corrupt it.
+        tmpdir = self.tmp / "it's a tmp dir"
+        tmpdir.mkdir()
+        self.env["TMPDIR"] = str(tmpdir)
+        self.set_global_hookspath(chaining_bodies())
+        result = self.install()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("delegates every repo hook", result.stdout)
+        self.assertEqual(list(tmpdir.glob("hookspath-probe.*")), [])
+
+    def test_probe_refuses_a_newline_in_tmpdir(self) -> None:
+        tmpdir = self.tmp / "new\nline"
+        tmpdir.mkdir()
+        self.env["TMPDIR"] = str(tmpdir)
+        self.set_global_hookspath(chaining_bodies())
+        result = self.install()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("TMPDIR", result.stderr)
+        self.assertIn("newline", result.stderr)
+        self.assertEqual(list(tmpdir.glob("hookspath-probe.*")), [])
+
     def test_install_prints_the_accepted_note_once(self) -> None:
         self.set_global_hookspath(chaining_bodies())
         result = self.install()
