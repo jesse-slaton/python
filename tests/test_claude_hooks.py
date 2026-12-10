@@ -1053,6 +1053,28 @@ DENIED = [
     "git commit -m ';' -n",
     "git commit -m '&&' -n",
     "find . -maxdepth 0 -exec git commit -n -m ';' {} \\;",
+    # CP-75-R7b: a later assignment must not rewrite the value an earlier
+    # invocation ran with. The first, the GIT_CONFIG_KEY_0 row and the
+    # GIT_CONFIG_PARAMETERS row committed past a failing hook on git 2.56.1;
+    # the GIT_EDITOR / GIT_SSH_COMMAND rows by specification (same value
+    # check as the R6b rows, a tty or an ssh URL is needed to run them).
+    "ZZ='commit -n -m x' git --config-env=alias.zz=ZZ zz; ZZ=status",
+    "ZZ='!git commit -n -m x' git --config-env alias.zz=ZZ zz && ZZ=status",
+    "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.zz GIT_CONFIG_VALUE_0='commit -n -m x' git zz;"
+    " GIT_CONFIG_KEY_0=user.name",
+    "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.zz GIT_CONFIG_VALUE_0='commit -n -m x' git zz;"
+    " GIT_CONFIG_VALUE_0=x",
+    "GIT_CONFIG_PARAMETERS=\"'alias.zz'='commit -n -m x'\" git zz; GIT_CONFIG_PARAMETERS=",
+    "GIT_EDITOR=\"sh -c 'git commit -n -m x' --\" git commit --allow-empty; GIT_EDITOR=vim",
+    "GIT_SEQUENCE_EDITOR=\"sh -c 'git commit -n -m x' --\" git rebase -i HEAD~1; GIT_SEQUENCE_EDITOR=:",
+    "GIT_SSH_COMMAND=\"sh -c 'git commit -n -m x' --\" git fetch ssh://h/r; GIT_SSH_COMMAND=ssh",
+    # A value whose reach is uncertain (a loop, a function called later, an
+    # assignment after the git word, which is an argument, not a prefix):
+    # every value the name is given on the line is checked.
+    "export ZZ=status; for i in 1 2; do git --config-env=alias.zz=ZZ zz; export ZZ='commit -n'; done",
+    "f() { git --config-env=alias.zz=ZZ zz; }; ZZ='commit -n -m x' f; ZZ=status",
+    "export ZZ='commit -n -m x'; git --config-env=alias.zz=ZZ zz ZZ=status",
+    "if true; then ZZ='commit -n'; else ZZ=status; fi; export ZZ; git --config-env=alias.zz=ZZ zz",
 ]
 # CP-75-R7a: every shell operator as a quoted or escaped -m value. Each of
 # `;`, `&&`, `||`, `|`, `&`, `(`, `)` and a newline in quotes, and `;` escaped,
@@ -1160,6 +1182,10 @@ ALLOWED = [
     "find . -name x -exec echo {} ';' && git log -n 3",
     "git commit -m ';' && echo -n done",
     "git log -n 3; echo '&&' -n",
+    # CP-75-R7b: a prefix assignment is the value its own command runs with.
+    "ZZ='commit -n -m x' true; ZZ=status git --config-env alias.st=ZZ st",
+    "ZZ=status git --config-env alias.st=ZZ st; ZZ=log git --config-env alias.st=ZZ st",
+    "GIT_EDITOR=vim git commit; GIT_EDITOR=true git commit --amend",
     "bash scripts/install-hooks.sh",
     "git commit -m 'unterminated",
     "git commit --no-verbose -m x",
@@ -1427,6 +1453,16 @@ class GuardGitBypassTest(HookTestCase):
             guard.shell_tokens("a ';' \\; ; b"),
             [("a", False), (";", False), (";", False), (";", True), ("b", False)],
         )
+
+    def test_env_values_per_invocation(self) -> None:
+        # CP-75-R7b: every value a name is given on the line is kept; a
+        # command's own prefix assignment is the one value it runs with.
+        guard = load_hook("guard_git_bypass")
+        commands = [["ZZ=bad", "true"], ["ZZ=ok", "git", "zz"], ["export", "ZZ=bad"]]
+        env = guard.line_env(commands)
+        self.assertEqual(env, {"ZZ": ["bad", "ok"]})
+        self.assertEqual(guard.command_env(commands[1], env), {"ZZ": ["ok"]})
+        self.assertEqual(guard.command_env(["git", "zz", "ZZ=x"], env), {"ZZ": ["bad", "ok"]})
 
     def test_merge_message_names_merge(self) -> None:
         payload = {"tool_name": "Bash", "tool_input": {"command": "git merge --no-verify x"}}

@@ -877,6 +877,8 @@ def git_invocations(cmd: list[str]) -> list[tuple[str, list[str], list[Setting]]
 
 
 Setting = tuple[str, str, bool]
+# NAME -> every value the line gives the environment variable NAME (see line_env).
+Env = dict[str, list[str]]
 
 
 def git_at(cmd: list[str], names: list[str], i: int) -> tuple[str, list[str], list[Setting]] | None:
@@ -1310,7 +1312,7 @@ def operands_after(args: list[str], word: str, skip: set[str]) -> list[str] | No
     return rest
 
 
-def git_runs(sub: str, args: list[str], settings: list[Setting], env: dict[str, str]) -> list[str]:
+def git_runs(sub: str, args: list[str], settings: list[Setting], env: Env) -> list[str]:
     """Every command string one git invocation runs itself, as shell text to check.
 
     The value of a command-running option (GIT_EXEC_OPTIONS: rebase --exec,
@@ -1319,8 +1321,9 @@ def git_runs(sub: str, args: list[str], settings: list[Setting], env: dict[str, 
     `for-each-repo` runs, an `ext::` URL's command, and every config value
     the invocation sets (global -c / --config-env, `clone -c`, `git config
     <key> <value>`), read by config_value_script. A --config-env value is
-    looked up in ENV (assignments on the same line); an alias whose value is
-    not there raises AliasFromEnv.
+    looked up in ENV (assignments on the same line, every value a name is
+    given, or the command's own prefix value; see command_env); an alias
+    whose variable has no value there raises AliasFromEnv.
     """
     scripts = git_option_scripts(sub, args)
     foreach = operands_after(args, "foreach", FOREACH_SKIP) if sub == "submodule" else None
@@ -1341,15 +1344,18 @@ def git_runs(sub: str, args: list[str], settings: list[Setting], env: dict[str, 
 
 
 def invocation_config(
-    sub: str, args: list[str], settings: list[Setting], env: dict[str, str]
+    sub: str, args: list[str], settings: list[Setting], env: Env
 ) -> list[tuple[str, str]]:
-    """Every (key, value) config pair one git invocation sets (see git_runs)."""
+    """Every (key, value) config pair one git invocation sets (see git_runs).
+
+    A --config-env key is paired with EVERY value ENV holds for its variable.
+    """
     pairs: list[tuple[str, str]] = []
     for key, value, from_env in settings:
         if not from_env:
             pairs.append((key, value))
-        elif value in env:
-            pairs.append((key, env[value]))
+        elif env.get(value):
+            pairs.extend((key, v) for v in env[value])
         elif key.lower().startswith("alias."):
             raise AliasFromEnv(key)
     if sub == "config":
@@ -1368,31 +1374,61 @@ def invocation_config(
     return pairs
 
 
-def line_env(commands: list[list[str]]) -> dict[str, str]:
-    """NAME -> VALUE for every NAME=VALUE word on the line (prefix, export, env, ...)."""
-    env: dict[str, str] = {}
+def add_assignments(env: Env, words: list[str]) -> None:
+    """Add every NAME=VALUE word in WORDS to the multi-valued ENV (each value once)."""
+    for tok in words:
+        m = ASSIGNMENT.fullmatch(tok)
+        if m:
+            values = env.setdefault(m.group(1), [])
+            if m.group(2) not in values:
+                values.append(m.group(2))
+
+
+def line_env(commands: list[list[str]]) -> Env:
+    """NAME -> EVERY value the line gives it (prefix, bare statement, export, env, ...).
+
+    One last-value-wins value per name would let a later assignment rewrite
+    the value an earlier command ran with (`ZZ=bad git ...; ZZ=ok`); which
+    value reaches a command can also depend on a loop, a branch or a
+    function called later. So every value a name is ever given on the line
+    is kept, and each is checked: a superset of any order of evaluation.
+    """
+    env: Env = {}
     for cmd in commands:
-        for tok in unquote_dollar(cmd):
-            m = ASSIGNMENT.fullmatch(tok)
-            if m:
-                env[m.group(1)] = m.group(2)
+        add_assignments(env, unquote_dollar(cmd))
     return env
 
 
-def env_scripts(env: dict[str, str]) -> list[str]:
+def command_env(cmd: list[str], env: Env) -> Env:
+    """The environment values the git invocations in the simple command CMD may see.
+
+    A NAME=VALUE word before the command's first git word is a prefix
+    assignment: that command runs with exactly that value, whatever the rest
+    of the line assigns (`ZZ=ok git ...` after `ZZ=bad true`). Every other
+    name takes every value ENV (line_env) holds for it.
+    """
+    words = unquote_dollar(cmd)
+    first_git = next((i for i, w in enumerate(words) if is_git_name(program_name(w))), len(words))
+    own: Env = {}
+    add_assignments(own, words[:first_git])
+    return {**env, **own}
+
+
+def env_scripts(env: Env) -> list[str]:
     """Shell text the environment assignments ENV make git run, for checking.
 
-    EXEC_ENV values (GIT_EDITOR, GIT_SEQUENCE_EDITOR, GIT_SSH_COMMAND, ...),
-    each GIT_CONFIG_VALUE_<n> read as the value of GIT_CONFIG_KEY_<n>, and
-    each `'key'='value'` pair in GIT_CONFIG_PARAMETERS.
+    Every value of each EXEC_ENV name (GIT_EDITOR, GIT_SEQUENCE_EDITOR,
+    GIT_SSH_COMMAND, ...), each value of GIT_CONFIG_VALUE_<n> read as the
+    value of EVERY value of GIT_CONFIG_KEY_<n>, and each `'key'='value'` pair
+    in every value of GIT_CONFIG_PARAMETERS.
     """
-    scripts = [v for k, v in env.items() if k in EXEC_ENV]
-    for name, value in env.items():
+    scripts = [v for k, values in env.items() if k in EXEC_ENV for v in values]
+    for name, values in env.items():
         m = CONFIG_VALUE_ENV.fullmatch(name)
         if m:
-            scripts.append(config_value_script(env.get(f"GIT_CONFIG_KEY_{m.group(1)}", ""), value))
-    params = env.get("GIT_CONFIG_PARAMETERS")
-    if params:
+            keys = env.get(f"GIT_CONFIG_KEY_{m.group(1)}") or [""]
+            scripts.extend(config_value_script(k, v) for k in keys for v in values)
+    for params in env.get("GIT_CONFIG_PARAMETERS", []):
         try:
             words = shlex.split(params)
         except ValueError:
@@ -1403,8 +1439,13 @@ def env_scripts(env: dict[str, str]) -> list[str]:
     return [s for s in scripts if s.strip()]
 
 
-def git_scripts(cmd: list[str], env: dict[str, str]) -> list[str]:
-    """Every command string the git invocations in CMD run themselves (see git_runs)."""
+def git_scripts(cmd: list[str], env: Env) -> list[str]:
+    """Every command string the git invocations in CMD run themselves (see git_runs).
+
+    ENV is the line's environment (line_env); the command's own prefix
+    assignments take precedence (command_env).
+    """
+    env = command_env(cmd, env)
     scripts: list[str] = []
     for sub, args, settings in git_invocations(unquote_dollar(cmd)):
         scripts.extend(git_runs(sub.lower(), args, settings, env))

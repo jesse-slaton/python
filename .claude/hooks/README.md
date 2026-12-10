@@ -153,7 +153,14 @@ hides nothing from the text rule or the token rules.
    `VISUAL` and `PAGER` assigned on the line are checked as shell commands.
    `--config-env alias.<name>=<VAR>` takes its value from `VAR` when the
    line assigns it, and is denied when it does not (the alias cannot be
-   read). Confirmed to make a hook-skipping commit on git 2.56.1: rebase
+   read). Environment values are resolved per invocation: a `NAME=VALUE`
+   prefix of the command that runs git is the one value that command sees,
+   and any other name is checked with EVERY value it is given anywhere on
+   the line (a bare `X=v` statement, `export`, a loop, a branch, a function
+   called later), so a later `ZZ=status` cannot rewrite the value an earlier
+   `git --config-env alias.zz=ZZ zz` ran with. The same holds for
+   `GIT_CONFIG_KEY_<n>` / `GIT_CONFIG_VALUE_<n>` (every key paired with every
+   value), `GIT_CONFIG_PARAMETERS` and the `GIT_*_EDITOR` / SSH variables. Confirmed to make a hook-skipping commit on git 2.56.1: rebase
    `--exec` / `-x` / `--exec=` / `--ex` / `-ix`, `submodule foreach` (with
    and without `--recursive`), a `!` alias and a plain alias by `-c`,
    `--config-env`, `clone -c`, `git config alias.x` then use,
