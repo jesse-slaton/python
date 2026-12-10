@@ -1,0 +1,207 @@
+"""Tests for the Claude Code project hooks in .claude/hooks/.
+
+Each hook is run as Claude Code runs it: a subprocess with the hook input JSON
+on stdin. A PreToolUse deny is exit 0 plus a hookSpecificOutput JSON object on
+stdout.
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+from typing import Any
+
+REPO = Path(__file__).resolve().parents[1]
+HOOKS = REPO / ".claude" / "hooks"
+
+
+def run_hook(
+    name: str, payload: object, env: dict[str, str] | None = None
+) -> subprocess.CompletedProcess[str]:
+    """Run hook script NAME with PAYLOAD (JSON-encoded unless a str) on stdin."""
+    stdin = payload if isinstance(payload, str) else json.dumps(payload)
+    return subprocess.run(  # noqa: S603 - fixed argv: this interpreter + a repo hook script
+        [sys.executable, str(HOOKS / name)],
+        input=stdin,
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+        timeout=60,
+    )
+
+
+class HookTestCase(unittest.TestCase):
+    """Shared assertion for PreToolUse decisions."""
+
+    def decision(self, result: subprocess.CompletedProcess[str]) -> str | None:
+        """The PreToolUse permissionDecision in the hook's stdout, if any."""
+        self.assertEqual(result.returncode, 0, result.stderr)
+        if not result.stdout.strip():
+            return None
+        spec: dict[str, Any] = json.loads(result.stdout)["hookSpecificOutput"]
+        self.assertEqual(spec["hookEventName"], "PreToolUse")
+        self.assertTrue(spec["permissionDecisionReason"])
+        return str(spec["permissionDecision"])
+
+
+class SettingsTest(unittest.TestCase):
+    def test_settings_has_no_permissions_and_wires_every_hook(self) -> None:
+        data = json.loads((REPO / ".claude" / "settings.json").read_text())
+        self.assertNotIn("permissions", data)
+        text = json.dumps(data)
+        for script in ("guard_ci_locks.py", "guard_git_bypass.py"):
+            self.assertIn(script, text)
+            self.assertTrue((HOOKS / script).is_file(), script)
+
+
+class GuardCiLocksTest(HookTestCase):
+    """guard_ci_locks.py (PreToolUse Edit|Write|MultiEdit|NotebookEdit)."""
+
+    def test_ci_lock_edit_denied(self) -> None:
+        for path in (
+            "/abs/repo/.github/ci-requirements/lint.lock",
+            "/abs/repo/.github/ci-tools/lock-tools.lock",
+            ".github/ci-requirements/test.lock",
+        ):
+            with self.subTest(path):
+                payload = {"tool_name": "Edit", "tool_input": {"file_path": path}}
+                result = run_hook("guard_ci_locks.py", payload)
+                self.assertEqual(self.decision(result), "deny")
+                self.assertIn("check-ci-locks-fresh.sh --write", result.stdout)
+
+    def test_normalized_case_and_notebook_denied(self) -> None:
+        cases = (
+            ("NotebookEdit", "notebook_path", "/r/.github/ci-requirements/lint.lock", None),
+            ("Edit", "file_path", "/r/.github/ci-requirements/../ci-requirements/lint.lock", None),
+            ("Edit", "file_path", "/r/scripts/../.github/ci-tools/lock-tools.lock", None),
+            ("Edit", "file_path", "/r/.GitHub/CI-Requirements/lint.LOCK", None),
+            ("Edit", "file_path", "../.github/ci-tools/x.lock", "/r/sub"),
+            ("Edit", "file_path", "x.lock", "/r/.github/ci-requirements"),
+        )
+        for tool, key, path, cwd in cases:
+            with self.subTest(path):
+                payload: dict[str, Any] = {"tool_name": tool, "tool_input": {key: path}}
+                if cwd:
+                    payload["cwd"] = cwd
+                self.assertEqual(self.decision(run_hook("guard_ci_locks.py", payload)), "deny")
+
+    def test_dotdot_out_of_lock_dir_allowed(self) -> None:
+        payload = {"tool_input": {"file_path": "/r/.github/ci-requirements/../x.lock"}}
+        self.assertIsNone(self.decision(run_hook("guard_ci_locks.py", payload)))
+
+    def test_other_edits_allowed(self) -> None:
+        for path in (
+            "/abs/repo/.github/ci-requirements/lint.in",
+            "/abs/repo/.github/workflows/ci.yml",
+            "/abs/repo/uv.lock",
+            "/abs/repo/other/ci-requirements/x.lock",
+            "/abs/repo/scripts/check-ci-locks-fresh.sh",
+        ):
+            with self.subTest(path):
+                payload = {"tool_name": "Write", "tool_input": {"file_path": path, "content": "x"}}
+                self.assertIsNone(self.decision(run_hook("guard_ci_locks.py", payload)))
+
+    def test_fails_open(self) -> None:
+        for payload in ("not json", "[]", {"tool_input": "oops"}, {}):
+            with self.subTest(payload=payload):
+                self.assertIsNone(self.decision(run_hook("guard_ci_locks.py", payload)))
+
+
+DENIED = [
+    "git commit --no-verify -m x",
+    "git commit -n -m x",
+    "git commit -nm x",
+    "git commit -am x -n",
+    "git commit -sn",
+    "git -C /tmp/r commit --no-verify",
+    "echo ok && git commit -n",
+    "FOO=1 git commit -n",
+    "git push --no-verify origin HEAD",
+    "git push origin HEAD --no-verify",
+    "git config core.hooksPath /tmp/h",
+    "git config --global core.hooksPath ~/h",
+    "git config --local core.hooksPath .githooks",
+    "git config --unset core.hooksPath",
+    "git config --global --unset-all core.hookspath",
+    "git config set core.hooksPath x",
+    "git config unset --global core.hooksPath",
+    "git -c core.hooksPath=/dev/null commit -m x",
+    "/usr/bin/git commit -n",
+    "git commit \\\n  --no-verify -m x",
+    "git commit -m x \\\n-n",
+    "git push \\\n --no-verify origin HEAD",
+    "git commit --no-veri -m x",
+    "git commit --no-verif -m x",
+    "git push --no-v origin HEAD",
+    "git push --no-veri origin HEAD",
+    "git push --no-verif origin HEAD",
+    "git --config-env=core.hooksPath=HOOKS commit -m x",
+    "git --config-env core.hooksPath=HOOKS commit -m x",
+    "git -c core.hooksPath= commit -m x",
+    "git -c Core.HooksPath=/dev/null commit -m x",
+    "git -c core.hookspath commit -m x",
+    "git config core.hooksPath ''",
+    'git config --global core.hooksPath ""',
+    "git config --system core.hooksPath /x",
+    "git config --worktree core.hooksPath /x",
+    "git config --local core.hooksPath ''",
+]
+ALLOWED = [
+    "git commit -m 'skip with --no-verify -n later'",
+    'git commit -m "core.hooksPath --no-verify"',
+    "git commit -m -n",
+    "git commit -F -n",
+    "git commit -S -m x",
+    "git commit -am x",
+    "git push -n origin HEAD",
+    "git push --dry-run",
+    "git log -n 3",
+    "git config --get core.hooksPath",
+    "git config core.hooksPath",
+    "git config --show-scope --get-all core.hooksPath",
+    "git config get core.hooksPath",
+    "git config --global user.name x",
+    "echo git commit --no-verify",
+    "grep -n -- --no-verify .githooks/pre-push",
+    "git commit -- -n",
+    "bash scripts/install-hooks.sh",
+    "git commit -m 'unterminated",
+    "git commit --no-verbose -m x",
+    "git commit --no- -m x",
+    "git push --no-verbose origin HEAD",
+    "git push --no-thin origin HEAD",
+    "git commit -m x \\\n--amend",
+    "git --config-env=user.name=NAME commit -m x",
+    "git -c user.name=x commit -m x",
+]
+
+
+class GuardGitBypassTest(HookTestCase):
+    """guard_git_bypass.py (PreToolUse Bash)."""
+
+    def test_bypass_denied(self) -> None:
+        for command in DENIED:
+            with self.subTest(command):
+                payload = {"tool_name": "Bash", "tool_input": {"command": command}}
+                result = run_hook("guard_git_bypass.py", payload)
+                self.assertEqual(self.decision(result), "deny")
+                self.assertIn("local gate", result.stdout)
+
+    def test_other_commands_allowed(self) -> None:
+        for command in ALLOWED:
+            with self.subTest(command):
+                payload = {"tool_name": "Bash", "tool_input": {"command": command}}
+                self.assertIsNone(self.decision(run_hook("guard_git_bypass.py", payload)))
+
+    def test_fails_open(self) -> None:
+        for payload in ("{", "null", {"tool_input": {"command": 3}}):
+            with self.subTest(payload=payload):
+                self.assertIsNone(self.decision(run_hook("guard_git_bypass.py", payload)))
+
+
+if __name__ == "__main__":
+    unittest.main()
