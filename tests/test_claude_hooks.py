@@ -396,6 +396,9 @@ DENIED = [
     "git config unset core.x",
     "git config --add core.x y",
     "git config core.autocrlf false",
+    # CG3-3: --unset of a core key is denied by the action rule itself (no hooksPath text).
+    "git config --unset core.bare",
+    "git config --global --unset core.editor",
     # include.path / includeIf.*.path pull in a file that can set core.hooksPath.
     "git -c include.path=/tmp/inc commit -m x",
     "git -c includeIf.onbranch:main.path=/tmp/inc commit -m x",
@@ -463,6 +466,10 @@ ALLOWED = [
     "git config --get-color color.diff.old red",
     "git config --expiry-date --get gc.pruneExpire",
     "git -cuser.name=x commit -m x",
+    # CG3-3: an exact action name wins over a prefix scan (--unset is not --unset-regexp).
+    "git config --unset user.name",
+    "git config --global --unset user.email",
+    "git config --unset alias.co",
 ]
 
 

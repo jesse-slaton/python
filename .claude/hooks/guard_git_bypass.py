@@ -233,8 +233,14 @@ def commit_skips_hooks(args: list[str]) -> str | None:
 
 
 def config_action(tok: str) -> str | None:
-    """The `git config` action long flag TOK selects (any 2+ char prefix), else None."""
+    """The `git config` action long flag TOK selects (exact name, else a 2+ char prefix).
+
+    An exact name wins: `--unset` is the unset action, not a prefix of
+    `--unset-regexp` (which git would also reject as ambiguous if it were one).
+    """
     body = tok[2:].split("=", 1)[0].lower()
+    if body in CONFIG_ACTIONS:
+        return body
     if len(body) < MIN_ACTION_PREFIX:
         return None
     return next((a for a in CONFIG_ACTIONS if a.startswith(body)), None)
