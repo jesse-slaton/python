@@ -22,13 +22,15 @@ Gortex tools (`mcp__gortex__{edit,refactor}` and the plugin prefix
 * edit `batch`: every `changes[]` item; `edit_file` / `delete_file` check
   `path`, `move_file` checks `source` and `destination` (the destination also
   as a directory: it may name one to move into), `edit_symbol` checks the file
-  in `id`. A missing path, a non-object item or an unknown `op` fails
-  closed. A call with no `changes` is a transaction status query (no write).
+  in `id`. A missing path, an `id` that names no file (missing, empty, not a
+  string, no `::`, or an empty file part), a non-object item or an unknown
+  `op` fails closed. A call with no `changes` is a transaction status query (no write).
 * edit `symbol` / `scaffold`, refactor `rename` / `delete` / `inline`: the
   file in `target.symbol` (`<repo>/<repo-relative path>::<name>`). A lock file
   holds no symbols, so these cannot write one: a missing id is allowed (Gortex
   rejects it), and a rename's edits to OTHER files are symbol references,
-  never lock content.
+  never lock content. A present `target.symbol` that names no file (empty,
+  not a string, no `::`, or an empty file part) fails closed.
 * refactor `move`: the symbol's file and `destination` (also as a
   directory); a missing `destination` fails closed (it is the file written).
 * edit `docs` (`options.output_path`) and `export_graph`
@@ -51,7 +53,8 @@ each may name one), `output_dir` as a directory, `id` as a
 symbol id (the file before `::`; `scaffold`, `inline_symbol` and
 `safe_delete_symbol` write that file), and the same fields in each `edits[]`
 / `changes[]` item. A call with no recognized field, a non-string field, an
-`id` with no file part, or an item with no path fails CLOSED. An `edits` /
+`id` with no file part (no `::`, or nothing before it), or an item with
+no path fails CLOSED. An `edits` /
 `changes` given as a JSON-encoded string is decoded first (a decode failure
 fails closed), and a `batch_edit` with only a `transaction_id` is a status
 query and is allowed (`export_graph`
@@ -234,10 +237,29 @@ def _get(obj: object, key: str) -> object:
 
 
 def symbol_file(symbol: object) -> list[str]:
-    """The file part of a Gortex symbol id (`repo/path::name`), as a path list."""
+    """The file part of a Gortex symbol id (`repo/path::name`), as a path list.
+
+    Empty when SYMBOL is not a string, has no `::`, or has an empty file part
+    (`::name`): no file can be told, and every caller fails closed on that.
+    """
     if isinstance(symbol, str) and "::" in symbol:
-        return [symbol.split("::", 1)[0]]
+        path = symbol.split("::", 1)[0]
+        return [path] if path else []
     return []
+
+
+def symbol_target(symbol: object, what: str) -> list[str]:
+    """The file a facade symbol operation writes, from its `target.symbol`.
+
+    A missing symbol writes nothing (Gortex rejects the call), so it gives no
+    file; a present one that names no file (see symbol_file) raises Unknown.
+    """
+    if symbol is None:
+        return []
+    files = symbol_file(symbol)
+    if not files:
+        raise Unknown(f"{what} with target.symbol {symbol!r}, which names no file")
+    return files
 
 
 def batch_targets(changes: object, dirs: list[str]) -> list[str]:
@@ -262,7 +284,10 @@ def batch_targets(changes: object, dirs: list[str]) -> list[str]:
             paths.append(_str(_get(item, "destination"), "batch move_file without a destination"))
             dirs.append(paths[-1])
         elif op == "edit_symbol":
-            paths.extend(symbol_file(_get(item, "id")))
+            files = symbol_file(_get(item, "id"))
+            if not files:
+                raise Unknown("batch edit_symbol without an id that names a file")
+            paths.extend(files)
         else:
             raise Unknown(f"batch change with op {op!r}")
     return paths
@@ -353,9 +378,9 @@ def facade_targets(tool: str, args: dict[str, Any]) -> tuple[list[str], list[str
     elif (tool == "edit" and op in {"symbol", "scaffold"}) or (
         tool == "refactor" and op in {"rename", "delete", "inline"}
     ):
-        files.extend(symbol_file(_get(target, "symbol")))
+        files.extend(symbol_target(_get(target, "symbol"), op))
     elif tool == "refactor" and op == "move":
-        files.extend(symbol_file(_get(target, "symbol")))
+        files.extend(symbol_target(_get(target, "symbol"), op))
         files.append(_str(args.get("destination"), "move without destination"))
         dirs.append(files[-1])
     elif tool == "refactor" and op in {"apply_code_action", "fix_all"}:

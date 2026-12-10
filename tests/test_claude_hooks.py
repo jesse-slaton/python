@@ -419,6 +419,36 @@ GORTEX_DENIED: list[tuple[str, dict[str, Any]]] = [
     ("batch_edit", {"edits": "[]"}),
     ("batch_edit", {"transaction_id": "t1", "edits": json.dumps([{"path": LOCK}])}),
     ("edit_file", {"transaction_id": "t1"}),
+    # CP-75-R4b: a batch edit_symbol whose id names no file fails closed, as
+    # legacy batch_edit does; so does a symbol id with an empty file part, and
+    # a present but malformed target.symbol on the facade symbol operations.
+    ("edit", {"operation": "batch", "changes": [{"op": "edit_symbol"}]}),
+    ("edit", {"operation": "batch", "changes": [{"op": "edit_symbol", "id": ""}]}),
+    ("edit", {"operation": "batch", "changes": [{"op": "edit_symbol", "id": 3}]}),
+    ("edit", {"operation": "batch", "changes": [{"op": "edit_symbol", "id": None}]}),
+    ("edit", {"operation": "batch", "changes": [{"op": "edit_symbol", "id": ["a::b"]}]}),
+    ("edit", {"operation": "batch", "changes": [{"op": "edit_symbol", "id": "no-file-part"}]}),
+    ("edit", {"operation": "batch", "changes": [{"op": "edit_symbol", "id": "::x"}]}),
+    (
+        "edit",
+        {
+            "operation": "batch",
+            "changes": [
+                {"op": "edit_file", "path": SRC},
+                {"op": "edit_symbol", "id": "no-file-part"},
+            ],
+        },
+    ),
+    ("edit_symbol", {"id": "::x", "new_source": "y"}),
+    ("batch_edit", {"edits": [{"op": "edit_symbol", "id": "::x"}]}),
+    ("edit", {"operation": "symbol", "target": {"symbol": "no-file-part"}}),
+    ("edit", {"operation": "symbol", "target": {"symbol": ""}}),
+    ("edit", {"operation": "symbol", "target": {"symbol": 3}}),
+    ("edit", {"operation": "scaffold", "target": {"symbol": "::x"}}),
+    ("refactor", {"operation": "rename", "target": {"symbol": "no-file-part"}}),
+    ("refactor", {"operation": "delete", "target": {"symbol": ["x"]}}),
+    ("refactor", {"operation": "inline", "target": {"symbol": ""}}),
+    ("refactor", {"operation": "move", "target": {"symbol": "f"}, "destination": "b.py"}),
 ]
 GORTEX_ALLOWED: list[tuple[str, dict[str, Any]]] = [
     ("edit", {"operation": "file", "target": {"file": SRC}, "match": "a", "replacement": "b"}),
@@ -489,6 +519,10 @@ GORTEX_ALLOWED: list[tuple[str, dict[str, Any]]] = [
     # CG4-5: a JSON-string `edits` on ordinary files, and a status query.
     ("batch_edit", {"edits": json.dumps([{"op": "edit_file", "path": "x.md"}])}),
     ("batch_edit", {"transaction_id": "t1"}),
+    # CP-75-R4b: a well-formed edit_symbol id on a non-lock file stays allowed.
+    ("edit", {"operation": "batch", "changes": [{"op": "edit_symbol", "id": "python/a.go::T.m"}]}),
+    ("edit", {"operation": "symbol", "target": {"symbol": "python/pkg/b.py::C.f"}}),
+    ("refactor", {"operation": "rename", "target": {}, "new_name": "g"}),
 ]
 
 DENIED = [
