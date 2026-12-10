@@ -181,6 +181,10 @@ DENIED = [
     "export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/x; git commit",
     "export GIT_CONFIG_KEY_0=core.hooksPath && git commit -m x",
     "export GIT_CONFIG_PARAMETERS=\"'core.hookspath'='/x'\"; git commit -m x",
+    # CP-75-3: attached -c<name>=<value> and --config-env.
+    "git -ccore.hooksPath=/tmp commit -m x",
+    "git -cCore.HooksPath=/tmp commit -m x",
+    "git --config-env=CORE.HOOKSPATH=HOOKS commit -m x",
 ]
 ALLOWED = [
     "git commit -m 'skip with --no-verify -n later'",
@@ -219,6 +223,7 @@ ALLOWED = [
     "GIT_CONFIG_PARAMETERS=\"'user.name'='x'\" git commit -m x",
     "export GIT_CONFIG_KEY_0=core.hooksPath",
     "export GIT_CONFIG_KEY_0=user.name; git commit -m x",
+    "git -cuser.name=x commit -m x",
 ]
 
 

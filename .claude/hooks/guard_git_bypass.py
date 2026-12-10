@@ -252,12 +252,14 @@ def config_writes_hookspath(args: list[str]) -> bool:
 def command_scope_hookspath(opts: list[str]) -> bool:
     """True when git's global options set core.hooksPath.
 
-    Covers `-c core.hooksPath=X`, `--config-env core.hooksPath=ENV` and the
+    Covers `-c core.hooksPath=X`, the attached `-ccore.hooksPath=X`, `--config-env core.hooksPath=ENV` and the
     single-token `--config-env=core.hooksPath=ENV`, any key case.
     """
     for j, opt in enumerate(opts):
         if opt.startswith("--config-env="):
             spec = opt.split("=", 1)[1]
+        elif opt.startswith("-c") and not opt.startswith("--") and len(opt) > 2:  # noqa: PLR2004
+            spec = opt[2:]
         elif opt in {"-c", "--config-env"} and j + 1 < len(opts):
             spec = opts[j + 1]
         else:
