@@ -2,7 +2,9 @@
 """PreToolUse (Bash): deny command lines that skip or rewire the repo's git hooks.
 
 Two mechanisms, both deliberately conservative: they fail toward DENY, and the
-false positives that buys are named in README.md.
+false positives that buys are named in README.md. Backslash-newline
+continuations are removed from the line before any rule runs, as the shell
+does before splitting words (a continuation inside `hooksPath` hides nothing).
 
 1. Commit / push / merge hook skips (token-based). `git commit` with
    --no-verify (or a 6+ char abbreviation of it), or -n alone or inside a short
@@ -31,7 +33,8 @@ false positives that buys are named in README.md.
       `git [-C dir] config [--get|--get-all|get] [scope/origin flags] <one key>`.
       This covers GIT_CONFIG_COUNT/KEY_n/PARAMETERS whatever wrapper sets them
       (`env -i`, `export`, `declare -x`), `-c`, `--config-env` and hand edits
-      of .git/config.
+      of .git/config. A git global `-c` / `--config-env` that sets one of
+      these keys is also denied from the parsed tokens (defense in depth).
    b. Deny `git config` that edits (`--edit`, `-e`, `edit`), unsets by regex
       (`--unset-regexp`, any regex), or acts on the core / include / includeIf
       section or a key in it (set, add, replace-all, unset, unset-all,
@@ -312,8 +315,12 @@ def is_git_name(name: str) -> bool:
     return name == "git" or (name.startswith("git-") and len(name) > len("git-"))
 
 
-def git_invocation(cmd: list[str]) -> tuple[str, list[str]] | None:
-    """For a git command return (subcommand, its args); None for anything else."""
+def git_invocation(cmd: list[str]) -> tuple[str, list[str], list[str]] | None:
+    """For a git command return (subcommand, its args, the config keys it sets).
+
+    The config keys come from the global options `-c key[=value]`,
+    `-ckey=value` and `--config-env[=]key=ENV`. None for anything but git.
+    """
     names = [PurePath(t).name for t in cmd]
     i = skip_prefix(cmd)
     if i < len(cmd) and names[i] in WRAPPERS:
@@ -321,19 +328,44 @@ def git_invocation(cmd: list[str]) -> tuple[str, list[str]] | None:
     if i >= len(cmd):
         return None
     if names[i] != "git" and is_git_name(names[i]):
-        return names[i][len("git-") :], cmd[i + 1 :]
+        return names[i][len("git-") :], cmd[i + 1 :], []
     if names[i] != "git":
         return None
     i += 1
+    keys: list[str] = []
     while i < len(cmd):
         j = skip_redirect(cmd, i)
         if j != i:
             i = j
         elif cmd[i].startswith("-"):
+            key = config_option_key(cmd[i], cmd[i + 1] if i + 1 < len(cmd) else "")
+            if key is not None:
+                keys.append(key)
             i += 2 if cmd[i] in GIT_OPTS_WITH_VALUE else 1
         else:
             break
-    return (cmd[i], cmd[i + 1 :]) if i < len(cmd) else ("", [])
+    return (cmd[i], cmd[i + 1 :], keys) if i < len(cmd) else ("", [], keys)
+
+
+def config_option_key(tok: str, nxt: str) -> str | None:
+    """The config key git global option TOK (value NXT when separate) sets, else None."""
+    if tok in {"-c", "--config-env"}:
+        value = nxt
+    elif tok.startswith("--config-env="):
+        value = tok[len("--config-env=") :]
+    elif tok.startswith("-c") and not tok.startswith("--"):
+        value = tok[len("-c") :]
+    else:
+        return None
+    return value.split("=", 1)[0]
+
+
+def is_hooks_key(key: str) -> bool:
+    """True for core.hooksPath, include.path or includeIf.<cond>.path (any case)."""
+    low = key.translate(SQUASH).lower()
+    return low in {"core.hookspath", "include.path"} or (
+        low.startswith("includeif.") and low.endswith(".path")
+    )
 
 
 def is_no_verify(tok: str) -> bool:
@@ -558,6 +590,9 @@ def check(line: str, depth: int = 0, budget: list[int] | None = None) -> str | N
     budget[0] -= 1
     if depth > MAX_SCRIPT_DEPTH or budget[0] < 0:
         return REASON_NESTED
+    # The shell removes a backslash-newline before it splits words, so
+    # `core.hooks\<newline>Path` and `gi\<newline>t` must not hide from any rule.
+    line = join_continuations(line)
     commands = split_commands(line)
     if mentions_hookspath(line, commands):
         return REASON_HOOKSPATH
@@ -580,7 +615,11 @@ def check_git(cmd: list[str]) -> str | None:
     found = git_invocation(unquote_dollar(cmd))
     if found is None:
         return None
-    sub, args = found
+    sub, args, keys = found
+    # Defense in depth for rule 2a: a `-c` / `--config-env` that sets
+    # core.hooksPath or an include is denied from the tokens too.
+    if any(is_hooks_key(k) for k in keys):
+        return REASON_HOOKSPATH
     if sub == "config":
         # git config accepts `--` before its positionals (`--remove-section -- core`):
         # drop it rather than cutting the arguments there.

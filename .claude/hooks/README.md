@@ -62,8 +62,13 @@ found bypasses in that approach). It uses a few simple rules that fail toward
 DENY. It catches honest mistakes, not deliberate evasion; the server-side
 ruleset on main is the enforcement.
 
-1. **Commit / push / merge hook skips** (token-based, `shlex` split;
-   backslash-newline continuations are joined first). Denied: `git commit`
+Before any rule runs, backslash-newline continuations are removed from the
+line, as the shell does before it splits words, so a continuation inside a
+word (`core.hooks\<newline>Path`, `--no-ver\<newline>ify`, `gi\<newline>t`)
+hides nothing from the text rule or the token rules.
+
+1. **Commit / push / merge hook skips** (token-based, `shlex` split).
+   Denied: `git commit`
    with `--no-verify`, or `-n` alone or inside a short-flag cluster (`-nm`,
    `-sn`); `git push`, `git merge` and `git pull` with `--no-verify` (merge
    and pull skip pre-merge-commit and commit-msg with it, verified on git
@@ -107,7 +112,9 @@ ruleset on main is the enforcement.
    escape splitting (`core.hoo''ksPath`, `core.hoo$'k'sPath`), hand edits of
    `.git/config` that spell out `hooksPath` (or an include), and `bash -c` /
    `eval` scripts (the rule runs on the whole line and again on each nested
-   script). Config includes are in scope
+   script). A git global `-c key[=value]`, `-ckey=value` or `--config-env`
+   that sets `core.hooksPath`, `include.path` or `includeIf.*.path` is also
+   denied from the parsed tokens, independently of the text match. Config includes are in scope
    because an included file can set `core.hooksPath`. Only exception: a
    **plain read**, where every command on the line that mentions the key is
    `git [-C dir] config [--get|--get-all|get] [--global|--system|--local|--worktree|--show-origin|--show-scope] <one key>`

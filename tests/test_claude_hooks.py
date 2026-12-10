@@ -7,6 +7,7 @@ stdout.
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import re
 import subprocess
@@ -55,6 +56,19 @@ def run_hook(
         check=False,
         timeout=60,
     )
+
+
+def load_hook(name: str) -> Any:
+    """Import hook module NAME from .claude/hooks/ (it imports _hookio by path)."""
+    sys.path.insert(0, str(HOOKS))
+    try:
+        spec = importlib.util.spec_from_file_location(name, HOOKS / f"{name}.py")
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+    finally:
+        sys.path.remove(str(HOOKS))
+    return module
 
 
 class HookTestCase(unittest.TestCase):
@@ -700,6 +714,15 @@ DENIED = [
     "find . -maxdepth 0 -exec git commit -n -m x {} \\;",
     "find . -maxdepth 0 -execdir git commit -n -m x {} \\;",
     "find . -maxdepth 0 -exec sh -c 'git commit -n -m x' \\;",
+    # CP-75-R3b: a backslash-newline continuation inside a word (each committed
+    # past a failing hook, or set core.hooksPath, on real git 2.56.1 and bash 5.3).
+    "git -c core.hooks\\\nPath=/dev/null commit -m x",
+    "git -c core.hooksP\\\nath= commit -m x",
+    "git config core.hooks\\\nPath /dev/null",
+    "git commit --no-ver\\\nify -m x",
+    "gi\\\nt commit -n -m x",
+    "gi\\\nt -c core.hooksPath=/dev/null commit -m x",
+    "git -c inc\\\nlude.path=/tmp/inc commit -m x",
 ]
 ALLOWED = [
     "git commit -m 'skip with --no-verify -n later'",
@@ -814,6 +837,9 @@ ALLOWED = [
     "eval git log -n 3",
     "find . -name '*.py' -exec grep -n x {} +",
     "git ls-files | xargs git add",
+    # CP-75-R3b: a continuation between words stays allowed.
+    "git commit \\\n  -m x",
+    "git -c core.editor=vi \\\n  commit -m x",
 ]
 
 
@@ -890,6 +916,30 @@ class GuardGitBypassTest(HookTestCase):
         self.assertIn("nested", result.stdout)
         shallow = {"tool_name": "Bash", "tool_input": {"command": "eval " * 3 + "git status"}}
         self.assertIsNone(self.decision(run_hook("guard_git_bypass.py", shallow)))
+
+    def test_config_option_denied_by_token_path(self) -> None:
+        # CP-75-R3b: a git global -c / --config-env that sets core.hooksPath or an
+        # include is denied by the token rule too, not only by the text rule.
+        guard = load_hook("guard_git_bypass")
+        for cmd in (
+            ["git", "-c", "core.hooksPath=/dev/null", "commit", "-m", "x"],
+            ["git", "-ccore.HOOKSPATH=", "commit"],
+            ["git", "-c", "core.hookspath", "commit"],
+            ["git", "--config-env=core.hooksPath=V", "commit"],
+            ["git", "--config-env", "core.hooksPath=V", "push"],
+            ["git", "-c", "include.path=/f", "status"],
+            ["git", "-c", "includeIf.onbranch:x.path=/f", "status"],
+        ):
+            with self.subTest(cmd):
+                self.assertEqual(guard.check_git(cmd), guard.REASON_HOOKSPATH)
+        for cmd in (
+            ["git", "-c", "user.name=x", "commit", "-m", "x"],
+            ["git", "-c", "core.editor=vi", "commit"],
+            ["git", "--config-env=user.name=V", "commit"],
+            ["git", "-C", "core.hooksPath", "status"],
+        ):
+            with self.subTest(cmd):
+                self.assertIsNone(guard.check_git(cmd))
 
     def test_merge_message_names_merge(self) -> None:
         payload = {"tool_name": "Bash", "tool_input": {"command": "git merge --no-verify x"}}
