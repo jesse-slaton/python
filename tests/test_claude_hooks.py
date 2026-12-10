@@ -436,7 +436,17 @@ DENIED = [
     "{ git config --remove-section core; }",
     "if :; then git config --remove-section core; fi",
     "2>&1 git config --remove-section core",
+    # CG3-4: $'...' / $"..." quoting (bash expands it before git sees the word).
+    "git commit $'--no-verify' -m x",
+    'git commit $"--no-verify" -m x',
+    "git commit $'-n' -m x",
+    "git commit --no-$'v'erify -m x",
+    "git $'commit' -n -m x",
+    "$'git' commit -n -m x",
+    "git push $'--no-verify' origin HEAD",
+    "git config $'--remove-section' core",
     # Already denied, and real bypasses: kept as regression rows.
+    "git commit -$'n' -m x",
     "(git commit -n -m x)",
     "time git commit -n -m x",
     "time -p git commit -n -m x",
@@ -525,6 +535,10 @@ ALLOWED = [
     "for f in a b; do git add $f; done",
     "! git diff --quiet",
     "git 2>/dev/null log -n 3",
+    # CG3-4: `$` is dropped from git words, so variables in values stay harmless.
+    'git commit -m "$msg"',
+    "git commit -F $HOME/msg.txt",
+    "git push $remote HEAD",
 ]
 
 

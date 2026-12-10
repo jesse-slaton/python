@@ -65,7 +65,9 @@ ruleset on main is the enforcement.
    `timeout 60`, `time`, `exec`, `command`, `coproc`, `function`, `xargs`,
    ...; wrapper options are skipped by searching for the git word), inside a
    subshell or `<(...)`, and as `git-commit`. A redirection between `git` and
-   its subcommand (`git 2>/dev/null commit`) is skipped too. Quoted text (a
+   its subcommand (`git 2>/dev/null commit`) is skipped too. `$` is dropped
+   from every word first, so ANSI-C and locale quoting (`$'--no-verify'`,
+   `$"-n"`, `--no-$'v'erify`) match like the bare word. Quoted text (a
    commit message) is one token and never matches.
 2. **core.hooksPath, by text.** A line is denied when its text (quotes,
    backslashes and `$` removed, lowercased) mentions `hookspath`,

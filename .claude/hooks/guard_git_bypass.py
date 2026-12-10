@@ -355,13 +355,25 @@ def mentions_hookspath(line: str, commands: list[list[str]] | None) -> bool:
     return not hits or not all(is_plain_read(c) for c in hits)
 
 
+def unquote_dollar(cmd: list[str]) -> list[str]:
+    """CMD with `$` removed from every word, as rule 2a does for its text.
+
+    shlex keeps the `$` of `$'--no-verify'` / `$"-n"` (bash expands both to the
+    bare word), so `$--no-verify` would not match. Dropping `$` also turns a
+    variable such as `$msg` into `msg`, which only matters where a flag would
+    match (`-$n` reads as `-n`: fails toward deny). A bare `$` word (from
+    `$(...)`) is dropped.
+    """
+    return [t.replace("$", "") for t in cmd if t != "$"]
+
+
 def check(line: str) -> str | None:
     """Return a deny reason for the shell LINE, or None to allow it."""
     commands = split_commands(line)
     if mentions_hookspath(line, commands):
         return REASON_HOOKSPATH
     for cmd in commands or []:
-        found = git_invocation(cmd)
+        found = git_invocation(unquote_dollar(cmd))
         if found is None:
             continue
         sub, args = found
