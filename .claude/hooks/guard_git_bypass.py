@@ -57,6 +57,8 @@ CONFIG_SUBCOMMANDS = {"set", "unset", "get", "list", "edit", "remove-section", "
 CONFIG_MIN_PREFIX = len("--unset")
 CONFIG_READ_FLAGS = {"--get", "--get-all", "--get-regexp", "--get-urlmatch", "-l", "--list"}
 HOOKS_KEY = "core.hookspath"
+ENV_KEY_PREFIX = "GIT_CONFIG_KEY_"
+ENV_PARAMETERS = "GIT_CONFIG_PARAMETERS"
 CORE_SECTION = "core"
 NO_VERIFY = "--no-verify"
 # git's parse-options accepts any unambiguous prefix of a long option. For
@@ -99,6 +101,43 @@ def split_commands(line: str) -> list[list[str]]:
         else:
             commands[-1].append(tok)
     return [c for c in commands if c]
+
+
+def env_assignments(cmd: list[str]) -> list[str]:
+    """NAME=VALUE tokens that set environment for CMD.
+
+    Leading assignment prefixes (also after `env`, `command`, ...) apply to the
+    command itself; the arguments of `export` persist for the rest of the line.
+    """
+    found: list[str] = []
+    if cmd and cmd[0] == "export":
+        return [t for t in cmd[1:] if "=" in t and not t.startswith("-")]
+    for tok in cmd:
+        if "=" in tok and not tok.startswith("-"):
+            found.append(tok)
+        elif tok not in PREFIX_WORDS:
+            break
+    return found
+
+
+def env_sets_hookspath(assignments: list[str]) -> bool:
+    """True when env assignments make git see a core.hooksPath override.
+
+    GIT_CONFIG_KEY_<n>=core.hooksPath (with GIT_CONFIG_COUNT/VALUE_<n>) and
+    GIT_CONFIG_PARAMETERS (git's own serialized -c list) are command-scoped
+    config. GIT_CONFIG_GLOBAL/GIT_CONFIG_SYSTEM redirecting to another file is
+    NOT inspected here (see README: accepted gap).
+    """
+    for item in assignments:
+        name, value = item.split("=", 1)
+        name = name.upper()
+        lowered = value.lower()
+        if name.startswith(ENV_KEY_PREFIX) and name[len(ENV_KEY_PREFIX) :].isdigit():
+            if lowered.strip() == HOOKS_KEY:
+                return True
+        elif name == ENV_PARAMETERS and HOOKS_KEY in lowered:
+            return True
+    return False
 
 
 def git_invocation(cmd: list[str]) -> tuple[list[str], list[str]] | None:
@@ -230,12 +269,14 @@ def command_scope_hookspath(opts: list[str]) -> bool:
 
 def check(line: str) -> str | None:
     """Return a deny reason for the shell LINE, or None to allow it."""
-    for cmd in split_commands(line):
+    commands = split_commands(line)
+    exported = [a for cmd in commands for a in env_assignments(cmd) if cmd[0] == "export"]
+    for cmd in commands:
         found = git_invocation(cmd)
         if found is None:
             continue
         opts, rest = found
-        if command_scope_hookspath(opts):
+        if command_scope_hookspath(opts) or env_sets_hookspath(exported + env_assignments(cmd)):
             return REASON_HOOKSPATH
         if not rest:
             continue

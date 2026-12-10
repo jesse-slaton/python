@@ -171,6 +171,16 @@ DENIED = [
     "git config Core.HooksPath /x",
     "git -c core.HOOKSPATH=/x commit -m x",
     "git -c Core.HooksPath=/x commit -m x",
+    # CP-75-2: command-scoped config through the environment.
+    "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/x git commit -m x",
+    "GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=user.name GIT_CONFIG_KEY_1=CORE.HOOKSPATH git commit",
+    "GIT_CONFIG_KEY_7=core.hookspath git push origin HEAD",
+    "GIT_CONFIG_PARAMETERS=\"'core.hooksPath'='/x'\" git commit -m x",
+    "GIT_CONFIG_PARAMETERS=\"'CORE.HOOKSPATH'=''\" git commit -m x",
+    "env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/x git commit",
+    "export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/x; git commit",
+    "export GIT_CONFIG_KEY_0=core.hooksPath && git commit -m x",
+    "export GIT_CONFIG_PARAMETERS=\"'core.hookspath'='/x'\"; git commit -m x",
 ]
 ALLOWED = [
     "git commit -m 'skip with --no-verify -n later'",
@@ -204,6 +214,11 @@ ALLOWED = [
     "git config remove-section alias",
     "git config --get-regexp core",
     "git config --list",
+    "GIT_CONFIG_KEY_0=user.name git commit -m x",
+    "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=user.name GIT_CONFIG_VALUE_0=core.hooksPath git commit",
+    "GIT_CONFIG_PARAMETERS=\"'user.name'='x'\" git commit -m x",
+    "export GIT_CONFIG_KEY_0=core.hooksPath",
+    "export GIT_CONFIG_KEY_0=user.name; git commit -m x",
 ]
 
 
