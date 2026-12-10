@@ -52,7 +52,10 @@ Gortex tools (`mcp__gortex__{edit,refactor}` and the plugin prefix
   denied when it is or is inside a lock directory (the file names it writes
   there are Gortex's choice).
 * edit `apply_overlay` writes unsaved overlay buffers for files the input does
-  not name, so it fails closed. Any unknown or missing `operation` fails closed.
+  not name, so it fails closed. Any unknown `operation` fails closed. A
+  missing `operation` on edit with a string `target.file` is treated as
+  `file` (Gortex infers it from that selector); any other missing
+  `operation` fails closed.
 
 Legacy Gortex write tools (`edit_file`, `write_file`, `edit_symbol`,
 `batch_edit`, `apply_code_action`, `export_graph`, `generate_docs`,
@@ -130,6 +133,14 @@ LEGACY_FILE_KEYS = (
     "target_file",
 )
 LEGACY_LIST_KEYS = ("edits", "changes")
+# The only fields a facade `edit` with no operation may carry for the guard to
+# infer operation `file` (the facade-v1 `file` request shape, plus `content`,
+# which a write-shaped call may send). An allowlist, not a blocklist: any other
+# field (changes, edits, destination, files, targets, a future one) could make
+# Gortex pick another operation, so it keeps the call failing closed.
+FILE_INFERENCE_KEYS = frozenset(
+    ("target", "match", "replacement", "content", "dry_run", "guard", "options", "view")
+)
 # A destination or output path may name a directory (move into it, write into
 # it), so it is checked as a file AND as a directory (any write into a lock
 # directory is denied).
@@ -456,13 +467,38 @@ def gortex_targets(tool: str, args: dict[str, Any]) -> tuple[list[str], list[str
     return facade_targets(tool, args)
 
 
+def facade_operation(tool: str, args: dict[str, Any]) -> str:
+    """The facade `operation` of ARGS; raise Unknown when it is missing or not a string.
+
+    Gortex infers operation `file` from a target.file selector when the
+    operation is omitted (facade-v1), so an `edit` with no operation and a
+    string target.file is a file edit. Only that shape was verified live, so
+    the inference needs the `operation` key ABSENT (not empty or null), a
+    target whose ONLY selector is a string `file`, and no field outside
+    FILE_INFERENCE_KEYS; anything else fails closed. No other selector is
+    inferred.
+    """
+    target = args.get("target")
+    if (
+        tool == "edit"
+        and "operation" not in args
+        and isinstance(target, dict)
+        and set(target) == {"file"}
+        and isinstance(target["file"], str)
+        and set(args) <= FILE_INFERENCE_KEYS
+    ):
+        return "file"
+    op = args.get("operation")
+    if not isinstance(op, str):
+        raise Unknown(f"operation {op!r}")
+    return op
+
+
 def facade_targets(tool: str, args: dict[str, Any]) -> tuple[list[str], list[str]]:
     """(file paths, directories) a facade-v1 `edit` / `refactor` call can write."""
     if args.get("dry_run") is True:
         return [], []
-    op = args.get("operation")
-    if not isinstance(op, str):
-        raise Unknown(f"operation {op!r}")
+    op = facade_operation(tool, args)
     target = args.get("target")
     options = args.get("options")
     files: list[str] = []
