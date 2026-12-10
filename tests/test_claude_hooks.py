@@ -335,6 +335,16 @@ class GuardCiLocksTest(HookTestCase):
                     self.assertEqual(self.decision(result), "deny")
                     self.assertIn(expected, result.stdout)
                     self.assertIn("hard link", result.stdout)
+            # CR-75-R7c: a Gortex edit with no `operation` but a target.file
+            # is a file edit, so a hard link to a lock is denied there too.
+            for prefix in GORTEX_PREFIXES:
+                with self.subTest(prefix=prefix, no_operation="alias.lock"):
+                    args = {"target": {"file": "alias.lock"}, "match": "x", "replacement": "y"}
+                    payload = {"tool_name": prefix + "edit", "tool_input": args}
+                    payload["cwd"] = str(repo)
+                    result = run_hook("guard_ci_locks.py", payload)
+                    self.assertEqual(self.decision(result), "deny")
+                    self.assertIn("hard link", result.stdout)
             # A hard link between two non-lock files, and a target that does
             # not exist yet, stay allowed.
             for path in ("b.txt", "a.txt", "missing.lock", "sub/new.txt"):
@@ -477,13 +487,19 @@ GORTEX_DENIED: list[tuple[str, dict[str, Any]]] = [
     ("edit", {"operation": "batch", "changes": {"op": "edit_file"}}),
     ("edit", {"operation": "apply_overlay", "options": {"from": "feature"}}),
     ("edit", {"operation": "future_write_op", "target": {"file": SRC}}),
-    ("edit", {"target": {"file": SRC}}),
-    # CR-75-R7c (rebutted): the Gortex facade-v1 schema (`capabilities`,
-    # domain edit) lists "operation" in the required fields of every edit
-    # operation, with no default, so a call without it is not a documented
-    # file edit; it stays denied (fail closed) rather than guessed as `file`.
-    ("edit", {"target": {"file": SRC}, "match": "a", "replacement": "b"}),
+    # CR-75-R7c: Gortex infers operation `file` from a target.file selector
+    # when `operation` is omitted, so such an edit is checked as a file edit
+    # (a lock is denied); any other selector without `operation` fails closed.
     ("edit", {"target": {"file": LOCK}, "match": "a", "replacement": "b"}),
+    ("edit", {"target": {"file": REQ_LOCK}, "match": "a", "replacement": "b"}),
+    ("edit", {"target": {"file": f"/abs/r/{LOCK}"}, "content": "x"}),
+    ("edit", {"match": "a", "replacement": "b"}),
+    ("edit", {"target": {"file": None}, "match": "a", "replacement": "b"}),
+    ("edit", {"target": {"file": ""}, "match": "a", "replacement": "b"}),
+    ("edit", {"target": {"file": 3}, "match": "a", "replacement": "b"}),
+    ("edit", {"target": {"symbol": f"python/{SRC}::f"}, "match": "a", "replacement": "b"}),
+    ("edit", {"target": {"query": "f"}, "match": "a", "replacement": "b"}),
+    ("refactor", {"target": {"file": SRC}}),
     ("refactor", {"operation": "move", "target": {"symbol": f"python/{SRC}::f"}}),
     ("refactor", {"operation": "fix_all"}),
     ("refactor", {"operation": "apply_code_action", "target": {"file": 3}}),
@@ -649,6 +665,10 @@ GORTEX_DENIED: list[tuple[str, dict[str, Any]]] = [
     ("write_file", {"notebook_path": SRC}),
 ]
 GORTEX_ALLOWED: list[tuple[str, dict[str, Any]]] = [
+    # CR-75-R7c: no `operation` with a target.file is a file edit (inferred).
+    ("edit", {"target": {"file": SRC}, "match": "a", "replacement": "b"}),
+    ("edit", {"target": {"file": SRC}}),
+    ("edit", {"target": {"file": ".github/ci-requirements/lint.in"}, "content": "x"}),
     ("edit", {"operation": "file", "target": {"file": SRC}, "match": "a", "replacement": "b"}),
     ("edit", {"operation": "file", "target": {"file": ".github/ci-requirements/lint.in"}}),
     ("edit", {"operation": "write", "target": {"file": "uv.lock"}, "content": "x"}),

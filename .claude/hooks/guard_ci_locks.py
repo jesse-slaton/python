@@ -52,7 +52,10 @@ Gortex tools (`mcp__gortex__{edit,refactor}` and the plugin prefix
   denied when it is or is inside a lock directory (the file names it writes
   there are Gortex's choice).
 * edit `apply_overlay` writes unsaved overlay buffers for files the input does
-  not name, so it fails closed. Any unknown or missing `operation` fails closed.
+  not name, so it fails closed. Any unknown `operation` fails closed. A
+  missing `operation` on edit with a string `target.file` is treated as
+  `file` (Gortex infers it from that selector); any other missing
+  `operation` fails closed.
 
 Legacy Gortex write tools (`edit_file`, `write_file`, `edit_symbol`,
 `batch_edit`, `apply_code_action`, `export_graph`, `generate_docs`,
@@ -456,13 +459,26 @@ def gortex_targets(tool: str, args: dict[str, Any]) -> tuple[list[str], list[str
     return facade_targets(tool, args)
 
 
+def facade_operation(tool: str, args: dict[str, Any]) -> str:
+    """The facade `operation` of ARGS; raise Unknown when it is missing or not a string.
+
+    Gortex infers operation `file` from a target.file selector when the
+    operation is omitted (facade-v1), so an `edit` with no operation and a
+    string target.file is a file edit. No other selector is inferred here.
+    """
+    op = args.get("operation")
+    if op is None and tool == "edit" and isinstance(_get(args.get("target"), "file"), str):
+        return "file"
+    if not isinstance(op, str):
+        raise Unknown(f"operation {op!r}")
+    return op
+
+
 def facade_targets(tool: str, args: dict[str, Any]) -> tuple[list[str], list[str]]:
     """(file paths, directories) a facade-v1 `edit` / `refactor` call can write."""
     if args.get("dry_run") is True:
         return [], []
-    op = args.get("operation")
-    if not isinstance(op, str):
-        raise Unknown(f"operation {op!r}")
+    op = facade_operation(tool, args)
     target = args.get("target")
     options = args.get("options")
     files: list[str] = []
