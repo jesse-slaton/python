@@ -205,7 +205,12 @@ hides nothing from the text rule or the token rules.
    `--un`) is a git error, so denying it costs nothing. Checked against every
    option in `git config -h` (git 2.56.1): the only other real option sharing
    a 2+ char prefix is `--regexp`, which exists only under `git config get`,
-   and `get` / `list` are never denied by this rule.
+   and `get` / `list` are never denied by this rule. An explicit legacy read
+   (`--get`, `--get-all`, `--get-regexp`, `--get-urlmatch`, `--get-color`,
+   `--get-colorbool`, `--list` / `-l`) is classified before the two-operand
+   form is read as a set, so `git config --get core.bare true` (a read with a
+   value filter) is allowed; a write action next to it (`--get --add`, a git
+   error anyway) is still denied.
 
 Named false positives (accepted; each fails toward deny):
 

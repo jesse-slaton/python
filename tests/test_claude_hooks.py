@@ -1075,6 +1075,15 @@ DENIED = [
     "f() { git --config-env=alias.zz=ZZ zz; }; ZZ='commit -n -m x' f; ZZ=status",
     "export ZZ='commit -n -m x'; git --config-env=alias.zz=ZZ zz ZZ=status",
     "if true; then ZZ='commit -n'; else ZZ=status; fi; export ZZ; git --config-env=alias.zz=ZZ zz",
+    # CR-75-R7a: real writes of a core key stay denied next to the read rule,
+    # and the core.hooksPath read allowlist stays one key only.
+    "git config --add core.bare true",
+    "git config --replace-all core.bare true '^f'",
+    "git config --get --add core.bare true",
+    "git config core.bare true",
+    "git config --global core.autocrlf input",
+    "git config --get core.hooksPath x",
+    "git config -fl core.bare true",
 ]
 # CP-75-R7a: every shell operator as a quoted or escaped -m value. Each of
 # `;`, `&&`, `||`, `|`, `&`, `(`, `)` and a newline in quotes, and `;` escaped,
@@ -1186,6 +1195,19 @@ ALLOWED = [
     "ZZ='commit -n -m x' true; ZZ=status git --config-env alias.st=ZZ st",
     "ZZ=status git --config-env alias.st=ZZ st; ZZ=log git --config-env alias.st=ZZ st",
     "GIT_EDITOR=vim git commit; GIT_EDITOR=true git commit --amend",
+    # CR-75-R7a: an explicit read with a value filter or URL is not a set
+    # (each left .git/config unchanged on git 2.56.1).
+    "git config --get core.bare true",
+    "git config --global --get core.autocrlf input",
+    "git config --get-all core.bare true",
+    "git config --get-regexp core.b true",
+    "git config --get-urlmatch core.x https://example.com",
+    "git config --get-color core.x red",
+    "git config --get-colorbool core.x true",
+    "git config --list core.bare x",
+    "git config -l core.bare x",
+    "git config get core.bare",
+    "git config list --global",
     "bash scripts/install-hooks.sh",
     "git commit -m 'unterminated",
     "git commit --no-verbose -m x",

@@ -1040,9 +1040,31 @@ def config_rewires_hooks(args: list[str]) -> bool:
             positional.append(tok)
     if actions & CONFIG_ALWAYS_DENY:
         return True
-    # A bare `git config <key> <value>` (no action flag) is a set.
-    writes = bool(actions) or (not sub and len(positional) > 1)
+    # A bare `git config <key> <value>` (no action flag) is a set, unless an
+    # explicit read action makes the second operand a value filter
+    # (`git config --get core.bare true`). With a write action as well, git
+    # rejects the line (one action at a time), so it stays denied.
+    writes = bool(actions) or (not sub and len(positional) > 1 and not is_config_read(args))
     return writes and any(is_protected_name(p) for p in positional)
+
+
+def is_config_read(args: list[str]) -> bool:
+    """True when legacy `git config ARGS` holds an explicit read action.
+
+    `--get`, `--get-all`, `--get-regexp`, `--get-urlmatch`, `--get-color`,
+    `--get-colorbool` (every `--get*`, as git reads them), `--list` (or a 2+
+    character prefix of it) and `-l` (alone or with `-z`; in `-fl` the `l` is
+    the value of `-f`, so it is not a read).
+    """
+    for tok in args:
+        body = tok[2:].split("=", 1)[0].lower() if tok.startswith("--") else None
+        if body is not None and (
+            body.startswith("get") or (len(body) >= MIN_ACTION_PREFIX and "list".startswith(body))
+        ):
+            return True
+        if body is None and tok.startswith("-") and "l" in tok and set(tok[1:]) <= {"l", "z"}:
+            return True
+    return False
 
 
 def is_plain_read(cmd: list[str]) -> bool:
