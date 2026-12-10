@@ -237,6 +237,14 @@ hookspath_delegates() {
     fi
     (
         sb=""
+        # hookspath_cleanup
+        #   EXIT trap of the probe subshell: kill any probe hook still running
+        #   (its process group and its watchdog's, from SANDBOX/pgid), then
+        #   remove the sandbox.
+        # Arguments: none.
+        # Globals read: sb (the sandbox directory; empty until it is made).
+        # Globals set: none.
+        # Returns: the status of its last command (ignored by the trap).
         # shellcheck disable=SC2329 # invoked by the EXIT trap below
         hookspath_cleanup() {
             local hook_pg watch_pg
