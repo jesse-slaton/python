@@ -356,6 +356,26 @@ class InstallHooksTest(unittest.TestCase):
         self.assertIn("newline", result.stderr)
         self.assertEqual(list(tmpdir.glob("hookspath-probe.*")), [])
 
+    def delegates(self, directory: Path, hook: str) -> subprocess.CompletedProcess[str]:
+        """Run the probe on DIRECTORY for the single HOOK (no installer around it)."""
+        script = 'source scripts/lib-hookspath.sh && hookspath_delegates "$1" "$2"'
+        return self.run_in_repo("bash", "-c", script, "probe", str(directory), hook)
+
+    def test_pre_commit_without_arguments_is_probed_and_accepted(self) -> None:
+        # A hook git runs with no arguments never has `out` written by the
+        # sentinel's loop body; the loop's redirect still creates the (empty)
+        # file, and the probe compares it with an empty `want`. Pin both.
+        directory = make_hooks_dir(self.tmp, chaining_bodies())
+        result = self.delegates(directory, "pre-commit")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        # Empty-vs-empty is a real comparison: an argument injected into a
+        # no-argument hook makes `out` differ from the empty `want`.
+        injects = CHAIN.replace('"$@"', '"$@" injected')
+        (directory / "pre-commit").write_text(injects.format(name="pre-commit"))
+        result = self.delegates(directory, "pre-commit")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("different arguments or input", result.stderr)
+
     def test_install_prints_the_accepted_note_once(self) -> None:
         self.set_global_hookspath(chaining_bodies())
         result = self.install()
