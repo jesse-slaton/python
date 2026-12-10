@@ -133,6 +133,14 @@ LEGACY_FILE_KEYS = (
     "target_file",
 )
 LEGACY_LIST_KEYS = ("edits", "changes")
+# The only fields a facade `edit` with no operation may carry for the guard to
+# infer operation `file` (the facade-v1 `file` request shape, plus `content`,
+# which a write-shaped call may send). An allowlist, not a blocklist: any other
+# field (changes, edits, destination, files, targets, a future one) could make
+# Gortex pick another operation, so it keeps the call failing closed.
+FILE_INFERENCE_KEYS = frozenset(
+    ("target", "match", "replacement", "content", "dry_run", "guard", "options", "view")
+)
 # A destination or output path may name a directory (move into it, write into
 # it), so it is checked as a file AND as a directory (any write into a lock
 # directory is denied).
@@ -464,11 +472,23 @@ def facade_operation(tool: str, args: dict[str, Any]) -> str:
 
     Gortex infers operation `file` from a target.file selector when the
     operation is omitted (facade-v1), so an `edit` with no operation and a
-    string target.file is a file edit. No other selector is inferred here.
+    string target.file is a file edit. Only that shape was verified live, so
+    the inference needs the `operation` key ABSENT (not empty or null), a
+    target whose ONLY selector is a string `file`, and no field outside
+    FILE_INFERENCE_KEYS; anything else fails closed. No other selector is
+    inferred.
     """
-    op = args.get("operation")
-    if op is None and tool == "edit" and isinstance(_get(args.get("target"), "file"), str):
+    target = args.get("target")
+    if (
+        tool == "edit"
+        and "operation" not in args
+        and isinstance(target, dict)
+        and set(target) == {"file"}
+        and isinstance(target["file"], str)
+        and set(args) <= FILE_INFERENCE_KEYS
+    ):
         return "file"
+    op = args.get("operation")
     if not isinstance(op, str):
         raise Unknown(f"operation {op!r}")
     return op

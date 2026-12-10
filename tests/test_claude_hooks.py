@@ -499,6 +499,25 @@ GORTEX_DENIED: list[tuple[str, dict[str, Any]]] = [
     ("edit", {"target": {"file": 3}, "match": "a", "replacement": "b"}),
     ("edit", {"target": {"symbol": f"python/{SRC}::f"}, "match": "a", "replacement": "b"}),
     ("edit", {"target": {"query": "f"}, "match": "a", "replacement": "b"}),
+    # The file inference must not hide another operation field: a changes/edits
+    # (list or JSON string) or destination beside target.file fails closed.
+    (
+        "edit",
+        {"target": {"file": SRC}, "changes": json.dumps([{"op": "edit_file", "path": REQ_LOCK}])},
+    ),
+    ("edit", {"target": {"file": SRC}, "edits": json.dumps([{"path": LOCK}])}),
+    ("edit", {"target": {"file": SRC}, "changes": [{"op": "edit_file", "path": SRC}]}),
+    ("edit", {"target": {"file": SRC}, "content": "x", "destination": SRC}),
+    # Allowlist, not blocklist: an unverified field or a second target selector beside
+    # target.file also fails closed.
+    ("edit", {"target": {"file": SRC}, "files": [REQ_LOCK]}),
+    ("edit", {"target": {"file": SRC}, "targets": [{"file": LOCK}]}),
+    ("edit", {"target": {"file": SRC, "files": [LOCK]}}),
+    ("edit", {"target": {"file": SRC, "symbol": f"python/{LOCK}::f"}, "content": "x"}),
+    # Only an ABSENT operation key was verified to infer `file`; a present empty or
+    # null operation fails closed.
+    ("edit", {"operation": "", "target": {"file": SRC}, "match": "a", "replacement": "b"}),
+    ("edit", {"operation": None, "target": {"file": SRC}, "match": "a", "replacement": "b"}),
     ("refactor", {"target": {"file": SRC}}),
     ("refactor", {"operation": "move", "target": {"symbol": f"python/{SRC}::f"}}),
     ("refactor", {"operation": "fix_all"}),
