@@ -213,7 +213,7 @@ WRAPPER_OPTIONS: dict[str, Opts | None] = {
         operands=1,
     ),
     "time": Opts(
-        value="fo",
+        value="of",
         flags="ahlpqvV",
         long_value=("format", "output"),
         long_flags=("append", "help", "portability", "quiet", "verbose", "version"),
