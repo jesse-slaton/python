@@ -80,7 +80,16 @@ ruleset on main is the enforcement.
    ...; wrapper options are skipped by searching for the git word), inside a
    subshell or `<(...)`, inside a command substitution `$(...)` or backticks
    (also inside double quotes: `out="$(git commit -n)"`, `echo "`...`"`), and
-   as `git-commit`. A redirection between `git` and its subcommand
+   as `git-commit`. A script passed as text is checked by all three rules,
+   recursively: the `-c` script of a shell (`sh`, `bash`, `zsh`, `dash`,
+   `ksh`, `mksh`, `ash`, `yash`, `rbash`, as a bare name, a path such as
+   `/bin/bash`, or `busybox sh`, also after a wrapper such as `env` or
+   `nice`; combined flags `-lc` / `-ec`, `-o pipefail -c` and `-c -- 'cmd'`
+   included) and the joined arguments of `eval` (`eval 'git commit -n'`).
+   The command a `find -exec` / `-execdir` / `-ok` / `-okdir` runs is
+   checked as a command, as is the one `xargs` runs. Scripts nested deeper
+   than 8 levels, or more than 256 nested checks on one line, are denied
+   (the guard would otherwise stop looking). A redirection between `git` and its subcommand
    (`git 2>/dev/null commit`) is skipped too. `$` is dropped from every word
    first, so ANSI-C and locale quoting (`$'--no-verify'`, `$"-n"`,
    `--no-$'v'erify`) match like the bare word. Quoted text (a commit message)
@@ -96,8 +105,9 @@ ruleset on main is the enforcement.
    `GIT_CONFIG_PARAMETERS` whatever sets them (a prefix, `env -i`,
    `env --ignore-environment`, `env -u X`, `export`, `declare -x`), quote or
    escape splitting (`core.hoo''ksPath`, `core.hoo$'k'sPath`), hand edits of
-   `.git/config` that spell out `hooksPath` (or an include), and `sh -c '...'`
-   strings. Config includes are in scope
+   `.git/config` that spell out `hooksPath` (or an include), and `bash -c` /
+   `eval` scripts (the rule runs on the whole line and again on each nested
+   script). Config includes are in scope
    because an included file can set `core.hooksPath`. Only exception: a
    **plain read**, where every command on the line that mentions the key is
    `git [-C dir] config [--get|--get-all|get] [--global|--system|--local|--worktree|--show-origin|--show-scope] <one key>`
@@ -163,7 +173,12 @@ Accepted gaps (a text guard cannot see these):
   pull are checked.
 - Commands built at runtime: a key assembled from variables
   (`k=core.hooks; git config "${k}Path" x`), word splitting on `$IFS`
-  (`git commit$IFS-n -m x` runs `git commit -n` in bash), `eval`, base64 or
-  other decoding, aliases, and scripts or files run from the command line.
+  (`git commit$IFS-n -m x` runs `git commit -n` in bash), an `eval` or
+  `bash -c` string assembled from variables (`eval "$cmd"`), base64 or other
+  decoding, and aliases. A literal `bash -c '...'` / `eval '...'` script is
+  checked (rule 1 above); a script FILE is not: `bash x.sh`, `sh ./x.sh`,
+  `source x.sh` or `./x.sh` where the file skips the hooks. The guard sees
+  only the command line; the file may not exist yet or may be written by an
+  earlier command on the same line, so its content is not read.
 
 Tests: `tests/test_claude_hooks.py`. They run in CI through the repo-level `pytest tests` step added by the separate PR #73 (not yet merged, so until it lands CI does not run them); run locally with `python3 -m unittest tests.test_claude_hooks`.

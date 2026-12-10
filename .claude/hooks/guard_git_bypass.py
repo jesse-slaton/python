@@ -15,7 +15,13 @@ false positives that buys are named in README.md.
    `function`; `git-commit` counts too. Redirections between git and its
    subcommand are skipped as well. The text after every `$(` and backtick
    is checked as commands too, so a substitution inside double quotes
-   (`out="$(git commit -n)"`) is seen.
+   (`out="$(git commit -n)"`) is seen. A script given as text is checked
+   by this whole function, recursively: the `-c` script of a shell (sh,
+   bash, zsh, dash, ksh, mksh, ...; a bare name or a path, `busybox sh`,
+   also after a wrapper; `-lc`, `-o pipefail -c`, `-c --` included) and the
+   joined arguments of `eval`. The commands `find -exec` / `-execdir` run
+   are checked as commands. Nesting past MAX_SCRIPT_DEPTH levels (or more
+   than MAX_SCRIPT_CHECKS nested checks on one line) is denied.
 
 2. core.hooksPath (text rules instead of a full git/env/config parser).
    a. Deny any line whose text (quotes, backslashes and `$` removed, lowercased)
@@ -33,9 +39,10 @@ false positives that buys are named in README.md.
       flag matches any prefix of 2+ characters, since git's parse-options
       accepts unambiguous prefixes (an ambiguous one is a git error anyway).
 
-Commands built at runtime (variables, eval, base64, a computed `bash -c`
-string, aliases, scripts) are invisible to a text guard: this catches honest
-mistakes, not deliberate evasion. Fails open on any internal error.
+Commands built at runtime (variables, base64, an eval or `bash -c` string
+assembled from variables, aliases, script FILES such as `bash x.sh`) are
+invisible to a text guard: this catches honest mistakes, not deliberate
+evasion. Fails open on any internal error.
 """
 
 from __future__ import annotations
@@ -71,6 +78,20 @@ WRAPPERS = {
     "timeout",
     "xargs",
 }
+# Shells whose `-c` option takes a script to run (`busybox sh` counts too).
+SHELLS = {"sh", "bash", "rbash", "zsh", "dash", "ksh", "mksh", "ash", "yash"}
+# Commands that run text or arguments as commands: a shell -c script, eval, find -exec.
+RUNNERS = SHELLS | {"busybox", "eval", "find"}
+# Shell short options that consume the next token (`-o pipefail`, `-O extglob`).
+SHELL_SHORT_WITH_VALUE = set("oO")
+SHELL_LONG_WITH_VALUE = {"--rcfile", "--init-file"}
+# find actions that run the rest of their arguments, up to `;` or `{} +`, as a command.
+FIND_EXEC = {"-exec", "-execdir", "-ok", "-okdir"}
+# A script nested deeper than this (`bash -c "eval '...'"`), or more nested
+# checks than the budget on one line, is denied: an unchecked script could
+# hide a hook skip.
+MAX_SCRIPT_DEPTH = 8
+MAX_SCRIPT_CHECKS = 256
 # Shell reserved words that can start a command segment before the command word.
 RESERVED = {"{", "}", "!", "if", "then", "elif", "else", "do", "while", "until", "fi", "done"}
 # A redirection operator token (its target is the next token): `>`, `>>`, `<`,
@@ -199,6 +220,12 @@ REASON_CORE_WRITE = (
     "disables this repo's git hooks, the local gate for every commit and push. If this "
     "change is intended, ask the maintainer to run the command themselves outside Claude "
     "Code. Reads stay allowed (`git config --get core.<key>`)."
+)
+REASON_NESTED = (
+    "Blocked: this command runs nested shell scripts (`bash -c`, `eval`, `find -exec`) "
+    f"deeper than {MAX_SCRIPT_DEPTH} levels or more than {MAX_SCRIPT_CHECKS} times, so "
+    "this guard cannot tell whether they skip or rewire this repo's git hooks, the local "
+    "gate for every commit and push. Run the inner command directly."
 )
 # Subcommands whose --no-verify (or an abbreviation) skips hooks. For push,
 # merge and pull a -n is --dry-run / --no-stat, never a hook skip.
@@ -452,32 +479,124 @@ def all_commands(line: str, commands: list[list[str]] | None) -> list[list[str]]
     return commands
 
 
-def check(line: str) -> str | None:
-    """Return a deny reason for the shell LINE, or None to allow it."""
+def shell_script(args: list[str]) -> str | None:
+    """The script a shell runs for ARGS (its arguments) when they hold `-c`, else None.
+
+    Options are read as bash, zsh, dash and ksh read them: a short-option
+    cluster holding `c` (`-c`, `-lc`, `-ec`) selects -c mode, each `o` / `O`
+    in a cluster consumes the next token (`-o pipefail`), `--` ends the
+    options, and the script is the first operand after them (`bash -c -- 'cmd'`).
+    """
+    has_c = False
+    i = 0
+    while i < len(args):
+        tok = args[i]
+        if tok == "--":
+            i += 1
+            break
+        if tok.startswith("--"):
+            i += 2 if tok in SHELL_LONG_WITH_VALUE else 1
+        elif len(tok) > 1 and tok[0] in "-+":
+            body = tok[1:]
+            has_c = has_c or (tok[0] == "-" and "c" in body)
+            i += 1 + sum(ch in SHELL_SHORT_WITH_VALUE for ch in body)
+        else:
+            break
+    return args[i] if has_c and i < len(args) else None
+
+
+def find_commands(args: list[str]) -> list[list[str]]:
+    """The commands `find ARGS` runs: each -exec / -execdir / -ok / -okdir slice."""
+    commands: list[list[str]] = []
+    for i, tok in enumerate(args):
+        if tok in FIND_EXEC:
+            end = i + 1
+            while end < len(args) and args[end] not in {";", "\\;"}:
+                if args[end] == "+" and args[end - 1] == "{}":
+                    break
+                end += 1
+            commands.append(args[i + 1 : end])
+    return commands
+
+
+def nested_scripts(cmd: list[str]) -> tuple[list[str], list[list[str]]]:
+    """(script texts, token commands) that the simple command CMD runs itself.
+
+    A shell (bare name or a path, also `busybox sh`) with `-c` runs its
+    script, `eval` runs its arguments joined by spaces, and `find` runs each
+    -exec / -execdir slice. The runner is the command word or, after a
+    wrapper (`env`, `sudo`, `nice`, `timeout`, `xargs`, ...), the first
+    runner name after it.
+    """
+    names = [PurePath(t.replace("$", "")).name for t in cmd]
+    i = skip_prefix(cmd)
+    if i < len(cmd) and names[i] in WRAPPERS:
+        i = next((j for j in range(i + 1, len(cmd)) if names[j] in RUNNERS), len(cmd))
+    if i >= len(cmd):
+        return [], []
+    if names[i] == "busybox" and i + 1 < len(cmd) and names[i + 1] in SHELLS:
+        i += 1
+    if names[i] == "eval":
+        return [" ".join(cmd[i + 1 :])], []
+    if names[i] == "find":
+        return [], find_commands(cmd[i + 1 :])
+    if names[i] in SHELLS:
+        script = shell_script(cmd[i + 1 :])
+        return ([script] if script is not None else []), []
+    return [], []
+
+
+def check(line: str, depth: int = 0, budget: list[int] | None = None) -> str | None:
+    """Return a deny reason for the shell LINE, or None to allow it.
+
+    A script that a command on the line runs (`bash -c '...'`, `eval ...`) is
+    checked the same way, recursively, and a `find -exec` slice as a command.
+    DEPTH is the nesting level and BUDGET (shared by the whole recursion) the
+    number of checks left; past either cap the line is denied.
+    """
+    budget = [MAX_SCRIPT_CHECKS] if budget is None else budget
+    budget[0] -= 1
+    if depth > MAX_SCRIPT_DEPTH or budget[0] < 0:
+        return REASON_NESTED
     commands = split_commands(line)
     if mentions_hookspath(line, commands):
         return REASON_HOOKSPATH
-    for cmd in all_commands(line, commands):
-        found = git_invocation(unquote_dollar(cmd))
-        if found is None:
-            continue
-        sub, args = found
-        if sub == "config":
-            # git config accepts `--` before its positionals (`--remove-section -- core`):
-            # drop it rather than cutting the arguments there.
-            args = [a for a in args if a != "--"]
-        elif "--" in args:
-            args = args[: args.index("--") + 1]
-        if sub == "commit":
-            flag = commit_skips_hooks(args)
-            if flag:
-                return REASON_VERIFY.format(cmd="git commit", flag=flag)
-        elif sub in NO_VERIFY_SUBCOMMANDS:
-            flag = next((a for a in args if is_no_verify(a)), None)
-            if flag:
-                return REASON_VERIFY.format(cmd=f"git {sub}", flag=flag)
-        elif sub == "config" and config_rewires_hooks(args):
-            return REASON_CORE_WRITE
+    pending = all_commands(line, commands)
+    for cmd in pending:  # grows while iterating: find -exec slices are appended
+        scripts, runs = nested_scripts(cmd)
+        pending.extend(runs)
+        for script in scripts:
+            reason = check(script, depth + 1, budget)
+            if reason:
+                return reason
+        reason = check_git(cmd)
+        if reason:
+            return reason
+    return None
+
+
+def check_git(cmd: list[str]) -> str | None:
+    """Rules 1 and 3 for the simple command CMD: a deny reason, or None."""
+    found = git_invocation(unquote_dollar(cmd))
+    if found is None:
+        return None
+    sub, args = found
+    if sub == "config":
+        # git config accepts `--` before its positionals (`--remove-section -- core`):
+        # drop it rather than cutting the arguments there.
+        args = [a for a in args if a != "--"]
+    elif "--" in args:
+        args = args[: args.index("--") + 1]
+    if sub == "commit":
+        flag = commit_skips_hooks(args)
+        if flag:
+            return REASON_VERIFY.format(cmd="git commit", flag=flag)
+    elif sub in NO_VERIFY_SUBCOMMANDS:
+        flag = next((a for a in args if is_no_verify(a)), None)
+        if flag:
+            return REASON_VERIFY.format(cmd=f"git {sub}", flag=flag)
+    elif sub == "config" and config_rewires_hooks(args):
+        return REASON_CORE_WRITE
     return None
 
 

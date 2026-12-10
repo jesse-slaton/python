@@ -666,6 +666,40 @@ DENIED = [
     "git config --global includeIf.gitdir:~/w/.path /tmp/inc",
     "git config --rename-section foo include",
     "printf '[include]\\n\\tpath = /x\\n' >> .git/config",
+    # CP-75-R3a: a shell -c script, eval, xargs and find -exec run their
+    # argument as a command (each committed past a failing hook, or rewired
+    # core.hooksPath, on real git 2.56.1 with bash 5.3, zsh, dash and ksh).
+    "bash -c 'git commit -n -m x'",
+    "sh -c 'git commit -n -m x'",
+    "zsh -c 'git commit -n -m x'",
+    "dash -c 'git commit -n -m x'",
+    "ksh -c 'git commit -n -m x'",
+    "mksh -c 'git commit -n -m x'",
+    "busybox sh -c 'git commit -n -m x'",
+    "/bin/bash -c 'git commit -n -m x'",
+    "bash -lc 'git commit -n -m x'",
+    "bash -ec 'git commit -n -m x'",
+    "bash -o pipefail -c 'git commit -n -m x'",
+    "bash -c -- 'git commit -n -m x'",
+    "bash -c $'git commit -n -m x'",
+    "env bash -c 'git commit -n -m x'",
+    "/usr/bin/env bash -c 'git commit -n -m x'",
+    "nice -n 5 bash -c 'git commit -n -m x'",
+    "timeout 60 sh -c 'git commit -n -m x'",
+    "bash -c 'git commit --no-verify -m x'",
+    "bash -c 'git push --no-verify origin HEAD'",
+    "bash -c \"bash -c 'git commit -n -m x'\"",
+    "bash -c 'git config core.hooksPath /dev/null'",
+    "bash -c 'git config --remove-section core'",
+    "eval 'git commit -n -m x'",
+    'eval "git commit -n -m x"',
+    "eval git commit -n -m x",
+    "command eval 'git commit -n -m x'",
+    "echo x | xargs git commit -n -m",
+    "echo x | xargs sh -c 'git commit -n -m x'",
+    "find . -maxdepth 0 -exec git commit -n -m x {} \\;",
+    "find . -maxdepth 0 -execdir git commit -n -m x {} \\;",
+    "find . -maxdepth 0 -exec sh -c 'git commit -n -m x' \\;",
 ]
 ALLOWED = [
     "git commit -m 'skip with --no-verify -n later'",
@@ -770,6 +804,16 @@ ALLOWED = [
     'git commit -m "$(cat msg.txt)"',
     'git commit -m "`cat msg.txt`"',
     'echo "branch: $(git branch --show-current)" && git log -n 1',
+    # CP-75-R3a: a shell -c script, eval or find -exec that runs no hook skip.
+    "bash -c 'git status'",
+    "bash scripts/pre-push-gate.sh",
+    "bash -lc 'git commit -m x'",
+    "sh -c 'git log -n 3'",
+    "bash -c 'echo -n hi'",
+    'eval "$(ssh-agent -s)"',
+    "eval git log -n 3",
+    "find . -name '*.py' -exec grep -n x {} +",
+    "git ls-files | xargs git add",
 ]
 
 
@@ -835,6 +879,17 @@ class GuardGitBypassTest(HookTestCase):
         self.assertEqual(self.decision(result), "deny")
         self.assertIn("every write to the core section", result.stdout)
         self.assertIn("outside Claude Code", result.stdout)
+
+    def test_nesting_depth_cap_denied(self) -> None:
+        # CP-75-R3a: script payloads are checked recursively; past the depth cap
+        # the line is denied rather than left unchecked.
+        command = "eval " * 12 + "git status"
+        payload = {"tool_name": "Bash", "tool_input": {"command": command}}
+        result = run_hook("guard_git_bypass.py", payload)
+        self.assertEqual(self.decision(result), "deny")
+        self.assertIn("nested", result.stdout)
+        shallow = {"tool_name": "Bash", "tool_input": {"command": "eval " * 3 + "git status"}}
+        self.assertIsNone(self.decision(run_hook("guard_git_bypass.py", shallow)))
 
     def test_merge_message_names_merge(self) -> None:
         payload = {"tool_name": "Bash", "tool_input": {"command": "git merge --no-verify x"}}
