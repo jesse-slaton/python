@@ -248,7 +248,11 @@ class InstallHooksTest(unittest.TestCase):
         """Set a global hooksPath whose pre-commit hangs; return its child-PID file."""
         pid_file = self.tmp / "hang.pid"
         bodies = chaining_bodies()
-        bodies["pre-commit"] = f"#!/bin/sh\nsleep 600 &\necho $! >'{pid_file}'\nwait\n"
+        # Ignores TERM, so the watchdog must escalate to KILL.
+        bodies["pre-commit"] = (
+            f"#!/bin/sh\ntrap '' TERM\nsleep 600 &\necho $! >'{pid_file}'\n"
+            "while :; do sleep 1; done\n"
+        )
         self.set_global_hookspath(bodies)
         self.addCleanup(self.kill_pid_in, pid_file)
         return pid_file
@@ -326,6 +330,9 @@ class InstallHooksTest(unittest.TestCase):
         self.assertNotEqual(returncode, 0)
         self.assertIn("did not finish within 2s", stderr)
         self.assertIn("Nothing was changed", stderr)
+        # bash's own job report for the killed hook is noise, not a reason.
+        self.assertNotIn("Killed", stderr)
+        self.assertNotIn("Terminated", stderr)
         self.assertEqual(self.shim_state(), dict.fromkeys(HOOKS))
         self.assert_dead(pid_file)
         self.assert_no_sandbox()

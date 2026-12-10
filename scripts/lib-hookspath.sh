@@ -93,7 +93,10 @@ hookspath_run_bounded() {
     shift 2
     rm -f "$sb/timedout"
     set -m
-    (cd "$sb/wt" && exec "$@") <"$sb/stdin" >"$sb/log" 2>&1 &
+    # The brace group's 2>/dev/null only hides what bash itself prints while
+    # forking (bash 3.2 can warn "child setpgid ... Operation not permitted"
+    # under load); CMD's own output still goes to SANDBOX/log.
+    { (cd "$sb/wt" && exec "$@") <"$sb/stdin" >"$sb/log" 2>&1 & } 2>/dev/null
     pid=$!
     (
         sleep "$limit"
@@ -105,7 +108,9 @@ hookspath_run_bounded() {
     watch=$!
     set +m
     printf '%s %s\n' "$pid" "$watch" >"$sb/pgid"
-    wait "$pid" || rc=$?
+    # The redirect drops only bash's job report for a killed CMD ("<pid>
+    # Killed: 9 ..."); the caller prints the real reason, and rc is unchanged.
+    { wait "$pid" || rc=$?; } 2>/dev/null
     kill -KILL -- "-$watch" 2>/dev/null
     wait "$watch" 2>/dev/null
     rm -f "$sb/pgid"
