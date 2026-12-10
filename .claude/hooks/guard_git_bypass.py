@@ -8,8 +8,11 @@ false positives that buys are named in README.md.
    6+ char abbreviation of it), or -n alone or inside a short flag cluster;
    `git push` with --no-verify or such an abbreviation (for push, -n is
    --dry-run and stays allowed). git is found at the start of a simple command,
-   after NAME=VALUE prefixes, or anywhere after a wrapper such as `env -i`,
-   `sudo -u x`, `nice -n 5` or `timeout 60`; `git-commit` counts too.
+   after shell reserved words (`{`, `!`, `if`, `then`, `do`, ...), redirections
+   (`>/dev/null`, `2>&1`) and NAME=VALUE prefixes, or anywhere after a wrapper
+   such as `env -i`, `sudo -u x`, `nice -n 5`, `timeout 60`, `coproc` or
+   `function`; `git-commit` counts too. Redirections between git and its
+   subcommand are skipped as well.
 
 2. core.hooksPath (text rules instead of a full git/env/config parser).
    a. Deny any line whose text (quotes, backslashes and `$` removed, lowercased)
@@ -50,9 +53,11 @@ WRAPPERS = {
     "builtin",
     "caffeinate",
     "command",
+    "coproc",
     "doas",
     "env",
     "exec",
+    "function",
     "ionice",
     "nice",
     "nohup",
@@ -63,6 +68,15 @@ WRAPPERS = {
     "timeout",
     "xargs",
 }
+# Shell reserved words that can start a command segment before the command word.
+RESERVED = {"{", "}", "!", "if", "then", "elif", "else", "do", "while", "until", "fi", "done"}
+# A redirection operator token (its target is the next token): `>`, `>>`, `<`,
+# `<<`, `<<<`, `<>`, `>&`, `<&`, `>|`, `&>`, `&>>`.
+REDIRECT = re.compile(r"<<<|<<|<>|>>|>\||[<>]&|[<>]|&>>?")
+PUNCTUATION = ";&|()<>\n"
+# shlex returns a run of punctuation as one token (`;>`, `<(`, `)>&`); this
+# splits a run into shell operators, longest first.
+OPERATOR = re.compile(r"&&|\|\||;;|\|&|&>>?|<<<|<<|<>|>>|>\||[<>]&|[;&|()<>\n]")
 # git global options that consume the next token.
 GIT_OPTS_WITH_VALUE = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env"}
 # git commit options that consume the next token (when not given as --opt=value).
@@ -149,6 +163,29 @@ REASON_HOOKSPATH = (
 )
 
 
+def skip_redirect(cmd: list[str], i: int) -> int:
+    """Index after a redirection at CMD[i] (with its fd digit and target), else I."""
+    if REDIRECT.fullmatch(cmd[i]):
+        return i + 2
+    if cmd[i].isdigit() and i + 1 < len(cmd) and REDIRECT.fullmatch(cmd[i + 1]):
+        return i + 3
+    return i
+
+
+def skip_prefix(cmd: list[str]) -> int:
+    """Index of the command word: skips reserved words, NAME=VALUE and redirections."""
+    i = 0
+    while i < len(cmd):
+        if cmd[i] in RESERVED or ("=" in cmd[i] and not cmd[i].startswith("-")):
+            i += 1
+            continue
+        j = skip_redirect(cmd, i)
+        if j == i:
+            break
+        i = j
+    return i
+
+
 def split_commands(line: str) -> list[list[str]] | None:
     """Split a shell line into simple commands (token lists); None if unparsable.
 
@@ -157,7 +194,7 @@ def split_commands(line: str) -> list[list[str]] | None:
     trailing comment is scanned like any other text.
     """
     line = line.replace("\\\r\n", "").replace("\\\n", "")
-    lex = shlex.shlex(line, posix=True, punctuation_chars=";&|()<>\n")
+    lex = shlex.shlex(line, posix=True, punctuation_chars=PUNCTUATION)
     lex.whitespace = " \t\r"
     lex.whitespace_split = True
     lex.commenters = ""
@@ -167,10 +204,14 @@ def split_commands(line: str) -> list[list[str]] | None:
         return None
     commands: list[list[str]] = [[]]
     for tok in tokens:
-        if tok in SEPARATORS or (tok and set(tok) <= set(";&|\n")):
-            commands.append([])
-        else:
-            commands[-1].append(tok)
+        # A punctuation run is split into operators; a separator (`;`, `&&`,
+        # `(`, ...) ends the command, a redirection stays in it.
+        pieces = OPERATOR.findall(tok) if tok and set(tok) <= set(PUNCTUATION) else [tok]
+        for piece in pieces:
+            if piece in SEPARATORS or piece == ";;":
+                commands.append([])
+            else:
+                commands[-1].append(piece)
     return [c for c in commands if c]
 
 
@@ -182,9 +223,7 @@ def is_git_name(name: str) -> bool:
 def git_invocation(cmd: list[str]) -> tuple[str, list[str]] | None:
     """For a git command return (subcommand, its args); None for anything else."""
     names = [PurePath(t).name for t in cmd]
-    i = 0
-    while i < len(cmd) and "=" in cmd[i] and not cmd[i].startswith("-"):
-        i += 1
+    i = skip_prefix(cmd)
     if i < len(cmd) and names[i] in WRAPPERS:
         i = next((j for j in range(i, len(cmd)) if is_git_name(names[j])), len(cmd))
     if i >= len(cmd):
@@ -194,8 +233,14 @@ def git_invocation(cmd: list[str]) -> tuple[str, list[str]] | None:
     if names[i] != "git":
         return None
     i += 1
-    while i < len(cmd) and cmd[i].startswith("-"):
-        i += 2 if cmd[i] in GIT_OPTS_WITH_VALUE else 1
+    while i < len(cmd):
+        j = skip_redirect(cmd, i)
+        if j != i:
+            i = j
+        elif cmd[i].startswith("-"):
+            i += 2 if cmd[i] in GIT_OPTS_WITH_VALUE else 1
+        else:
+            break
     return (cmd[i], cmd[i + 1 :]) if i < len(cmd) else ("", [])
 
 

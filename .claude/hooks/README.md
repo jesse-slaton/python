@@ -58,10 +58,15 @@ ruleset on main is the enforcement.
    abbreviation of `--no-verify` of 6+ characters is denied too: git accepts
    unambiguous prefixes (`--no-veri` works; `--no-v` .. `--no-ver` are
    ambiguous with `--no-verbose` in git 2.56 and are denied anyway). git is
-   found at the start of a command, after `NAME=VALUE` prefixes, after any
-   wrapper (`env`, `env -i`, `sudo -u x`, `nice -n 5`, `timeout 60`, `xargs`,
-   ...; wrapper options are skipped by searching for the git word), and as
-   `git-commit`. Quoted text (a commit message) is one token and never matches.
+   found at the start of a command, after shell reserved words (`{`, `!`,
+   `if`, `then`, `elif`, `else`, `do`, `while`, `until`), after redirections
+   and their targets (`>/dev/null`, `2>&1`, `<f`, `&>log`), after `NAME=VALUE`
+   prefixes, after any wrapper (`env`, `env -i`, `sudo -u x`, `nice -n 5`,
+   `timeout 60`, `time`, `exec`, `command`, `coproc`, `function`, `xargs`,
+   ...; wrapper options are skipped by searching for the git word), inside a
+   subshell or `<(...)`, and as `git-commit`. A redirection between `git` and
+   its subcommand (`git 2>/dev/null commit`) is skipped too. Quoted text (a
+   commit message) is one token and never matches.
 2. **core.hooksPath, by text.** A line is denied when its text (quotes,
    backslashes and `$` removed, lowercased) mentions `hookspath`,
    `include.path`, `includeif.` or an `[include` section AND mentions git (a
