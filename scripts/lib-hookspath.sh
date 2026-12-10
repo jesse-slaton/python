@@ -78,6 +78,41 @@ hookspath_resolve() {
     esac
 }
 
+# hookspath_run_bounded LIMIT SANDBOX CMD...
+#   Run CMD from SANDBOX/wt with stdin from SANDBOX/stdin and stdout+stderr to
+#   SANDBOX/log, for at most LIMIT seconds. CMD runs in its own process group
+#   (job control, `set -m`), so on timeout the whole group, including anything
+#   CMD started, gets TERM and then KILL. Pure bash, no timeout(1), so it works
+#   on stock macOS and Linux. The group id is kept in SANDBOX/pgid while CMD
+#   runs, for the cleanup trap in hookspath_delegates.
+# Arguments: $1 - whole seconds; $2 - sandbox directory; $3... - the command.
+# Globals set: none. Creates SANDBOX/timedout when the limit was hit.
+# Returns: CMD's exit status; 124 when the limit was hit.
+hookspath_run_bounded() {
+    local limit="$1" sb="$2" pid watch rc=0
+    shift 2
+    rm -f "$sb/timedout"
+    set -m
+    (cd "$sb/wt" && exec "$@") <"$sb/stdin" >"$sb/log" 2>&1 &
+    pid=$!
+    (
+        sleep "$limit"
+        : >"$sb/timedout"
+        kill -TERM -- "-$pid" 2>/dev/null
+        sleep 2
+        kill -KILL -- "-$pid" 2>/dev/null
+    ) </dev/null >/dev/null 2>&1 &
+    watch=$!
+    set +m
+    printf '%s %s\n' "$pid" "$watch" >"$sb/pgid"
+    wait "$pid" || rc=$?
+    kill -KILL -- "-$watch" 2>/dev/null
+    wait "$watch" 2>/dev/null
+    rm -f "$sb/pgid"
+    if [ -f "$sb/timedout" ]; then return 124; fi
+    return "$rc"
+}
+
 # hookspath_probe_one DIR HOOK SANDBOX
 #   Run DIR/HOOK the way git would, from the throwaway linked worktree
 #   SANDBOX/wt whose shared hooks directory holds a sentinel HOOK (written by
@@ -88,10 +123,12 @@ hookspath_resolve() {
 #   caught. DIR/HOOK delegates only if, every time, it ran the sentinel with
 #   git's arguments (and, for pre-push, every line of git's stdin) unchanged,
 #   and its own exit status followed the sentinel's (0 on pass, non-zero on
-#   every failure).
+#   every failure). Each run is bounded by HOOKS_PROBE_TIMEOUT seconds
+#   (default 60); a run that does not finish in time is a refusal.
 # Arguments: $1 - absolute hooks directory; $2 - hook name (pre-commit,
 #   commit-msg or pre-push); $3 - sandbox directory.
-# Globals set: none. Rewrites SANDBOX/{ran,out,rc,want,log}. Prints the
+# Globals read: HOOKS_PROBE_TIMEOUT (validated by hookspath_delegates).
+# Globals set: none. Rewrites SANDBOX/{ran,out,rc,want,stdin,log}. Prints the
 #   reason for a failure on stderr.
 # Returns: 0 when DIR/HOOK delegates; 1 otherwise.
 hookspath_probe_one() {
@@ -125,11 +162,14 @@ refs/heads/main $commit refs/heads/main $zero"
         for want_rc in 0 1 3; do
             rm -f "$sb/ran" "$sb/out"
             printf '%s\n' "$want_rc" >"$sb/rc"
+            printf '%s\n' "$stdin_data" >"$sb/stdin"
             got=0
-            (
-                cd "$sb/wt" || exit 1
-                printf '%s\n' "$stdin_data" | "$dir/$h" ${args[@]+"${args[@]}"}
-            ) >"$sb/log" 2>&1 || got=$?
+            hookspath_run_bounded "${HOOKS_PROBE_TIMEOUT:-60}" "$sb" \
+                "$dir/$h" ${args[@]+"${args[@]}"} || got=$?
+            if [ -f "$sb/timedout" ]; then
+                echo "  $dir/$h did not finish within ${HOOKS_PROBE_TIMEOUT:-60}s and was stopped (a hook that hangs would hang git too; raise HOOKS_PROBE_TIMEOUT if it is only slow)" >&2
+                return 1
+            fi
             if [ ! -f "$sb/ran" ]; then
                 echo "  $dir/$h did not run the repository's shared $h hook (\$(git rev-parse --git-common-dir)/hooks/$h)" >&2
                 return 1
@@ -160,16 +200,38 @@ refs/heads/main $commit refs/heads/main $zero"
 #   in its shared hooks directory, and runs DIR/<hook> there through
 #   hookspath_probe_one. Repository-locating variables (GIT_DIR and friends)
 #   are cleared for the probe. This RUNS the hooks in DIR, just as git already
-#   does on every commit and push while that core.hooksPath is set.
+#   does on every commit and push while that core.hooksPath is set. The
+#   sandbox is removed, and any probe hook still running is killed, on every
+#   exit including INT and TERM.
 # Arguments: $1 - absolute hooks directory; $2 - space-separated hook names.
+# Globals read: HOOKS_PROBE_TIMEOUT (seconds per hook run, default 60; must
+#   be a positive integer).
 # Globals set: none. Prints the reason for a refusal on stderr.
 # Returns: 0 when every hook delegates; 1 when any does not, or when the
-#   sandbox cannot be built (fails closed).
+#   sandbox cannot be built or the timeout is invalid (fails closed).
 hookspath_delegates() {
-    local dir="$1" hooks="$2" sb rc=0
-    sb="$(mktemp -d)" || return 1
-    sb="$(cd "$sb" && pwd -P)" || return 1
+    local dir="$1" hooks="$2"
+    case "${HOOKS_PROBE_TIMEOUT:-60}" in
+        "" | *[!0-9]* | 0*)
+            echo "  HOOKS_PROBE_TIMEOUT='${HOOKS_PROBE_TIMEOUT}' is not a positive whole number of seconds" >&2
+            return 1
+            ;;
+    esac
     (
+        sb=""
+        # shellcheck disable=SC2329 # invoked by the EXIT trap below
+        hookspath_cleanup() {
+            local hook_pg watch_pg
+            if [ -n "$sb" ] && [ -f "$sb/pgid" ] && read -r hook_pg watch_pg <"$sb/pgid"; then
+                kill -KILL -- "-$hook_pg" "-$watch_pg" 2>/dev/null
+            fi
+            if [ -n "$sb" ]; then rm -rf "$sb"; fi
+        }
+        trap hookspath_cleanup EXIT
+        trap 'exit 130' INT
+        trap 'exit 143' TERM
+        sb="$(mktemp -d "${TMPDIR:-/tmp}/hookspath-probe.XXXXXX")" || exit 1
+        sb="$(cd "$sb" && pwd -P)" || exit 1
         unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_OBJECT_DIRECTORY \
             GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_PREFIX GIT_NAMESPACE GIT_CEILING_DIRECTORIES
         # No hook may fire while the sandbox itself is built.
@@ -195,9 +257,7 @@ EOF
             chmod +x "$sb/main/.git/hooks/$h"
             hookspath_probe_one "$dir" "$h" "$sb" || exit 1
         done
-    ) || rc=1
-    rm -rf "$sb"
-    return "$rc"
+    )
 }
 
 # hookspath_vet HOOKS ALLOW_LEGACY
@@ -209,7 +269,9 @@ EOF
 #   from a scope shared by all worktrees is reported once.
 # Arguments: $1 - space-separated hook names; $2 - 1 to accept the legacy
 #   local value, 0 to refuse it.
-# Globals read: HP_WT, HP_SCOPE, HP_VALUE (from hookspath_scan).
+# Globals read: HP_WT, HP_SCOPE, HP_VALUE (from hookspath_scan);
+#   HP_QUIET_ACCEPT=1 suppresses the per-directory "accepted" note (set by
+#   install-hooks.sh for its trailing check-hooks.sh, which would repeat it).
 # Globals set: HP_LEGACY (1 when the legacy value was seen and accepted),
 #   HP_BAD (number of refused values). Prints a note per accepted directory on
 #   stdout and the reason plus a fix per refused value on stderr.
@@ -254,7 +316,9 @@ hookspath_vet() {
             echo "  a relative or empty value names a different directory per worktree; only an absolute (or ~/) path can be verified" >"$errf"
         fi
         if [ "$ok" -eq 1 ]; then
-            echo "note: core.hooksPath='$value' (scope: $scope) delegates every repo hook to the shared hooks directory; accepted"
+            if [ "${HP_QUIET_ACCEPT:-0}" != 1 ]; then
+                echo "note: core.hooksPath='$value' (scope: $scope) delegates every repo hook to the shared hooks directory; accepted"
+            fi
             continue
         fi
         HP_BAD=$((HP_BAD + 1))

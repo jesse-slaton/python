@@ -8,10 +8,13 @@ and the real clone are never read or changed.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import shutil
+import signal
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -189,6 +192,118 @@ class InstallHooksTest(unittest.TestCase):
         self.assert_shims_installed()
         result = self.check()
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_install_prints_the_accepted_note_once(self) -> None:
+        self.set_global_hookspath(chaining_bodies())
+        result = self.install()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.count("delegates every repo hook"), 1, result.stdout)
+        # check-hooks.sh on its own still reports the acceptance.
+        self.assertIn("delegates every repo hook", self.check().stdout)
+
+    def hanging_pre_commit(self) -> Path:
+        """Set a global hooksPath whose pre-commit hangs; return its child-PID file."""
+        pid_file = self.tmp / "hang.pid"
+        bodies = chaining_bodies()
+        bodies["pre-commit"] = f"#!/bin/sh\nsleep 600 &\necho $! >'{pid_file}'\nwait\n"
+        self.set_global_hookspath(bodies)
+        self.addCleanup(self.kill_pid_in, pid_file)
+        return pid_file
+
+    @staticmethod
+    def kill_pid_in(pid_file: Path) -> None:
+        """Best-effort: kill the PID recorded in PID_FILE (cleanup after a RED run)."""
+        with contextlib.suppress(OSError, ValueError):
+            os.kill(int(pid_file.read_text()), signal.SIGKILL)
+
+    def assert_dead(self, pid_file: Path) -> None:
+        """The process recorded in PID_FILE is gone (within a short grace period)."""
+        pid = int(pid_file.read_text())
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                return
+            time.sleep(0.1)
+        self.fail(f"probe hook child {pid} still running")
+
+    def sandboxes(self) -> list[Path]:
+        """Probe sandboxes left in the test's private TMPDIR."""
+        return list(Path(self.env["TMPDIR"]).glob("hookspath-probe.*"))
+
+    def assert_no_sandbox(self) -> None:
+        """No probe sandbox remains (the probe's own trap may finish just after
+        the installer itself has exited, so allow a short grace period)."""
+        deadline = time.monotonic() + 5
+        while self.sandboxes() and time.monotonic() < deadline:
+            time.sleep(0.1)
+        self.assertEqual(self.sandboxes(), [])
+
+    def use_private_tmpdir(self) -> None:
+        """Point TMPDIR at an empty dir so leaked probe sandboxes can be seen."""
+        tmpdir = self.tmp / "tmpdir"
+        tmpdir.mkdir()
+        self.env["TMPDIR"] = str(tmpdir)
+
+    def test_hanging_global_hook_is_refused_after_the_timeout(self) -> None:
+        pid_file = self.hanging_pre_commit()
+        self.use_private_tmpdir()
+        self.env["HOOKS_PROBE_TIMEOUT"] = "2"
+        started = time.monotonic()
+        result = subprocess.run(
+            ["bash", "scripts/install-hooks.sh"],  # noqa: S607 - bash from PATH, as git runs it
+            cwd=self.repo,
+            env=self.env,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=60,
+        )
+        self.assertLess(time.monotonic() - started, 30)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("did not finish within 2s", result.stderr)
+        self.assertIn("Nothing was changed", result.stderr)
+        self.assertEqual(self.shim_state(), dict.fromkeys(HOOKS))
+        self.assert_dead(pid_file)
+        self.assert_no_sandbox()
+
+    def test_invalid_probe_timeout_is_refused(self) -> None:
+        self.set_global_hookspath(chaining_bodies())
+        self.env["HOOKS_PROBE_TIMEOUT"] = "soon"
+        result = self.install()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("HOOKS_PROBE_TIMEOUT", result.stderr)
+
+    def test_interrupted_probe_removes_its_sandbox(self) -> None:
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            with self.subTest(sig.name):
+                self.setUp()
+                pid_file = self.hanging_pre_commit()
+                self.use_private_tmpdir()
+                proc = subprocess.Popen(
+                    ["bash", "scripts/install-hooks.sh"],  # noqa: S607 - bash from PATH
+                    cwd=self.repo,
+                    env=self.env,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    start_new_session=True,
+                )
+                try:
+                    deadline = time.monotonic() + 30
+                    while not pid_file.exists() and time.monotonic() < deadline:
+                        time.sleep(0.1)
+                    self.assertTrue(pid_file.exists(), "the probe never reached the hook")
+                    self.assertEqual(len(self.sandboxes()), 1)
+                    # Like Ctrl-C or a TERM to the job: the whole process group.
+                    os.killpg(proc.pid, sig)
+                    proc.wait(timeout=30)
+                finally:
+                    if proc.poll() is None:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                        proc.wait()
+                self.assert_no_sandbox()
+                self.assert_dead(pid_file)
 
     def test_delegating_global_hookspath_runs_repo_hooks_end_to_end(self) -> None:
         self.set_global_hookspath(chaining_bodies())

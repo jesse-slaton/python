@@ -262,7 +262,9 @@ var, the staged files); such a hook is your responsibility. A relative
 `core.hooksPath` is always refused (it names a different directory in each
 worktree). Note that the
 probe RUNS your global hooks, just as git does on every commit; keep them free
-of side effects outside the repository they run in. The scripts never change
+of side effects outside the repository they run in. Each probe run is limited to
+`HOOKS_PROBE_TIMEOUT` seconds (default 60); a hook that runs longer is stopped
+and the directory is refused. The scripts never change
 your global configuration.
 
 - `pre-commit`: runs the pre-commit framework's pre-commit hooks (gitleaks,

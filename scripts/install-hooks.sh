@@ -77,5 +77,6 @@ if [ "$legacy" -eq 1 ]; then
     git config --local --unset core.hooksPath
     echo "Removed the old core.hooksPath=.githooks setting (replaced by the shims)."
 fi
-bash scripts/check-hooks.sh
+# The probe above already printed its "accepted" note; do not repeat it.
+HP_QUIET_ACCEPT=1 bash scripts/check-hooks.sh
 trap - ERR
