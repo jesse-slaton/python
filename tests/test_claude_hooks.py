@@ -310,7 +310,10 @@ GORTEX_DENIED: list[tuple[str, dict[str, Any]]] = [
     ("edit", {"operation": "export_graph", "options": {"output_path": ".github/ci-tools/"}}),
     ("edit", {"operation": "docs", "options": {"output_path": "/r/.github/ci-requirements"}}),
     ("export_graph", {"output_path": "/r/.github/ci-requirements/"}),
-    ("batch_edit", {"edits": [{"op": "move_file", "source": SRC, "destination": ".github/ci-tools"}]}),
+    (
+        "batch_edit",
+        {"edits": [{"op": "move_file", "source": SRC, "destination": ".github/ci-tools"}]},
+    ),
 ]
 GORTEX_ALLOWED: list[tuple[str, dict[str, Any]]] = [
     ("edit", {"operation": "file", "target": {"file": SRC}, "match": "a", "replacement": "b"}),

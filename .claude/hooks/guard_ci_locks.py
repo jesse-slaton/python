@@ -244,6 +244,11 @@ def gortex_targets(tool: str, args: dict[str, Any]) -> tuple[list[str], list[str
     """(file paths, directories) a Gortex TOOL call can write; raise Unknown if unsure."""
     if tool in LEGACY_TOOLS:
         return legacy_targets(tool, args)
+    return facade_targets(tool, args)
+
+
+def facade_targets(tool: str, args: dict[str, Any]) -> tuple[list[str], list[str]]:
+    """(file paths, directories) a facade-v1 `edit` / `refactor` call can write."""
     if args.get("dry_run") is True:
         return [], []
     op = args.get("operation")
