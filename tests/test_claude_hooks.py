@@ -98,6 +98,39 @@ class SettingsTest(unittest.TestCase):
             self.assertIn(script, text)
             self.assertTrue((HOOKS / script).is_file(), script)
 
+    def test_settings_wire_each_hook_exactly(self) -> None:
+        # CR-75-R7g: each PreToolUse entry runs its script with the exact
+        # command string (interpreter included) as a command hook, under its
+        # matcher; a changed interpreter, path, type or timeout fails here.
+        data = json.loads((REPO / ".claude" / "settings.json").read_text())
+        self.assertEqual(set(data), {"hooks"})
+        self.assertEqual(set(data["hooks"]), {"PreToolUse"})
+        matchers = {
+            "guard_git_bypass.py": ["Bash"],
+            "guard_ci_locks.py": sorted((*NATIVE_EDIT_TOOLS, *GORTEX_WRITE_TOOLS)),
+        }
+        entries = data["hooks"]["PreToolUse"]
+        self.assertEqual(len(entries), len(matchers))
+        seen = set()
+        for entry in entries:
+            self.assertEqual(set(entry), {"matcher", "hooks"})
+            self.assertEqual(len(entry["hooks"]), 1)
+            hook = entry["hooks"][0]
+            script = hook["command"].rsplit("/", 1)[-1].rstrip('"')
+            with self.subTest(script=script):
+                self.assertIn(script, matchers)
+                seen.add(script)
+                self.assertEqual(sorted(entry["matcher"].split("|")), matchers[script])
+                self.assertEqual(
+                    hook,
+                    {
+                        "type": "command",
+                        "command": f'python3 "${{CLAUDE_PROJECT_DIR}}/.claude/hooks/{script}"',
+                        "timeout": 10,
+                    },
+                )
+        self.assertEqual(seen, set(matchers))
+
     def test_lock_guard_matcher_covers_native_and_gortex_edit_tools(self) -> None:
         data = json.loads((REPO / ".claude" / "settings.json").read_text())
         entries = data["hooks"]["PreToolUse"]
