@@ -543,6 +543,11 @@ DENIED = [
     "$'git' commit -n -m x",
     "git push $'--no-verify' origin HEAD",
     "git config $'--remove-section' core",
+    # CG3-9: merge / pull --no-verify skip pre-merge-commit and commit-msg (real git).
+    "git merge --no-verify --no-edit side",
+    "git merge side --no-verify",
+    "git pull --no-verify --no-edit . side",
+    "git -C /tmp/r merge --no-verify side",
     # CG3-6: git global options that take a separate value (git 2.56.1).
     "git --attr-source HEAD commit -n -m x",
     "git --shallow-file x commit -n -m x",
@@ -656,6 +661,12 @@ ALLOWED = [
     # CG3-6: the value of --attr-source / --shallow-file is not the subcommand.
     "git --attr-source commit log -n 3",
     "git --shallow-file commit log -n 3",
+    # CG3-9: merge / pull without a hook skip (for merge, -n is --no-stat).
+    "git merge --no-edit side",
+    "git merge -n side",
+    "git merge --no-verify-signatures side",
+    "git pull --rebase origin main",
+    "git pull -n origin main",
     # CG3-5: unparsable lines without a hook skip stay allowed.
     "git commit -F - <<'EOF'\nfix: don't crash\nEOF",
     "git commit -F - <<'EOF'\nfeat: honor the user's config\n\nIt's a body line.\nEOF",
@@ -719,6 +730,20 @@ class GuardGitBypassTest(HookTestCase):
                 result = run_hook("guard_git_bypass.py", payload)
                 self.assertEqual(self.decision(result), "deny")
                 self.assertIn("local gate", result.stdout)
+
+    def test_core_write_message_names_the_whole_section(self) -> None:
+        # CG3-9: a core.* write that is not hooksPath says every core.* write is
+        # blocked and how to proceed.
+        payload = {"tool_name": "Bash", "tool_input": {"command": "git config core.autocrlf false"}}
+        result = run_hook("guard_git_bypass.py", payload)
+        self.assertEqual(self.decision(result), "deny")
+        self.assertIn("every write to the core section", result.stdout)
+        self.assertIn("outside Claude Code", result.stdout)
+
+    def test_merge_message_names_merge(self) -> None:
+        payload = {"tool_name": "Bash", "tool_input": {"command": "git merge --no-verify x"}}
+        result = run_hook("guard_git_bypass.py", payload)
+        self.assertIn("`git merge`", result.stdout)
 
     def test_other_commands_allowed(self) -> None:
         for command in ALLOWED:

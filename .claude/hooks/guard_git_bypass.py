@@ -4,10 +4,11 @@
 Two mechanisms, both deliberately conservative: they fail toward DENY, and the
 false positives that buys are named in README.md.
 
-1. Commit / push hook skips (token-based). `git commit` with --no-verify (or a
-   6+ char abbreviation of it), or -n alone or inside a short flag cluster;
-   `git push` with --no-verify or such an abbreviation (for push, -n is
-   --dry-run and stays allowed). git is found at the start of a simple command,
+1. Commit / push / merge hook skips (token-based). `git commit` with
+   --no-verify (or a 6+ char abbreviation of it), or -n alone or inside a short
+   flag cluster; `git push`, `git merge` and `git pull` with --no-verify or
+   such an abbreviation (for them -n is --dry-run / --no-stat and stays
+   allowed). git is found at the start of a simple command,
    after shell reserved words (`{`, `!`, `if`, `then`, `do`, ...), redirections
    (`>/dev/null`, `2>&1`) and NAME=VALUE prefixes, or anywhere after a wrapper
    such as `env -i`, `sudo -u x`, `nice -n 5`, `timeout 60`, `coproc` or
@@ -177,6 +178,17 @@ REASON_HOOKSPATH = (
     "it; leave core.hooksPath to the maintainer. Reading it on its own is allowed: "
     "`git config --get core.hooksPath`."
 )
+REASON_CORE_WRITE = (
+    "Blocked: this guard blocks every write to the core section (any core.* key, not "
+    "only core.hooksPath), every include / includeIf write, `git config --edit` and "
+    "`--unset-regexp`, because any of them can change core.hooksPath, which re-routes or "
+    "disables this repo's git hooks, the local gate for every commit and push. If this "
+    "change is intended, ask the maintainer to run the command themselves outside Claude "
+    "Code. Reads stay allowed (`git config --get core.<key>`)."
+)
+# Subcommands whose --no-verify (or an abbreviation) skips hooks. For push,
+# merge and pull a -n is --dry-run / --no-stat, never a hook skip.
+NO_VERIFY_SUBCOMMANDS = {"push", "merge", "pull"}
 
 
 def skip_redirect(cmd: list[str], i: int) -> int:
@@ -427,12 +439,12 @@ def check(line: str) -> str | None:
             flag = commit_skips_hooks(args)
             if flag:
                 return REASON_VERIFY.format(cmd="git commit", flag=flag)
-        elif sub == "push":
+        elif sub in NO_VERIFY_SUBCOMMANDS:
             flag = next((a for a in args if is_no_verify(a)), None)
             if flag:
-                return REASON_VERIFY.format(cmd="git push", flag=flag)
+                return REASON_VERIFY.format(cmd=f"git {sub}", flag=flag)
         elif sub == "config" and config_rewires_hooks(args):
-            return REASON_HOOKSPATH
+            return REASON_CORE_WRITE
     return None
 
 

@@ -10,7 +10,7 @@ write whose target cannot be determined, which the lock guard denies (below).
 | Script | Event / matcher | What it does |
 | --- | --- | --- |
 | `guard_ci_locks.py` | PreToolUse `Edit\|Write\|MultiEdit\|NotebookEdit` plus the Gortex write tools `edit`, `refactor`, `edit_file`, `write_file`, `edit_symbol`, `batch_edit`, `apply_code_action`, `export_graph` under both prefixes (`mcp__gortex__`, `mcp__plugin_gortex_gortex__`), spelled out in the matcher | Denies edits of the generated hash locks (`.github/ci-requirements/*.lock`, `.github/ci-tools/*.lock`) and points at `bash scripts/check-ci-locks-fresh.sh --write` for the `ci-requirements` locks (edit the `.in` first) and at the regeneration recipe in the file's header comment for `ci-tools/lock-tools.lock` (it has no `.in`). Paths are normalized (`..` collapsed, relative paths resolved against the hook input `cwd`), the message family comes from that resolved path, and the directory names match case-insensitively. The Gortex MCP edit tools are covered too (Gortex section below). `MultiEdit` is kept in the matchers: Context7 was not reachable during this round, so its removal from current Claude Code was not confirmed (a stale matcher alternative is harmless). |
-| `guard_git_bypass.py` | PreToolUse `Bash` | Denies commands that skip or rewire the repo's git hooks (the local gate): hook-skipping `git commit` / `git push` flags, and anything that can change `core.hooksPath`. Rules below. |
+| `guard_git_bypass.py` | PreToolUse `Bash` | Denies commands that skip or rewire the repo's git hooks (the local gate): hook-skipping `git commit` / `git push` / `git merge` / `git pull` flags, and anything that can change `core.hooksPath`. Rules below. |
 | `_hookio.py` | (shared) | stdin parsing and the PreToolUse deny output. |
 
 A deny is exit 0 with `{"hookSpecificOutput": {"hookEventName": "PreToolUse",
@@ -59,10 +59,13 @@ found bypasses in that approach). It uses a few simple rules that fail toward
 DENY. It catches honest mistakes, not deliberate evasion; the server-side
 ruleset on main is the enforcement.
 
-1. **Commit / push hook skips** (token-based, `shlex` split; backslash-newline
-   continuations are joined first). Denied: `git commit` with `--no-verify`, or
-   `-n` alone or inside a short-flag cluster (`-nm`, `-sn`); `git push` with
-   `--no-verify` (for push, `-n` is `--dry-run` and stays allowed). Any
+1. **Commit / push / merge hook skips** (token-based, `shlex` split;
+   backslash-newline continuations are joined first). Denied: `git commit`
+   with `--no-verify`, or `-n` alone or inside a short-flag cluster (`-nm`,
+   `-sn`); `git push`, `git merge` and `git pull` with `--no-verify` (merge
+   and pull skip pre-merge-commit and commit-msg with it, verified on git
+   2.56.1; for push `-n` is `--dry-run`, for merge and pull `--no-stat`, and
+   stays allowed). Any
    abbreviation of `--no-verify` of 6+ characters is denied too: git accepts
    unambiguous prefixes (`--no-veri` works; `--no-v` .. `--no-ver` are
    ambiguous with `--no-verbose` in git 2.56 and are denied anyway). git is
@@ -85,7 +88,8 @@ ruleset on main is the enforcement.
    `GIT_CONFIG_PARAMETERS` whatever sets them (a prefix, `env -i`,
    `env --ignore-environment`, `env -u X`, `export`, `declare -x`), quote or
    escape splitting (`core.hoo''ksPath`, `core.hoo$'k'sPath`), hand edits of
-   `.git/config`, and `sh -c '...'` strings. Config includes are in scope
+   `.git/config` that spell out `hooksPath` (or an include), and `sh -c '...'`
+   strings. Config includes are in scope
    because an included file can set `core.hooksPath`. Only exception: a
    **plain read**, where every command on the line that mentions the key is
    `git [-C dir] config [--get|--get-all|get] [--global|--system|--local|--worktree|--show-origin|--show-scope] <one key>`
@@ -116,21 +120,12 @@ Named false positives (accepted; each fails toward deny):
   read. File names such as `lib-hookspath.sh` and `hookspath_scan` do not match.
 - Any `git config` write to any `core.*` key (`git config core.autocrlf false`),
   not only `core.hooksPath`: the section is shared and renames/regex unsets
-  make per-key reasoning unreliable. Reads of `core.*` stay allowed.
+  make per-key reasoning unreliable. Reads of `core.*` stay allowed. The deny
+  message says that every `core.*` write is blocked and that an intended
+  change is for the maintainer to run outside Claude Code.
 - `git config --unset-regexp` for any regex, and every `--edit` / `-e`.
 - `#` is not treated as a comment, so `git commit -m x # --no-verify` is denied
   (treating it as a comment would also cut `fix#1` and hide a later `-n`).
-
-Accepted gaps (a text guard cannot see these):
-
-- `GIT_CONFIG_GLOBAL` / `GIT_CONFIG_SYSTEM` pointing at another file, which
-  could carry `core.hooksPath`. The file's content cannot be inspected from the
-  command line (it may not exist yet, or be written by an earlier command), and
-  denying every redirect would break legitimate scripted use such as isolated
-  test configs.
-- Commands built at runtime: a key assembled from variables
-  (`k=core.hooks; git config "${k}Path" x`), `eval`, base64 or other decoding,
-  aliases, and scripts or files run from the command line.
 - A line `shlex` cannot parse (an apostrophe in a `#` comment or in heredoc
   text, such as `git commit -F - <<'EOF'` with `fix: don't crash` in the body)
   is split by a rougher fallback: words are runs of non-space text with quote
@@ -138,5 +133,24 @@ Accepted gaps (a text guard cannot see these):
   text). Quoted text is not kept together there, so a quoted ` -n ` in such a
   line reads as a flag and is denied. A heredoc commit without a hook-skip
   flag stays allowed.
+
+Accepted gaps (a text guard cannot see these):
+
+- `GIT_CONFIG_GLOBAL` / `GIT_CONFIG_SYSTEM` pointing at another file, and
+  `HOME` / `XDG_CONFIG_HOME` pointing at a directory whose `.gitconfig` /
+  `git/config` is another file; any of these could carry `core.hooksPath`. The file's content cannot be inspected from the
+  command line (it may not exist yet, or be written by an earlier command), and
+  denying every redirect would break legitimate scripted use such as isolated
+  test configs.
+- Hand edits of `.git/config` that do not spell out `hooksPath` or an
+  include: `sed -i '' 's|.githooks|/dev/null|' .git/config` or deleting the
+  `[core]` header with sed, a script that rewrites the file, or a glob such as
+  `.gi?/config`. Denying every write to `.git/config` is not possible with a
+  text rule.
+- `git am --no-verify` (skips applypatch hooks); only commit, push, merge and
+  pull are checked.
+- Commands built at runtime: a key assembled from variables
+  (`k=core.hooks; git config "${k}Path" x`), `eval`, base64 or other decoding,
+  aliases, and scripts or files run from the command line.
 
 Tests: `tests/test_claude_hooks.py`. They run in CI through the repo-level `pytest tests` step added by the separate PR #73 (not yet merged, so until it lands CI does not run them); run locally with `python3 -m unittest tests.test_claude_hooks`.
