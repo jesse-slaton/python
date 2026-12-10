@@ -289,6 +289,39 @@ class GuardCiLocksTest(HookTestCase):
                     self.assertIsNone(self.decision(result))
                     self.assertEqual(result.stdout + result.stderr, "")
 
+    def test_every_native_path_field_checked(self) -> None:
+        # CP-75-R6a: every path field a native tool carries is checked, not the
+        # first truthy one; a stray field naming a lock denies in either order.
+        rows = (
+            ("NotebookEdit", {"file_path": SRC, "notebook_path": REQ_LOCK}),
+            ("NotebookEdit", {"notebook_path": REQ_LOCK, "file_path": SRC}),
+            ("NotebookEdit", {"notebook_path": SRC, "file_path": LOCK}),
+            ("NotebookEdit", {"file_path": LOCK, "notebook_path": SRC}),
+            ("Edit", {"file_path": SRC, "notebook_path": LOCK}),
+            ("Edit", {"notebook_path": REQ_LOCK, "file_path": SRC}),
+            ("Write", {"file_path": SRC, "notebook_path": REQ_LOCK, "content": "x"}),
+            ("Write", {"notebook_path": LOCK, "file_path": SRC, "content": "x"}),
+            ("MultiEdit", {"file_path": SRC, "notebook_path": LOCK, "edits": []}),
+            ("Edit", {"file_path": SRC, "path": REQ_LOCK}),
+            ("NotebookEdit", {"notebook_path": SRC, "path": LOCK}),
+            ("Edit", {"file_path": 3, "notebook_path": LOCK}),
+            ("NotebookEdit", {"file_path": ["x"], "notebook_path": REQ_LOCK}),
+        )
+        for tool, args in rows:
+            with self.subTest(tool=tool, args=args):
+                payload = {"tool_name": tool, "tool_input": args, "cwd": "/r"}
+                self.assertEqual(self.decision(run_hook("guard_ci_locks.py", payload)), "deny")
+        for tool, args in (
+            ("NotebookEdit", {"file_path": SRC, "notebook_path": "nb/a.ipynb"}),
+            ("Edit", {"file_path": SRC, "notebook_path": "", "path": None}),
+            ("Write", {"file_path": SRC, "notebook_path": 3, "content": "x"}),
+        ):
+            with self.subTest(allowed=args):
+                payload = {"tool_name": tool, "tool_input": args, "cwd": "/r"}
+                result = run_hook("guard_ci_locks.py", payload)
+                self.assertIsNone(self.decision(result))
+                self.assertEqual(result.stdout + result.stderr, "")
+
     def test_fails_open(self) -> None:
         for payload in ("not json", "[]", {"tool_input": "oops"}, {}):
             with self.subTest(payload=payload):
@@ -492,6 +525,28 @@ GORTEX_DENIED: list[tuple[str, dict[str, Any]]] = [
     ("refactor", {"operation": "delete", "target": {"symbol": ["x"]}}),
     ("refactor", {"operation": "inline", "target": {"symbol": ""}}),
     ("refactor", {"operation": "move", "target": {"symbol": "f"}, "destination": "b.py"}),
+    # CP-75-R6a: every path field present is checked, not only the one the
+    # operation names (a stray field naming a lock denies in either order).
+    ("edit", {"operation": "file", "target": {"file": SRC, "path": LOCK}}),
+    ("edit", {"operation": "write", "target": {"path": REQ_LOCK, "file": SRC}}),
+    ("edit", {"operation": "file", "target": {"file": SRC, "file_path": REQ_LOCK}}),
+    ("edit", {"operation": "file", "target": {"file": SRC}, "file_path": LOCK}),
+    ("edit", {"operation": "file", "target": {"file": SRC}, "notebook_path": LOCK}),
+    ("edit", {"operation": "batch", "changes": [{"op": "edit_file", "path": SRC, "file": LOCK}]}),
+    (
+        "edit",
+        {"operation": "batch", "changes": [{"op": "delete_file", "file_path": LOCK, "path": SRC}]},
+    ),
+    (
+        "edit",
+        {
+            "operation": "batch",
+            "changes": [{"op": "edit_symbol", "id": f"python/{SRC}::f", "path": REQ_LOCK}],
+        },
+    ),
+    ("refactor", {"operation": "fix_all", "target": {"file": SRC, "path": LOCK}}),
+    ("refactor", {"operation": "rename", "target": {"symbol": f"python/{SRC}::f", "file": LOCK}}),
+    ("edit_file", {"path": SRC, "notebook_path": REQ_LOCK}),
 ]
 GORTEX_ALLOWED: list[tuple[str, dict[str, Any]]] = [
     ("edit", {"operation": "file", "target": {"file": SRC}, "match": "a", "replacement": "b"}),

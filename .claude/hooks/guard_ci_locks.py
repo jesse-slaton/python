@@ -16,7 +16,14 @@ alias.lock`) is denied under any name. Only a positive match denies: a path
 that does not exist yet cannot be a hard link, and a stat failure leaves the
 other checks to decide.
 
-Native tools: `file_path` (Edit, Write, MultiEdit) or `notebook_path`.
+Native tools: EVERY path field present is checked (PATH_KEYS: `file_path`,
+`notebook_path`, `path`, ...), not the first one set, so a NotebookEdit with a
+harmless `file_path` and a lock in `notebook_path` is denied in either order.
+A field that is not a non-empty string is skipped (it names no file).
+
+Every Gortex call is also scanned the same way (args, `target`, `options` and
+each `changes[]` / `edits[]` item): a stray path field that names a lock or a
+lock directory denies, on top of the per-operation fields below.
 
 Gortex tools (`mcp__gortex__{edit,refactor}` and the plugin prefix
 `mcp__plugin_gortex_gortex__`), per `operation` (facade-v1 schemas):
@@ -116,6 +123,7 @@ GORTEX_TOOL = re.compile(
 LEGACY_FILE_KEYS = (
     "path",
     "file_path",
+    "notebook_path",
     "file",
     "output_path",
     "source",
@@ -127,6 +135,11 @@ LEGACY_LIST_KEYS = ("edits", "changes")
 # it), so it is checked as a file AND as a directory (any write into a lock
 # directory is denied).
 DIRECTORY_SHAPED_KEYS = ("destination", "output_path", "target_file")
+# Every field that may name a written file, on any tool: each one present is
+# checked (never only the first one set), on native and Gortex inputs alike.
+PATH_KEYS = LEGACY_FILE_KEYS
+# Sub-objects of a Gortex input scanned for stray path fields too.
+NESTED_KEYS = ("target", "options")
 REASON_REQUIREMENTS = (
     "{path} is a generated CI hash lock; never edit it by hand. Edit the matching "
     ".in source under .github/ci-requirements/ (or advance EXCLUDE_NEWER in "
@@ -472,6 +485,43 @@ def facade_targets(tool: str, args: dict[str, Any]) -> tuple[list[str], list[str
     return files, dirs
 
 
+def path_fields(obj: object, files: list[str], dirs: list[str]) -> None:
+    """Add every PATH_KEYS field of OBJ that is a non-empty string to FILES.
+
+    Directory-shaped fields go to DIRS too, and `output_dir` to DIRS only. A
+    field that is not a non-empty string names no file and is skipped.
+    """
+    for key in PATH_KEYS:
+        value = _get(obj, key)
+        if isinstance(value, str) and value:
+            files.append(value)
+            if key in DIRECTORY_SHAPED_KEYS:
+                dirs.append(value)
+    value = _get(obj, "output_dir")
+    if isinstance(value, str) and value:
+        dirs.append(value)
+
+
+def stray_paths(args: dict[str, Any]) -> tuple[list[str], list[str]]:
+    """(files, dirs) named by any path field anywhere in a Gortex input ARGS.
+
+    ARGS itself, its `target` and `options`, and each item of `changes` /
+    `edits` (a list; a JSON string is left to the per-tool rules). Checked on
+    top of the per-operation fields, so a field the operation does not name
+    cannot carry a lock past the guard.
+    """
+    files: list[str] = []
+    dirs: list[str] = []
+    objects: list[object] = [args, *(args.get(k) for k in NESTED_KEYS)]
+    for key in LEGACY_LIST_KEYS:
+        items = args.get(key)
+        if isinstance(items, list):
+            objects.extend(items)
+    for obj in objects:
+        path_fields(obj, files, dirs)
+    return files, dirs
+
+
 def check(data: dict[str, Any]) -> str | None:
     """Return a deny reason for the hook input DATA, or None to allow it."""
     args = tool_input(data)
@@ -484,9 +534,13 @@ def check(data: dict[str, Any]) -> str | None:
             files, dirs = gortex_targets(match.group(1), args)
         except Unknown as exc:
             return REASON_UNKNOWN.format(tool=match.group(1), what=exc)
+        # A facade dry run writes nothing; legacy tools do not honor dry_run.
+        if match.group(1) in LEGACY_TOOLS or args.get("dry_run") is not True:
+            more_files, more_dirs = stray_paths(args)
+            files, dirs = [*files, *more_files], [*dirs, *more_dirs]
     else:
-        path = args.get("file_path") or args.get("notebook_path")
-        files, dirs = ([path] if isinstance(path, str) else []), []
+        files, dirs = [], []
+        path_fields(args, files, dirs)
     for path in files:
         family = lock_family(path, cwd)
         if family:
