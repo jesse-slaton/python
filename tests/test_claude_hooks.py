@@ -71,7 +71,23 @@ class GuardCiLocksTest(HookTestCase):
                 payload = {"tool_name": "Edit", "tool_input": {"file_path": path}}
                 result = run_hook("guard_ci_locks.py", payload)
                 self.assertEqual(self.decision(result), "deny")
-                self.assertIn("check-ci-locks-fresh.sh --write", result.stdout)
+
+    def test_reason_matches_lock_family(self) -> None:
+        req = run_hook(
+            "guard_ci_locks.py",
+            {"tool_input": {"file_path": "/r/.github/ci-requirements/lint.lock"}},
+        )
+        self.assertEqual(self.decision(req), "deny")
+        self.assertIn("Edit the matching .in", req.stdout)
+        self.assertIn("check-ci-locks-fresh.sh --write", req.stdout)
+        tools = run_hook(
+            "guard_ci_locks.py",
+            {"tool_input": {"file_path": "/r/.github/ci-tools/lock-tools.lock"}},
+        )
+        self.assertEqual(self.decision(tools), "deny")
+        self.assertIn("header comment", tools.stdout)
+        self.assertIn("uv pip compile", tools.stdout)
+        self.assertNotIn("Edit the matching .in", tools.stdout)
 
     def test_normalized_case_and_notebook_denied(self) -> None:
         cases = (

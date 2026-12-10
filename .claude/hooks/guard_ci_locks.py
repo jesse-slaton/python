@@ -17,12 +17,19 @@ sys.path.insert(0, str(PurePath(__file__).parent))
 from _hookio import deny, read_input, tool_input
 
 LOCK_DIRS = {(".github", "ci-requirements"), (".github", "ci-tools")}
-REASON = (
+REASON_REQUIREMENTS = (
     "{path} is a generated CI hash lock; never edit it by hand. Edit the matching "
     ".in source under .github/ci-requirements/ (or advance EXCLUDE_NEWER in "
     "scripts/check-ci-locks-fresh.sh), then regenerate every lock with: "
     "bash scripts/check-ci-locks-fresh.sh --write (run it via the pinned uv, see "
     "DEVELOPMENT.md 'Updating CI tool pins')."
+)
+REASON_TOOLS = (
+    "{path} is a generated CI hash lock; never edit it by hand. It has no .in source: "
+    "its source is the pinned uv version in the regeneration recipe in the lock's own "
+    "header comment (an `echo 'uv==X' | uv pip compile --generate-hashes ... -o "
+    ".github/ci-tools/lock-tools.lock` command, then re-add the header block). Follow "
+    "that header comment; see DEVELOPMENT.md 'Updating CI tool pins'."
 )
 
 
@@ -51,7 +58,9 @@ def main() -> int:
     path = args.get("file_path") or args.get("notebook_path")
     cwd = data.get("cwd")
     if isinstance(path, str) and is_ci_lock(path, cwd if isinstance(cwd, str) else ""):
-        deny(REASON.format(path=path))
+        family = PurePath(os.path.normpath(path.replace("\\", "/"))).parent.name.lower()
+        reason = REASON_TOOLS if family == "ci-tools" else REASON_REQUIREMENTS
+        deny(reason.format(path=path))
     return 0
 
 
