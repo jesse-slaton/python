@@ -352,6 +352,40 @@ COMMIT_LONG_WITH_VALUE = {
     "--cleanup",
     "--pathspec-from-file",
 }
+# Long commit options without a value (git 2.56.1 `git commit -h`). Together
+# with COMMIT_LONG_WITH_VALUE they let an abbreviation (`--mess`) be resolved
+# as git's parse-options does: a prefix that names exactly one option.
+# --unified / --inter-hunk-context take a number; listed here so their value
+# is never skipped (`--unified -n` is a git error either way; fails toward deny).
+COMMIT_LONG_FLAGS = {
+    "--quiet",
+    "--verbose",
+    "--reset-author",
+    "--signoff",
+    "--edit",
+    "--status",
+    "--gpg-sign",
+    "--all",
+    "--include",
+    "--interactive",
+    "--patch",
+    "--unified",
+    "--inter-hunk-context",
+    "--only",
+    "--no-verify",
+    "--verify",
+    "--post-rewrite",
+    "--dry-run",
+    "--short",
+    "--branch",
+    "--ahead-behind",
+    "--porcelain",
+    "--long",
+    "--null",
+    "--amend",
+    "--untracked-files",
+    "--pathspec-file-nul",
+}
 # Short commit options whose value is the rest of the cluster or the next token.
 COMMIT_SHORT_WITH_VALUE = set("mFCct")
 # Short commit options whose value may only be attached (-S<key>, -u<mode>).
@@ -816,8 +850,28 @@ def is_no_verify(tok: str) -> bool:
     return len(tok) >= NO_VERIFY_MIN_PREFIX and NO_VERIFY.startswith(tok)
 
 
+def commit_long_takes_value(tok: str) -> bool:
+    """True when long commit option TOK (no `=`) consumes the next token.
+
+    An exact name, or an abbreviation that names exactly one commit option
+    (`--mess` is --message). An ambiguous or unknown prefix, and a negation
+    (`--no-message`), take no value, so the next token is still checked.
+    """
+    if "=" in tok or tok.startswith("--no-"):
+        return False
+    if tok in COMMIT_LONG_WITH_VALUE:
+        return True
+    hits = [o for o in (*COMMIT_LONG_WITH_VALUE, *COMMIT_LONG_FLAGS) if o.startswith(tok)]
+    return len(hits) == 1 and hits[0] in COMMIT_LONG_WITH_VALUE
+
+
 def commit_skips_hooks(args: list[str]) -> str | None:
-    """Return the offending flag when `git commit ARGS` skips hooks, else None."""
+    """Return the offending flag when `git commit ARGS` skips hooks, else None.
+
+    Option values are stepped over first, so a `--` that is a value
+    (`-m -- -n`, `-F -- -n`) is not the end of options; a bare `--` that is
+    not a value ends them (`-m x -- -n`: `-n` is a pathspec there).
+    """
     i = 0
     while i < len(args):
         tok = args[i]
@@ -827,7 +881,7 @@ def commit_skips_hooks(args: list[str]) -> str | None:
         if is_no_verify(tok):
             return tok
         if tok.startswith("--"):
-            if tok in COMMIT_LONG_WITH_VALUE:
+            if commit_long_takes_value(tok):
                 i += 1
             continue
         if not tok.startswith("-") or tok == "-":
@@ -1334,8 +1388,10 @@ def check_invocation(sub: str, args: list[str], settings: list[Setting]) -> str 
         # git config accepts `--` before its positionals (`--remove-section -- core`):
         # drop it rather than cutting the arguments there.
         args = [a for a in args if a != "--"]
-    elif "--" in args:
-        args = args[: args.index("--") + 1]
+    # A `--` is not cut here: it may be an option's value (`commit -m -- -n`,
+    # `merge -m -- --no-verify`). commit_skips_hooks steps over values and
+    # stops at a real end of options; push / merge / pull are scanned whole
+    # (a `--no-verify` refspec or branch name is an accepted over-block).
     if sub == "commit":
         flag = commit_skips_hooks(args)
         if flag:

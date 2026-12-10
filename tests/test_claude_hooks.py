@@ -1031,6 +1031,20 @@ DENIED = [
     "git -c core.fsmonitor=\"sh -c 'git commit -n -m x'\" status",
     'git -c mergetool.zz.cmd="git commit -n -m x" mergetool --tool=zz',
     "git send-email --sendmail-cmd=\"sh -c 'git commit -n -m x'\" -1",
+    # CP-75-R7c: a `--` that is an option's value is not the end of options;
+    # each committed past a failing hook on git 2.56.1 (`-F --` with a real
+    # file named `--`; `--mess` is an abbreviation of --message). merge also
+    # skipped pre-merge-commit with `-m -- --no-verify`.
+    "git commit -m -- -n",
+    "git commit -m '--' -n",
+    "git commit -m'--' -n",
+    "git commit --message=-- -n",
+    "git commit --message -- -n",
+    "git commit --mess -- -n",
+    "git commit -F -- -n",
+    "git merge --no-edit -m -- --no-verify side",
+    "git pull -o -- --no-verify origin main",
+    "git push -o -- --no-verify origin HEAD",
 ]
 # CP-75-R5a: realistic lines that MENTION git without a hook skip stay allowed
 # under the any-word scan.
@@ -1112,6 +1126,10 @@ ALLOWED = [
     "printf '%s\\n' 'git commit -n'",
     "grep -n -- --no-verify .githooks/pre-push",
     "git commit -- -n",
+    # CP-75-R7c: a TRUE end of options. git 2.56.1 ran the failing hook for
+    # both (`-n` is a pathspec there).
+    "git commit -m x -- -n",
+    "git commit -C HEAD -- -n",
     "bash scripts/install-hooks.sh",
     "git commit -m 'unterminated",
     "git commit --no-verbose -m x",
