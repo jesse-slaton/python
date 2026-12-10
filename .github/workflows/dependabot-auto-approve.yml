@@ -49,7 +49,9 @@
 # need to be canceled; a step whose `if` stays true keeps running. As a hedge,
 # the re-check ignores SIGINT and, on the moved-head path, takes both guards
 # down in one pass with no sleeps (--disable-auto first, then dismissal)
-# before any retry. A job cancelled before it starts has approved
+# before any retry. The approval id recorded by the approve step is always
+# dismissed too, and read back directly at the end, because the reviews list
+# can lag behind a just-created review. A job cancelled before it starts has approved
 # nothing, so there is nothing to clean up. The job has no `needs:`, so
 # always() cannot make it run after a failed upstream job.
 # The concurrency group is expected to keep the next run pending until this
@@ -235,15 +237,17 @@ jobs:
           # Dismiss every still-live approval by this workflow's bot pinned to
           # the verified SHA: the one this run made (even if the run was
           # cancelled before recording its id) and none on any other SHA.
-          # Approvals the ruleset already dismissed on push are skipped. If the
-          # list fails, fall back to the id the approve step recorded.
+          # Approvals the ruleset already dismissed on push are skipped. The id
+          # the approve step recorded is always added, so a stale or failed
+          # list never leaves the approval this run made.
           if listed="$(gh api --paginate "repos/$REPO/pulls/$PR/reviews" \
             --jq '.[] | select(.user.login == "github-actions[bot]" and .state == "APPROVED") | [.id, .commit_id] | @tsv')"; then
             ids="$(awk -F'\t' -v sha="$HEAD_SHA" '$2 == sha { print $1 }' <<<"$listed")"
           else
             echo "::error::Could not list reviews on PR $PR; dismissing only the recorded approval"
-            ids="$REVIEW_ID"
+            ids=""
           fi
+          ids="$ids"$'\n'"$REVIEW_ID"
           msg="The PR head moved from $HEAD_SHA to ${current:-an unreadable SHA} after this approval; the new head was not verified. A human must review."
           dismiss() {
             gh api -X PUT "repos/$REPO/pulls/$PR/reviews/$1/dismissals" \
@@ -290,6 +294,18 @@ jobs:
             fi
           else
             up+=("approval state unknown")
+          fi
+          # The listing can lag behind the dismissal and POST; also read the
+          # recorded review directly (when known) and count it if still live.
+          if [[ "$REVIEW_ID" =~ ^[0-9]+$ ]]; then
+            if rstate="$(retry gh api "repos/$REPO/pulls/$PR/reviews/$REVIEW_ID" \
+              --jq '.state' < /dev/null)"; then
+              if [ "$rstate" = APPROVED ]; then
+                case " ${up[*]} " in *"approval live"*) ;; *) up+=("approval live") ;; esac
+              fi
+            else
+              up+=("approval state unknown")
+            fi
           fi
           if armed="$(retry gh api "repos/$REPO/pulls/$PR" \
             --jq '.auto_merge != null | tostring' < /dev/null)"; then
