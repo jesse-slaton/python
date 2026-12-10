@@ -723,6 +723,20 @@ DENIED = [
     "gi\\\nt commit -n -m x",
     "gi\\\nt -c core.hooksPath=/dev/null commit -m x",
     "git -c inc\\\nlude.path=/tmp/inc commit -m x",
+    # CP-75-R3c: git.exe and Windows paths (Git for Windows, WSL interop). By
+    # specification: no Windows git here to confirm on. GIT on macOS's
+    # case-insensitive default filesystem does run git.
+    "git.exe commit -n -m x",
+    "GIT.EXE commit -n -m x",
+    "Git.Exe push --no-verify origin HEAD",
+    "GIT commit -n -m x",
+    "git.cmd commit -n -m x",
+    "git.bat commit -n -m x",
+    '"C:\\Program Files\\Git\\cmd\\git.exe" commit -n -m x',
+    "'C:\\Program Files\\Git\\bin\\GIT.EXE' commit --no-verify -m x",
+    "/mnt/c/Program\\ Files/Git/cmd/git.exe commit -n -m x",
+    "git.exe config core.autocrlf false",
+    "git-commit.exe -n -m x",
 ]
 ALLOWED = [
     "git commit -m 'skip with --no-verify -n later'",
@@ -840,6 +854,12 @@ ALLOWED = [
     # CP-75-R3b: a continuation between words stays allowed.
     "git commit \\\n  -m x",
     "git -c core.editor=vi \\\n  commit -m x",
+    # CP-75-R3c: other programs whose names merely contain git stay allowed.
+    "git.exe status",
+    "gitk.exe --all",
+    "digit.exe -n",
+    "'C:\\Tools\\legit.exe' commit -n",
+    "git.exe config --get core.hooksPath",
 ]
 
 

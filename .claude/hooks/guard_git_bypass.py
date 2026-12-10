@@ -14,7 +14,8 @@ does before splitting words (a continuation inside `hooksPath` hides nothing).
    after shell reserved words (`{`, `!`, `if`, `then`, `do`, ...), redirections
    (`>/dev/null`, `2>&1`) and NAME=VALUE prefixes, or anywhere after a wrapper
    such as `env -i`, `sudo -u x`, `nice -n 5`, `timeout 60`, `coproc` or
-   `function`; `git-commit` counts too. Redirections between git and its
+   `function`; `git-commit` counts too, and names match case-insensitively
+   on the basename (`/` or a backslash) without a .exe / .cmd / .bat suffix. Redirections between git and its
    subcommand are skipped as well. The text after every `$(` and backtick
    is checked as commands too, so a substitution inside double quotes
    (`out="$(git commit -n)"`) is seen. A script given as text is checked
@@ -95,6 +96,8 @@ FIND_EXEC = {"-exec", "-execdir", "-ok", "-okdir"}
 # hide a hook skip.
 MAX_SCRIPT_DEPTH = 8
 MAX_SCRIPT_CHECKS = 256
+# A Windows executable suffix on a program name (`git.exe`, `GIT.EXE`, `git.cmd`).
+WINDOWS_SUFFIX = re.compile(r"\.(?:exe|cmd|bat)$")
 # Shell reserved words that can start a command segment before the command word.
 RESERVED = {"{", "}", "!", "if", "then", "elif", "else", "do", "while", "until", "fi", "done"}
 # A redirection operator token (its target is the next token): `>`, `>>`, `<`,
@@ -310,6 +313,17 @@ def group_commands(tokens: list[str]) -> list[list[str]]:
     return [c for c in commands if c]
 
 
+def program_name(word: str) -> str:
+    """The program name WORD runs, for matching: basename, lowercased, no .exe.
+
+    Both `/` and `\\` separate directories (`C:\\Program Files\\Git\\cmd\\git.exe`),
+    the name is lowercased (`GIT` runs git on a case-insensitive filesystem, and
+    Windows ignores case) and a `.exe` / `.cmd` / `.bat` suffix is dropped.
+    """
+    name = re.split(r"[/\\]", word)[-1].lower()
+    return WINDOWS_SUFFIX.sub("", name)
+
+
 def is_git_name(name: str) -> bool:
     """True for a `git` or `git-<subcommand>` program name."""
     return name == "git" or (name.startswith("git-") and len(name) > len("git-"))
@@ -321,7 +335,7 @@ def git_invocation(cmd: list[str]) -> tuple[str, list[str], list[str]] | None:
     The config keys come from the global options `-c key[=value]`,
     `-ckey=value` and `--config-env[=]key=ENV`. None for anything but git.
     """
-    names = [PurePath(t).name for t in cmd]
+    names = [program_name(t) for t in cmd]
     i = skip_prefix(cmd)
     if i < len(cmd) and names[i] in WRAPPERS:
         i = next((j for j in range(i, len(cmd)) if is_git_name(names[j])), len(cmd))
@@ -460,7 +474,7 @@ def is_plain_read(cmd: list[str]) -> bool:
     i = 1
     while i + 1 < len(cmd) and cmd[i] == "-C":
         i += 2
-    if not cmd or PurePath(cmd[0]).name != "git" or i >= len(cmd) or cmd[i] != "config":
+    if not cmd or program_name(cmd[0]) != "git" or i >= len(cmd) or cmd[i] != "config":
         return False
     args = cmd[i + 1 :]
     if args and args[0] == "get":
@@ -560,7 +574,7 @@ def nested_scripts(cmd: list[str]) -> tuple[list[str], list[list[str]]]:
     wrapper (`env`, `sudo`, `nice`, `timeout`, `xargs`, ...), the first
     runner name after it.
     """
-    names = [PurePath(t.replace("$", "")).name for t in cmd]
+    names = [program_name(t.replace("$", "")) for t in cmd]
     i = skip_prefix(cmd)
     if i < len(cmd) and names[i] in WRAPPERS:
         i = next((j for j in range(i + 1, len(cmd)) if names[j] in RUNNERS), len(cmd))

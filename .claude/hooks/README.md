@@ -85,7 +85,11 @@ hides nothing from the text rule or the token rules.
    ...; wrapper options are skipped by searching for the git word), inside a
    subshell or `<(...)`, inside a command substitution `$(...)` or backticks
    (also inside double quotes: `out="$(git commit -n)"`, `echo "`...`"`), and
-   as `git-commit`. A script passed as text is checked by all three rules,
+   as `git-commit`. Program names match on the basename (`/` or `\`
+   separators), case-insensitively and without a `.exe` / `.cmd` / `.bat`
+   suffix: `GIT`, `git.exe`, `GIT.EXE`, `"C:\Program Files\Git\cmd\git.exe"`
+   (Git for Windows, WSL interop; by specification, not confirmed on a
+   Windows git). A script passed as text is checked by all three rules,
    recursively: the `-c` script of a shell (`sh`, `bash`, `zsh`, `dash`,
    `ksh`, `mksh`, `ash`, `yash`, `rbash`, as a bare name, a path such as
    `/bin/bash`, or `busybox sh`, also after a wrapper such as `env` or
