@@ -13,9 +13,7 @@
 #                             lock (--disable-pip: exactly the pinned versions),
 #                             as CI does
 #   7. zizmor              -- .github/workflows; any finding fails, as CI does
-#   8. mypy ratchet        -- error count must not exceed MYPY_BASELINE, which is
-#                             READ from ci.yml so there is ONE number; a missing
-#                             mypy summary line fails closed
+#   8. mypy                -- `mypy .`; any error fails, as CI does
 #   9. actionlint          -- .github/workflows (only when installed)
 #  10. CI lock freshness   -- scripts/check-ci-locks-fresh.sh, run with the
 #                             hash-pinned uv from .github/ci-tools/lock-tools.lock
@@ -36,7 +34,6 @@ set -euo pipefail
 REPO_ROOT="$(git rev-parse --show-toplevel)"
 cd "$REPO_ROOT"
 
-CI_YML=".github/workflows/ci.yml"
 LOCKS=".github/ci-requirements"
 LINT_LOCK="$LOCKS/lint.lock"
 TYPECHECK_LOCK="$LOCKS/typecheck.lock"
@@ -47,8 +44,6 @@ PY=3.12
 # zizmor is not pinned in ci.yml (the action picks its own); pinned here.
 ZIZMOR_VERSION="1.32.0"
 
-TMP="$(mktemp -d)"
-trap 'rm -rf "$TMP"' EXIT
 # Keep tool caches/artifacts out of the tree where we can.
 export PYTHONDONTWRITEBYTECODE=1
 
@@ -278,36 +273,7 @@ elif have zizmor; then
 else step_skip "zizmor" "neither uvx nor zizmor on PATH"; fi
 
 echo ""
-echo "=== mypy ratchet ($MYPY) ==="
-# mypy_ratchet
-#   Run mypy and compare its error count with MYPY_BASELINE read from ci.yml.
-#   mypy's own exit code is ignored; the count decides.
-# Arguments: none.
-# Globals set: none (reads CI_YML, TMP; writes $TMP/mypy.log).
-# Returns: 0 when the count is at or below the baseline; 1 when it is above,
-#   the baseline cannot be read, or mypy printed no result summary.
-mypy_ratchet() {
-    local baseline log="$TMP/mypy.log" count
-    baseline="$(grep -oE 'MYPY_BASELINE: "[0-9]+"' "$CI_YML" | head -n1 | grep -oE '[0-9]+')" || true
-    if [ -z "$baseline" ]; then
-        echo "cannot read MYPY_BASELINE from $CI_YML"
-        return 1
-    fi
-    # Judged by the count below, not mypy's exit code.
-    mypy_cmd >"$log" 2>&1 || true
-    cat "$log"
-    # A crash or config error prints no summary line; never read that as 0 errors.
-    if ! grep -qE '^(Found [0-9]+ errors? in|Success: no issues found)' "$log"; then
-        echo "mypy did not produce a result summary"
-        return 1
-    fi
-    count="$(grep -c ': error:' "$log" || true)"
-    echo "mypy errors: ${count} (baseline ${baseline})"
-    if [ "$count" -gt "$baseline" ]; then
-        echo "mypy errors rose from ${baseline} to ${count}"
-        return 1
-    fi
-}
+echo "=== mypy ($MYPY) ==="
 # mypy_cmd
 #   Run `mypy .` with the typecheck lock via uv, or from PATH when uv is absent.
 # Arguments: none.
@@ -321,8 +287,8 @@ mypy_cmd() {
     fi
 }
 if available mypy; then
-    run_step "mypy ratchet" mypy_ratchet
-else step_skip "mypy ratchet" "neither uv nor mypy on PATH"; fi
+    run_step "mypy" mypy_cmd
+else step_skip "mypy" "neither uv nor mypy on PATH"; fi
 
 echo ""
 echo "=== actionlint ==="

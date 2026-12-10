@@ -2,7 +2,6 @@
 
 import unittest
 from datetime import datetime
-from pathlib import Path
 from unittest import mock
 
 from update_catalog_fetcher.metadata_generator import MetadataGenerator
@@ -77,14 +76,23 @@ class TestGeneratorsValidateKb(unittest.TestCase):
                 self.assertIn('HotFixID="KB5034441"', out)
 
     def test_readme(self):
-        # generate_readme interpolates the non-existent Path.ctime (pre-existing
-        # bug, out of scope here); stub it so the good-KB path can be exercised.
-        with mock.patch.object(Path, "ctime", "now", create=True):
-            with self.assertRaises(ValueError):
-                MetadataGenerator.generate_readme(
-                    make_update(BAD_KB), "f.msu", "i.ps1", "r.ps1", "m.json"
-                )
+        with self.assertRaises(ValueError):
+            MetadataGenerator.generate_readme(
+                make_update(BAD_KB), "f.msu", "i.ps1", "r.ps1", "m.json"
+            )
+        out = MetadataGenerator.generate_readme(
+            make_update(GOOD_KB), "f.msu", "i.ps1", "r.ps1", "m.json"
+        )
+        self.assertIn(GOOD_KB, out)
+
+
+class TestReadmeTimestamp(unittest.TestCase):
+    def test_renders_generation_date(self):
+        fixed = datetime(2025, 12, 31, 23, 59, 0)
+        with mock.patch("update_catalog_fetcher.metadata_generator.datetime") as dt:
+            dt.now.return_value = fixed
             out = MetadataGenerator.generate_readme(
                 make_update(GOOD_KB), "f.msu", "i.ps1", "r.ps1", "m.json"
             )
-        self.assertIn(GOOD_KB, out)
+        dt.now.assert_called_once_with()
+        self.assertIn("**Generated on**: 2025-12-31\n", out)
