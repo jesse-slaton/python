@@ -393,16 +393,16 @@ class GuardCiLocksTest(HookTestCase):
                 self.assertRaises(unittest.SkipTest),
             ):
                 make_symlinks(probe, ((link, target, True),))
-        for exc in (ValueError("bad"), TypeError("bad")):
-            with mock.patch.object(Path, "symlink_to", side_effect=exc):
+        for other in (ValueError("bad"), TypeError("bad")):
+            with mock.patch.object(Path, "symlink_to", side_effect=other):
                 try:
                     make_symlinks(probe, ((link, target, True),))
                 except unittest.SkipTest:
-                    self.fail(f"{type(exc).__name__} was skipped, not raised")
-                except type(exc):
+                    self.fail(f"{type(other).__name__} was skipped, not raised")
+                except type(other):
                     pass
                 else:
-                    self.fail(f"{type(exc).__name__} was swallowed")
+                    self.fail(f"{type(other).__name__} was swallowed")
         with mock.patch.object(Path, "symlink_to") as made:
             make_symlinks(probe, ((link, target, True), (link, target, False)))
         self.assertEqual(
