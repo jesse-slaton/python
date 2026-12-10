@@ -127,6 +127,14 @@ hides nothing from the text rule or the token rules.
    that is read as commands up to the end of the line, so a quoted message
    that spells out a substitution running a hook-skipping git command
    (`git commit -m "see $(git commit -n)"`) is denied (fails toward deny).
+   Reading every tail is quadratic in the number of markers, so the tails
+   of one line (nested scripts included) share a budget of 4,000,000
+   characters, charged before any tail is parsed; past it the line is
+   denied with the nesting message. Real PR bodies passed as
+   `--body "$(cat <<'EOF' ...)"` read about 0.1 M; 5,000 `$(true)` markers
+   are denied in milliseconds. A command the tails repeat is checked once,
+   and each repeat is charged the nested-check budget its first check used,
+   so the 256-check cap falls at the same point as before.
    **Commands git runs itself** are checked by all three rules too, as a
    class (each counts against the same nesting budget): the value of every
    git option that takes a command, `rebase --exec` / `-x` (also `--exec=`,
