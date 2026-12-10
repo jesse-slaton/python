@@ -241,6 +241,11 @@ GORTEX_DENIED: list[tuple[str, dict[str, Any]]] = [
     ("refactor", {"operation": "fix_all"}),
     ("refactor", {"operation": "apply_code_action", "target": {"file": 3}}),
     ("refactor", {"operation": "future_op", "target": {"symbol": "python/x.py::f"}}),
+    # FZ-1 (fuzz): a non-string operation or batch op fails closed, not open.
+    ("edit", {"operation": ["write"], "target": {"file": LOCK}}),
+    ("edit", {"operation": {"op": "file"}, "target": {"file": REQ_LOCK}}),
+    ("refactor", {"operation": ["move"], "destination": LOCK}),
+    ("edit", {"operation": "batch", "changes": [{"op": ["edit_file"], "path": LOCK}]}),
     # CG3-7: legacy Gortex write tools (path fields: path, file_path, file, id,
     # edits[] / changes[] items, output_path / output_dir).
     ("edit_file", {"path": LOCK, "old_string": "a", "new_string": "b"}),

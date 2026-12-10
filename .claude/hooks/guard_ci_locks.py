@@ -176,6 +176,8 @@ def batch_targets(changes: object, dirs: list[str]) -> list[str]:
     paths: list[str] = []
     for item in changes:
         op = _get(item, "op")
+        if not isinstance(op, str):
+            raise Unknown(f"batch change with op {op!r}")
         if op in {"edit_file", "delete_file"}:
             paths.append(_str(_get(item, "path"), f"batch {op} without a path"))
         elif op == "move_file":
@@ -245,6 +247,8 @@ def gortex_targets(tool: str, args: dict[str, Any]) -> tuple[list[str], list[str
     if args.get("dry_run") is True:
         return [], []
     op = args.get("operation")
+    if not isinstance(op, str):
+        raise Unknown(f"operation {op!r}")
     target = args.get("target")
     options = args.get("options")
     files: list[str] = []
