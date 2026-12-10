@@ -122,7 +122,7 @@ hookspath_run_bounded() {
 #   Run DIR/HOOK the way git would, from the throwaway linked worktree
 #   SANDBOX/wt whose shared hooks directory holds a sentinel HOOK (written by
 #   hookspath_delegates), once with the sentinel passing and once per failing
-#   exit status (1, 2, 3, 127 and 128). pre-push is probed, with the remote
+#   exit status (1, 2, 3, 126, 127, 128, 130, 143 and 255). pre-push is probed, with the remote
 #   named origin, using two multi-ref inputs: two new refs and no main branch
 #   at all, then three updates of existing refs with main LAST. So a hook that
 #   forwards only the first ref, delegates only for main, only for new refs or
@@ -170,9 +170,12 @@ refs/heads/main $commit refs/heads/main $parent"
         if [ "${#args[@]}" -gt 0 ]; then printf 'args:%s\n' "${args[@]}"; fi >"$sb/want"
         # The failing statuses the repo hooks really return: 1 (the hooks and
         # the pre-commit framework), 2 (.githooks/pre-push on a bad PUSH_GATE),
-        # 127 and 128 (a missing command or a git fatal under `set -e`), plus 3.
-        # A hook that passes on only some non-zero statuses is caught on these.
-        for want_rc in 0 1 2 3 127 128; do
+        # 127 and 128 (a missing command or a git fatal under `set -e`), plus 3,
+        # 126 (not executable), 130 and 143 (INT and TERM) and 255 (the top
+        # of the range). This is a representative set, NOT every status from 1
+        # to 255: a hook that passes some other specific status through as 0
+        # is not caught.
+        for want_rc in 0 1 2 3 126 127 128 130 143 255; do
             rm -f "$sb/ran" "$sb/out" "$sb/stdin.got"
             printf '%s\n' "$want_rc" >"$sb/rc"
             # git gives pre-commit and commit-msg an empty stdin, so those

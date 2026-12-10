@@ -70,6 +70,13 @@ rc=$?
 case "$rc" in 0|1|3) exit "$rc" ;; esac
 exit 0
 """
+# Hands off, but turns one specific failing status into success.
+MAPS_STATUS_TO_0 = """#!/bin/sh
+"$(git rev-parse --git-common-dir)/hooks/{name}" "$@"
+rc=$?
+[ "$rc" -eq {status} ] && exit 0
+exit "$rc"
+"""
 # Git hands pre-commit and commit-msg an EMPTY stdin. Hands off only when stdin
 # is empty (as it is in real git): must be accepted.
 HANDS_OFF_ON_EMPTY_STDIN = """#!/bin/sh
@@ -535,6 +542,18 @@ class InstallHooksTest(unittest.TestCase):
             "swallows exit status 1": dict.fromkeys(HOOKS, SWALLOWS_RC1),
             "swallows exit status 127": dict.fromkeys(HOOKS, IGNORES_127),
             "passes through only 0, 1 and 3": dict.fromkeys(HOOKS, ONLY_0_1_3),
+            "passes status 126 through as 0": dict.fromkeys(
+                HOOKS, MAPS_STATUS_TO_0.replace("{status}", "126")
+            ),
+            "passes status 130 through as 0": dict.fromkeys(
+                HOOKS, MAPS_STATUS_TO_0.replace("{status}", "130")
+            ),
+            "passes status 143 through as 0": dict.fromkeys(
+                HOOKS, MAPS_STATUS_TO_0.replace("{status}", "143")
+            ),
+            "passes status 255 through as 0": dict.fromkeys(
+                HOOKS, MAPS_STATUS_TO_0.replace("{status}", "255")
+            ),
             "pre-push forwards only the first ref": {
                 **chaining_bodies(),
                 "pre-push": PRE_PUSH_FIRST_REF_ONLY,
