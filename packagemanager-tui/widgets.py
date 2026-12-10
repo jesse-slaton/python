@@ -1,5 +1,7 @@
 """Custom widgets for the Package Manager TUI."""
 
+from typing import Any
+
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.containers import Container
@@ -24,7 +26,7 @@ class PackageTable(DataTable):
         ("ctrl+d", "deselect_all", "Deselect All"),
     ]
 
-    def __init__(self, show_updates: bool = False, *args, **kwargs) -> None:
+    def __init__(self, show_updates: bool = False, *args: Any, **kwargs: Any) -> None:
         """Initialize the package table.
 
         Args:
@@ -137,7 +139,7 @@ class SearchBox(Container):
 class StatusBar(Static):
     """Status bar showing operation status and counts."""
 
-    def __init__(self, *args, **kwargs) -> None:
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
         """Initialize the status bar."""
         super().__init__(*args, **kwargs)
         self.status_text = "Ready"
@@ -162,7 +164,7 @@ class StatusBar(Static):
         else:
             self.update(status)
 
-    def set_loading(self, message: str = "Loading...") -> None:
+    def show_loading(self, message: str = "Loading...") -> None:
         """Set status to loading state.
 
         Args:

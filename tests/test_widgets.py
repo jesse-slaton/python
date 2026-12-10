@@ -52,13 +52,13 @@ def test_status_bar_marks_are_visible(monkeypatch: pytest.MonkeyPatch) -> None:
         seen = {}
         async with app.run_test(size=(100, 12)) as pilot:
             bar = app.query_one(StatusBar)
-            for name in ("set_loading", "set_error", "set_success"):
+            for name in ("show_loading", "set_error", "set_success"):
                 getattr(bar, name)("msg [bracketed]")
                 await pilot.pause()
                 seen[name] = _screen_text(app)
         return seen
 
     seen = asyncio.run(scenario())
-    assert "[WAIT] msg [bracketed]" in seen["set_loading"]
+    assert "[WAIT] msg [bracketed]" in seen["show_loading"]
     assert "[FAIL] msg [bracketed]" in seen["set_error"]
     assert "[OK] msg [bracketed]" in seen["set_success"]
