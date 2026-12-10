@@ -19,12 +19,70 @@
 # commit is skipped with a warning, not failed, so a maintainer's fixup
 # commit does not turn the run red; it just needs a human approval.
 #
-# Limit: this does not defend against someone with write access who edits
-# this workflow inside a PR. pull_request runs the PR's own copy of the file,
-# so with Actions allowed to approve PRs, write access is enough to
-# self-approve. Closing that needs code-owner review on .github/.
+# Accepted residual risk: this does not defend against someone with write
+# access who edits this workflow inside a PR. pull_request runs the PR's own
+# copy of the file, so with Actions allowed to approve PRs, write access is
+# enough to self-approve. That is accepted on purpose: the "Protect main"
+# ruleset stays identical to the maintainer's other repos (no code-owner
+# review), and the exposure is bounded by the repo having one collaborator,
+# so it reduces to a leaked or over-scoped credential.
 #
-# The ruleset dismisses stale approvals on push. When Dependabot itself
+# Head re-check: a push can land between the verify step and the approve
+# call, and GitHub does not document whether an approval pinned to a
+# superseded commit still counts. So after approving AND arming auto-merge,
+# the job re-reads the PR head. If it moved, the job dismisses the approval
+# it made, disables auto-merge and fails. The re-check runs last so a push
+# anywhere in verify -> approve -> arm is caught; a push after the re-check
+# lands after the approval exists, so the ruleset's stale-approval dismissal
+# covers any such push that changes the diff (GitHub dismisses stale approvals
+# only for pushes that affect the diff). A push that does not change the diff
+# leaves the merged content equal to the verified diff. It also runs on
+# failure and cancellation (always()): a push makes cancel-in-progress cancel
+# this run and a stale --match-head-commit fails the arming step, and either
+# way the approval must not stay live. The job-level `if` carries always() too:
+# on cancel GitHub re-evaluates the `if` of every running job, and a job with
+# no status function has an implicit success(), so it would be cancelled
+# outright and this step would never run. With always() the job keeps running,
+# its remaining steps are re-evaluated (steps without always() are skipped or
+# stopped) and the re-check runs. GitHub's cancellation reference sends
+# SIGINT (then SIGTERM after 7.5s, then a kill 2.5s later) only to steps that
+# need to be canceled; a step whose `if` stays true keeps running. As a hedge,
+# the re-check ignores SIGINT and, on the moved-head path, takes both guards
+# down in one pass with no sleeps (--disable-auto first, then dismissal)
+# before any retry. The approval id recorded by the approve step is always
+# dismissed too, and read back directly at the end, because the reviews list
+# can lag behind a just-created review. If the id was never recorded (a cancel
+# between the approve POST and the output write, or an approve step that failed
+# early), the lagging list cannot prove safety, so the final check fails closed
+# with "approval state unknown (approval id not recorded)" after dismissing any
+# approval the list does show. The approve step's outcome cannot separate the
+# cases (a skipped approve step also skips this one), so a failed approve is an
+# accepted noisy guard failure. A job cancelled before it starts has approved
+# nothing, so there is nothing to clean up. The job has no `needs:`, so
+# always() cannot make it run after a failed upstream job.
+# The concurrency group is expected to keep the next run pending until this
+# one, cleanup included, finishes (GitHub documents only at most one running
+# job per group). Fail-safe worst case: if a next run ever overlapped this
+# run's cleanup, its auto-merge would be disabled (auto-merge is PR-level) and
+# a human merges. Approvals are never cross-dismissed, because dismissal is
+# filtered by the verified SHA.
+# Residual risk of the cleanup itself: each dismissal and the --disable-auto
+# call is retried up to 3 times with a short backoff, which covers transient
+# API errors. Success is not taken from those calls: after them the job
+# re-reads the reviews and the PR (same bounded retry) and reports SAFE only
+# if no APPROVED review by github-actions[bot] pinned to the verified SHA is
+# left AND auto-merge is off. A read that still fails counts as not safe.
+# Anything else ends in a loud "Auto-merge guard failed" error annotation
+# naming the guard still up (approval live, approval state unknown, auto-merge
+# still enabled, auto-merge state unknown). Either way the job fails, but a
+# failed (non-required) job does not cancel auto-merge, so in the guard-failed
+# case the moved head could still merge and a human must disable auto-merge
+# or dismiss the approval by hand. --disable-auto is always attempted (auto-merge
+# may have been armed after any earlier read); a failed attempt is only a
+# warning, the final read decides. A permission failure of --disable-auto is
+# unlikely: the same token armed auto-merge earlier in this job.
+#
+# The ruleset dismisses stale approvals on pushes that change the diff. When Dependabot itself
 # rebases, the synchronize event re-runs this job and it re-approves the new
 # head. A push by anyone else is not auto-approved: the stale approval is
 # dismissed and a human must approve.
@@ -34,7 +92,7 @@
 #   - Settings > Actions > General > Workflow permissions > "Allow GitHub
 #     Actions to create and approve pull requests" enabled. This is repo-wide:
 #     any workflow granted pull-requests: write can approve PRs, including one
-#     added or edited in the PR itself (see Limit above).
+#     added or edited in the PR itself (see Accepted residual risk above).
 # Do not add to repos without a ruleset that requires status checks: an
 # approval plus auto-merge would otherwise merge before CI has run.
 
@@ -49,10 +107,11 @@ jobs:
   dependabot:
     name: Dependabot auto-approve
     runs-on: ubuntu-latest
-    if: github.event.pull_request.user.login == 'dependabot[bot]'
+    # always(): see "Head re-check" at the top; the Dependabot guard still applies.
+    if: always() && github.event.pull_request.user.login == 'dependabot[bot]'
     permissions:
       contents: write # gh pr merge --auto needs it to enable auto-merge
-      pull-requests: write # approve, enable auto-merge, post the major-update comment
+      pull-requests: write # approve, enable/disable auto-merge, dismiss, post the major-update comment
     concurrency:
       group: dependabot-auto-approve-${{ github.event.pull_request.number }}
       cancel-in-progress: true
@@ -97,11 +156,17 @@ jobs:
           echo "ok=true" >> "$GITHUB_OUTPUT"
 
       - name: Approve patch and minor updates
+        id: approve
         if: >-
           steps.verify.outputs.ok == 'true'
           && contains(fromJSON('["version-update:semver-patch", "version-update:semver-minor"]'),
           steps.metadata.outputs.update-type)
-        run: gh api -X POST "repos/$REPO/pulls/$PR/reviews" -f event=APPROVE -f commit_id="$HEAD_SHA"
+        run: |
+          set -euo pipefail
+          # Keep the review id so the head re-check can dismiss this approval.
+          review_id="$(gh api -X POST "repos/$REPO/pulls/$PR/reviews" \
+            -f event=APPROVE -f commit_id="$HEAD_SHA" --jq '.id')"
+          echo "review_id=$review_id" >> "$GITHUB_OUTPUT"
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
@@ -118,6 +183,171 @@ jobs:
           PR_URL: ${{ github.event.pull_request.html_url }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      # Must stay after approve and arm; see "Head re-check" at the top.
+      - name: Re-check the head after approving
+        if: >-
+          always()
+          && steps.verify.outputs.ok == 'true'
+          && contains(fromJSON('["version-update:semver-patch", "version-update:semver-minor"]'),
+          steps.metadata.outputs.update-type)
+        run: |
+          set -uo pipefail
+          # The runner's default shell is `bash -e`; this step must keep going
+          # after a failed API call to finish cleanup. Failures are reported
+          # via ::error and the final exit 1.
+          set +e
+          # Ignore SIGINT: if a cancel ever signals this step, the 7.5s SIGINT
+          # window must not cut the one-shot guard removal below. SIGTERM and
+          # the runner's kill still bound the step (all retries are bounded).
+          trap '' INT
+          # Fail closed: if the head cannot be read, treat it as moved.
+          current=""
+          if current="$(gh api "repos/$REPO/pulls/$PR" --jq '.head.sha')"; then
+            :
+          else
+            current=""
+            echo "::error::Could not re-read the head of PR $PR; treating it as moved"
+          fi
+          if [ -n "$current" ] && [ "$current" = "$HEAD_SHA" ]; then
+            echo "PR $PR head is still $HEAD_SHA; the approval stands"
+            exit 0
+          fi
+          echo "::error::PR $PR head moved from $HEAD_SHA to ${current:-unknown} after approval; dismissing the approval and disabling auto-merge"
+          # Bounded retry for transient API errors: 3 attempts, 2s then 5s
+          # backoff (at most 7s of sleep per call). Each failed attempt is
+          # logged; only the successful attempt's stdout is passed on.
+          retry() {
+            local n=1 delay out
+            for delay in 2 5 0; do
+              if out="$("$@")"; then
+                [ -n "$out" ] && printf '%s\n' "$out"
+                return 0
+              fi
+              echo "::warning::Attempt $n of 3 failed: ${*:1:3}" >&2
+              n=$((n + 1))
+              [ "$delay" -gt 0 ] && sleep "$delay"
+            done
+            return 1
+          }
+          # One-shot pass first, no sleeps: a cancel can bound how long this
+          # step lives, so both guards come down before any retry or backoff.
+          # --disable-auto goes first: it is the guard that stops the merge
+          # (it is always attempted: auto-merge may have been armed after any
+          # earlier read), and it needs no review listing.
+          disabled=false
+          if gh pr merge --disable-auto "$PR_URL" < /dev/null > /dev/null 2>&1; then
+            echo "Auto-merge disabled on PR $PR"
+            disabled=true
+          fi
+          # Dismiss every still-live approval by this workflow's bot pinned to
+          # the verified SHA: the one this run made (even if the run was
+          # cancelled before recording its id) and none on any other SHA.
+          # Approvals the ruleset already dismissed on push are skipped. The id
+          # the approve step recorded is always added, so a stale or failed
+          # list never leaves the approval this run made.
+          if listed="$(gh api --paginate "repos/$REPO/pulls/$PR/reviews" \
+            --jq '.[] | select(.user.login == "github-actions[bot]" and .state == "APPROVED") | [.id, .commit_id] | @tsv')"; then
+            ids="$(awk -F'\t' -v sha="$HEAD_SHA" '$2 == sha { print $1 }' <<<"$listed")"
+          else
+            echo "::error::Could not list reviews on PR $PR; dismissing only the recorded approval"
+            ids=""
+          fi
+          ids="$ids"$'\n'"$REVIEW_ID"
+          msg="The PR head moved from $HEAD_SHA to ${current:-an unreadable SHA} after this approval; the new head was not verified. A human must review."
+          dismiss() {
+            gh api -X PUT "repos/$REPO/pulls/$PR/reviews/$1/dismissals" \
+              -f event=DISMISS -f message="$msg" < /dev/null > /dev/null
+          }
+          pending=""
+          while read -r id; do
+            if dismiss "$id"; then
+              echo "Dismissed review $id"
+            else
+              pending+="$id"$'\n'
+            fi
+          done < <(grep -E '^[0-9]+$' <<<"$ids" | sort -u)
+          # Retry pass: only what the one-shot pass did not take down.
+          while read -r id; do
+            if retry dismiss "$id"; then
+              echo "Dismissed review $id"
+            else
+              echo "::error::Could not dismiss review $id on PR $PR"
+            fi
+          done < <(grep -E '^[0-9]+$' <<<"$pending")
+          # --disable-auto plus the failing job is the real guard even if
+          # dismissal returns 403 (e.g. review dismissal restricted by the ruleset).
+          # gh may exit non-zero when auto-merge is already off, so a failed
+          # one-shot attempt is followed by a re-read: if it shows auto-merge
+          # off, stay quiet; otherwise retry. A failure here is only a
+          # warning; the final verification below is authoritative.
+          if [ "$disabled" = true ]; then
+            :
+          elif [ "$(gh api "repos/$REPO/pulls/$PR" --jq '.auto_merge != null | tostring' < /dev/null 2>/dev/null)" = "false" ]; then
+            echo "Auto-merge is not enabled on PR $PR"
+          elif retry gh pr merge --disable-auto "$PR_URL" < /dev/null; then
+            echo "Auto-merge disabled on PR $PR"
+          else
+            echo "::warning::Could not disable auto-merge on PR $PR; the final verification decides"
+          fi
+          # Final verification: the calls above reporting success is not
+          # proof. Re-read both guards; a read that fails counts as not safe.
+          up=()
+          if live="$(retry gh api --paginate "repos/$REPO/pulls/$PR/reviews" \
+            --jq '.[] | select(.user.login == "github-actions[bot]" and .state == "APPROVED") | .commit_id' < /dev/null)"; then
+            if grep -qxF "$HEAD_SHA" <<<"$live"; then
+              up+=("approval live")
+            fi
+          else
+            up+=("approval state unknown")
+          fi
+          # The listing can lag behind the dismissal and POST; also read the
+          # recorded review directly (when known) and count it if still live.
+          if [[ "$REVIEW_ID" =~ ^[0-9]+$ ]]; then
+            if rstate="$(retry gh api "repos/$REPO/pulls/$PR/reviews/$REVIEW_ID" \
+              --jq '.state' < /dev/null)"; then
+              if [ "$rstate" = APPROVED ]; then
+                case " ${up[*]} " in *"approval live"*) ;; *) up+=("approval live") ;; esac
+              fi
+            else
+              up+=("approval state unknown")
+            fi
+          elif [ "$APPROVE_OUTCOME" != skipped ]; then
+            # No recorded id (the run may have been cancelled after the POST,
+            # before the id was written). A listing can lag the POST, so an
+            # empty or non-proving listing is not proof that no approval
+            # remains: fail closed. Only a skipped approve step (no POST was
+            # ever made) is known safe. Noisy on an early approve failure.
+            case " ${up[*]} " in
+              *"approval state unknown"*) ;;
+              *) up+=("approval state unknown (approval id not recorded)") ;;
+            esac
+          fi
+          if armed="$(retry gh api "repos/$REPO/pulls/$PR" \
+            --jq '.auto_merge != null | tostring' < /dev/null)"; then
+            case "$armed" in
+              false) ;;
+              true) up+=("auto-merge still enabled") ;;
+              *) up+=("auto-merge state unknown") ;;
+            esac
+          else
+            up+=("auto-merge state unknown")
+          fi
+          if [ "${#up[@]}" -gt 0 ]; then
+            still="$(printf '%s, ' "${up[@]}")"
+            echo "::error title=Auto-merge guard failed::PR $PR head moved and the guard is NOT fully removed after retries: ${still%, }. The moved head may still merge. A human must disable auto-merge and dismiss the approval manually NOW."
+          else
+            echo "Verified on PR $PR: no live approval pinned to $HEAD_SHA and auto-merge is off"
+          fi
+          exit 1
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          REVIEW_ID: ${{ steps.approve.outputs.review_id }}
+          APPROVE_OUTCOME: ${{ steps.approve.outcome }}
 
       - name: Comment once on major updates
         if: steps.metadata.outputs.update-type == 'version-update:semver-major'
