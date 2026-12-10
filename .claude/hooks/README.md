@@ -123,7 +123,12 @@ Accepted gaps (a text guard cannot see these):
 - Commands built at runtime: a key assembled from variables
   (`k=core.hooks; git config "${k}Path" x`), `eval`, base64 or other decoding,
   aliases, and scripts or files run from the command line.
-- An unparsable line (an unterminated quote) skips rules 1 and 3; rule 2 still
-  applies to its raw text.
+- A line `shlex` cannot parse (an apostrophe in a `#` comment or in heredoc
+  text, such as `git commit -F - <<'EOF'` with `fix: don't crash` in the body)
+  is split by a rougher fallback: words are runs of non-space text with quote
+  characters dropped, so rules 1 and 3 still run on it (and rule 2 on its raw
+  text). Quoted text is not kept together there, so a quoted ` -n ` in such a
+  line reads as a flag and is denied. A heredoc commit without a hook-skip
+  flag stays allowed.
 
 Tests: `tests/test_claude_hooks.py`. They run in CI through the repo-level `pytest tests` step added by the separate PR #73 (not yet merged, so until it lands CI does not run them); run locally with `python3 -m unittest tests.test_claude_hooks`.

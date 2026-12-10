@@ -450,6 +450,14 @@ DENIED = [
     "git --shallow-file x commit -n -m x",
     "git --attr-source HEAD push --no-verify origin HEAD",
     "git --shallow-file x config --remove-section core",
+    # CG3-5: an apostrophe in a comment or heredoc makes the line unparsable.
+    "git commit -n -m x # don't",
+    "git commit -n -F - <<'EOF'\nfix: don't crash\nEOF",
+    "git commit --no-verify -F - <<EOF\nfix: won't crash\nEOF",
+    "bash <<'EOF'\ngit commit -n -m x # don't\nEOF",
+    "git push --no-verify origin HEAD # it's fine",
+    "git config --remove-section core # don't",
+    "git config --edit # it's quick",
     # Already denied, and real bypasses: kept as regression rows.
     "NULLV=/dev/null git --config-env=core.hooksPath=NULLV commit -m x",
     "NULLV=/dev/null git --config-env core.hooksPath=NULLV commit -m x",
@@ -550,6 +558,13 @@ ALLOWED = [
     # CG3-6: the value of --attr-source / --shallow-file is not the subcommand.
     "git --attr-source commit log -n 3",
     "git --shallow-file commit log -n 3",
+    # CG3-5: unparsable lines without a hook skip stay allowed.
+    "git commit -F - <<'EOF'\nfix: don't crash\nEOF",
+    "git commit -F - <<'EOF'\nfeat: honor the user's config\n\nIt's a body line.\nEOF",
+    'git commit -F - <<"EOF"\nfix: can\'t fail\nEOF',
+    "git commit -m x # don't",
+    "git push origin HEAD # it's done",
+    "git config user.name x # don't",
 ]
 
 

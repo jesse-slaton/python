@@ -77,6 +77,9 @@ PUNCTUATION = ";&|()<>\n"
 # shlex returns a run of punctuation as one token (`;>`, `<(`, `)>&`); this
 # splits a run into shell operators, longest first.
 OPERATOR = re.compile(r"&&|\|\||;;|\|&|&>>?|<<<|<<|<>|>>|>\||[<>]&|[;&|()<>\n]")
+# Fallback tokenizer for an unparsable line: an operator or a run of other non-space.
+ROUGH_TOKEN = re.compile(rf"{OPERATOR.pattern}|[^\s;&|()<>]+")
+QUOTES = str.maketrans("", "", "'\"")
 # git global options that consume the next token. Checked against `git -h`
 # and by probing git 2.56.1: global options take no abbreviations, and of the ones
 # with a value only --exec-path requires the attached `=` form (bare
@@ -199,6 +202,11 @@ def skip_prefix(cmd: list[str]) -> int:
     return i
 
 
+def join_continuations(line: str) -> str:
+    """LINE with backslash-newline continuations joined, as the shell does."""
+    return line.replace("\\\r\n", "").replace("\\\n", "")
+
+
 def split_commands(line: str) -> list[list[str]] | None:
     """Split a shell line into simple commands (token lists); None if unparsable.
 
@@ -206,8 +214,7 @@ def split_commands(line: str) -> list[list[str]] | None:
     NOT a comment here (shlex would also cut a word such as `fix#1`), so a
     trailing comment is scanned like any other text.
     """
-    line = line.replace("\\\r\n", "").replace("\\\n", "")
-    lex = shlex.shlex(line, posix=True, punctuation_chars=PUNCTUATION)
+    lex = shlex.shlex(join_continuations(line), posix=True, punctuation_chars=PUNCTUATION)
     lex.whitespace = " \t\r"
     lex.whitespace_split = True
     lex.commenters = ""
@@ -215,6 +222,24 @@ def split_commands(line: str) -> list[list[str]] | None:
         tokens = list(lex)
     except ValueError:
         return None
+    return group_commands(tokens)
+
+
+def rough_commands(line: str) -> list[list[str]]:
+    """Fallback split for a line shlex cannot parse (an apostrophe in a comment or heredoc).
+
+    Words are runs of non-space, non-operator characters with the quote
+    characters removed; operators split them as in `split_commands`. Quoted
+    text is NOT kept together, so a quoted ` -n ` in an unparsable line reads
+    as a flag (fails toward deny). Heredoc body lines are not git commands, so
+    a heredoc commit without a hook-skip flag stays allowed.
+    """
+    tokens = [t.translate(QUOTES) for t in ROUGH_TOKEN.findall(join_continuations(line))]
+    return group_commands([t for t in tokens if t])
+
+
+def group_commands(tokens: list[str]) -> list[list[str]]:
+    """Group shell TOKENS into simple commands at separators."""
     commands: list[list[str]] = [[]]
     for tok in tokens:
         # A punctuation run is split into operators; a separator (`;`, `&&`,
@@ -385,7 +410,9 @@ def check(line: str) -> str | None:
     commands = split_commands(line)
     if mentions_hookspath(line, commands):
         return REASON_HOOKSPATH
-    for cmd in commands or []:
+    if commands is None:
+        commands = rough_commands(line)
+    for cmd in commands:
         found = git_invocation(unquote_dollar(cmd))
         if found is None:
             continue
