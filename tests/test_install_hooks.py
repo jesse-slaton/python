@@ -553,7 +553,7 @@ class InstallHooksTest(unittest.TestCase):
     def test_gortex_post_hooks_in_the_shared_dir_survive_install(self) -> None:
         hooks = self.repo / ".git" / "hooks"
         hooks.mkdir(exist_ok=True)
-        seeded = {}
+        seeded: dict[str, bytes] = {}
         for name in GORTEX_POST_HOOKS:
             body = f"#!/bin/sh\n# the user's own {name} work\n" + GORTEX_BLOCK.format()
             (hooks / name).write_text(body)
@@ -563,8 +563,8 @@ class InstallHooksTest(unittest.TestCase):
             result = self.install()
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assert_shims_installed()
-            for name, body in seeded.items():
-                self.assertEqual((hooks / name).read_bytes(), body, name)
+            for name, want in seeded.items():
+                self.assertEqual((hooks / name).read_bytes(), want, name)
         self.assertEqual(self.check().returncode, 0)
 
     def test_chaining_global_dir_with_gortex_post_hooks_is_accepted(self) -> None:
