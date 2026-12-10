@@ -365,7 +365,7 @@ hookspath_vet() {
         fi
         case "$scope" in
             local | global | system | worktree)
-                echo "  fix: unset it (git -C '$wt' config --$scope --unset core.hooksPath), or make each of its hooks ($hooks) end by running \"\$(git rev-parse --git-common-dir)/hooks/<name>\" with the same arguments and stdin, exiting with that hook's status" >&2
+                echo "  fix: unset it (git -C '$wt' config --$scope --unset core.hooksPath), or make each of its hooks ($hooks) end by running \"\$(git rev-parse --git-common-dir)/hooks/<name>\" with the same arguments and stdin, exiting non-zero whenever that hook fails and zero when it passes" >&2
                 ;;
             *)
                 echo "  fix: it comes from the '$scope' scope (GIT_CONFIG_* or -c); remove it there" >&2

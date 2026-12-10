@@ -238,7 +238,10 @@ one, so both scripts refuse it, with one exception: a chaining hooks directory
 (typically a global one, `git config --global core.hooksPath ~/.config/git/hooks`)
 whose `pre-commit`, `commit-msg` and `pre-push` each end by running
 `"$(git rev-parse --git-common-dir)/hooks/<name>"` with the same arguments (and,
-for `pre-push`, the same stdin) and exit with its status. For example:
+for `pre-push`, the same stdin; `pre-commit` and `commit-msg` get none) and exit
+non-zero whenever that hook fails and zero when it passes (git only tells zero
+from non-zero, so mapping one failing status to another is fine; `exec` or
+`exit $?` are the simple ways). For example:
 
 ```sh
 #!/bin/sh
@@ -256,8 +259,9 @@ failing exit status (1, 2, 3, 127 and 128); `pre-push` is run as a push to a
 remote named `origin` with two multi-ref inputs, one creating refs and naming no
 `main` branch at all, one updating three existing refs. Your directory is
 accepted only if every hook ran the sentinel with git's arguments and its exact
-input (byte for byte) and passed its result through; otherwise both scripts fail, name the hook and the reason, and change
-nothing. The probe is behavioral, so it cannot detect a global hook that skips
+input (byte for byte; an empty stdin for `pre-commit` and `commit-msg`, as in
+git), and exited non-zero on every failure and zero on a pass; otherwise both
+scripts fail, name the hook and the reason, and change nothing. The probe is behavioral, so it cannot detect a global hook that skips
 delegation conditionally on the environment, on repository content (an env
 var, the staged files) or on arguments and refs the probe does not use (another
 remote name, a branch name); such a hook is your responsibility. A relative
