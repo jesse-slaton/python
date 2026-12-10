@@ -17,7 +17,14 @@ does before splitting words (a continuation inside `hooksPath` hides nothing).
    `function`. Each wrapper's own options and their values are stepped over
    (`sudo -u git git commit` runs the second git), and the first git word
    after the wrapper is checked too; a wrapper option the guard does not know
-   makes it check every later word. `env -S` runs its value as a command
+   makes it check every later word. Behind those tables is a backstop that
+   closes the class: EVERY word of a simple command that is a git program
+   name starts a git invocation that is checked, wherever it stands, so a
+   wrapper no table lists (`setsid`, `flock FILE`, `script -q FILE`, `watch`,
+   `parallel`, `run-one`, `unbuffer`, ...) cannot hide one. The same holds
+   for every word that names a shell (its `-c` script, read loosely), `eval`
+   or `find`. A word that only names git (`echo git commit -n`) is read the
+   same way: an accepted over-block. `env -S` runs its value as a command
    line, which is checked as a script. `git-commit` counts too, and names match case-insensitively
    on the basename (`/` or a backslash) without a .exe / .cmd / .bat suffix. Redirections between git and its
    subcommand are skipped as well. The text after every `$(` and backtick
@@ -28,7 +35,8 @@ does before splitting words (a continuation inside `hooksPath` hides nothing).
    also after a wrapper; `-lc`, `-o pipefail -c`, `-c --` included) and the
    joined arguments of `eval`. The commands `find -exec` / `-execdir` run
    are checked as commands. Nesting past MAX_SCRIPT_DEPTH levels (or more
-   than MAX_SCRIPT_CHECKS nested checks on one line) is denied.
+   than MAX_SCRIPT_CHECKS nested checks, each script and each find -exec
+   slice counting, on one line) is denied.
 
 2. core.hooksPath (text rules instead of a full git/env/config parser).
    a. Deny any line whose text (quotes, backslashes and `$` removed, lowercased)
@@ -630,15 +638,30 @@ def candidate_starts(cmd: list[str], names: list[str], wanted: set[str] | None) 
     return starts
 
 
+def any_word_starts(names: list[str], wanted: set[str] | None) -> list[int]:
+    """Indexes of EVERY word whose name is WANTED (None: any git name), in order.
+
+    The backstop behind the wrapper tables: a program that runs its arguments
+    as a command (`setsid`, `flock FILE`, `script -q FILE`, `watch`,
+    `parallel`, `run-one`, or one no table will ever list) cannot hide a git
+    or shell word, because every such word is checked wherever it stands.
+    """
+    if wanted is None:
+        return [j for j, name in enumerate(names) if is_git_name(name)]
+    return [j for j, name in enumerate(names) if name in wanted]
+
+
 def git_invocations(cmd: list[str]) -> list[tuple[str, list[str], list[str]]]:
     """Every git command CMD may run, as (subcommand, its args, the config keys it sets).
 
-    Usually at most one: the command word, after any wrappers and their
-    options (`sudo -u git git commit` runs the second git). See
-    candidate_starts for when more than one word is checked.
+    The parsed command word (see candidate_starts), plus every word in CMD
+    that is a git program name, wherever it stands (any_word_starts): the
+    words after it are checked as a git invocation. A word that only names
+    git (`echo git commit -n`) is read the same way, which fails toward deny.
     """
     names = [program_name(t) for t in cmd]
-    found = (git_at(cmd, names, i) for i in candidate_starts(cmd, names, None))
+    starts = sorted({*candidate_starts(cmd, names, None), *any_word_starts(names, None)})
+    found = (git_at(cmd, names, i) for i in starts)
     return [f for f in found if f is not None]
 
 
@@ -860,6 +883,26 @@ def shell_script(args: list[str]) -> str | None:
     return args[i] if has_c and i < len(args) else None
 
 
+def loose_shell_scripts(args: list[str]) -> list[str]:
+    """Every token that could be the `-c` script of a shell with arguments ARGS.
+
+    The backstop behind shell_script, which stops at the first operand or at
+    an option it cannot read (`bash --frob v -c '...'`). Here every later
+    short-option cluster holding `c` counts, and the script is the token after
+    it (and after the values its `o` / `O` letters take, and a `--`). A wrong
+    guess only checks a harmless word as a script.
+    """
+    scripts: list[str] = []
+    for k, tok in enumerate(args):
+        if tok.startswith("-") and not tok.startswith("--") and "c" in tok[1:]:
+            j = k + 1 + sum(ch in SHELL_SHORT_WITH_VALUE for ch in tok[1:])
+            if j < len(args) and args[j] == "--":
+                j += 1
+            if j < len(args):
+                scripts.append(args[j])
+    return scripts
+
+
 def find_commands(args: list[str]) -> list[list[str]]:
     """The commands `find ARGS` runs: each -exec / -execdir / -ok / -okdir slice."""
     commands: list[list[str]] = []
@@ -881,17 +924,21 @@ def nested_scripts(cmd: list[str]) -> tuple[list[str], list[list[str]]]:
     script, `eval` runs its arguments joined by spaces, `find` runs each
     -exec / -execdir slice, and `env -S` / `--split-string` runs its value as
     a command line. The runner is the command word, after any wrappers and
-    their options (`sudo -u bash bash -c ...` runs the second bash); see
-    candidate_starts for when more than one word is checked.
+    their options (`sudo -u bash bash -c ...` runs the second bash), and, as
+    the backstop, EVERY word in CMD that names a runner, wherever it stands
+    (`setsid bash -c ...`, `flock f sh -c ...`); for those a shell's script is
+    also read loosely (loose_shell_scripts).
     """
     plain = [t.replace("$", "") for t in cmd]
     names = [program_name(t) for t in plain]
     scripts: list[str] = list(command_starts(plain, names)[1])
     runs: list[list[str]] = []
-    for i in candidate_starts(plain, names, RUNNERS):
+    for i in sorted({*candidate_starts(plain, names, RUNNERS), *any_word_starts(names, RUNNERS)}):
         more_scripts, more_runs = runner_scripts(cmd, names, i)
         scripts.extend(more_scripts)
         runs.extend(more_runs)
+        if i < len(names) and names[i] in SHELLS:
+            scripts.extend(s for s in loose_shell_scripts(cmd[i + 1 :]) if s not in scripts)
     return scripts, runs
 
 
@@ -932,6 +979,11 @@ def check(line: str, depth: int = 0, budget: list[int] | None = None) -> str | N
     pending = all_commands(line, commands)
     for cmd in pending:  # grows while iterating: find -exec slices are appended
         scripts, runs = nested_scripts(cmd)
+        # Each find -exec slice is a nested check too: a chain of them
+        # (`find -exec find -exec ...`) would otherwise grow without bound.
+        budget[0] -= len(runs)
+        if budget[0] < 0:
+            return REASON_NESTED
         pending.extend(runs)
         for script in scripts:
             reason = check(script, depth + 1, budget)

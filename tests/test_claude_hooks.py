@@ -846,6 +846,76 @@ DENIED = [
     # An option the guard cannot read: every git word after the wrapper is checked.
     "sudo --frobnicate git git commit -n -m x",
     "sudo --frobnicate git commit -n -m x",
+    # CP-75-R5a: a git word ANYWHERE in a simple command is checked as a git
+    # invocation, not only after a wrapper the guard knows, so a wrapper missing
+    # from the table cannot hide one. script and watch were confirmed on real
+    # bash 5.3 / git 2.56.1 (a failing pre-commit hook was skipped); setsid,
+    # flock, unbuffer, parallel and run-one are not installed here, so their
+    # rows are by specification.
+    "setsid git commit -n -m x",
+    "setsid -w git commit -n -m x",
+    "flock /tmp/l git commit -n -m x",
+    "unbuffer git commit -n -m x",
+    "script -q /dev/null git commit -n -m x",
+    "watch git commit -n -m x",
+    "parallel git commit -n -m x ::: 1",
+    "run-one git commit -n -m x",
+    "setsid git push --no-verify origin HEAD",
+    "frobwrap --opt v git merge --no-verify side",
+    "frobwrap 'eval' 'git commit -n -m x'",
+    # The same for a shell word followed by -c (its script is checked).
+    "setsid bash -c 'git commit -n -m x'",
+    "flock /tmp/l sh -c 'git commit -n -m x'",
+    "script -q /dev/null bash -lc 'git commit -n -m x'",
+    "unbuffer /bin/zsh -o pipefail -c 'git commit -n -m x'",
+    "bash --frob v -c 'git commit -n -m x'",
+    # Accepted over-blocks (README): an unquoted git word followed by a hook
+    # skip in a command that does not run it. Quote the text to print it.
+    "echo git commit -n",
+    "echo git commit --no-verify",
+]
+# CP-75-R5a: realistic lines that MENTION git without a hook skip stay allowed
+# under the any-word scan.
+MENTIONS_GIT = [
+    "grep -n git README.md",
+    "gh pr view",
+    "gh pr view 75 --json title,body",
+    "man git-commit",
+    "man git commit",
+    "git log --grep=commit -n 5",
+    "rg 'git commit' docs/",
+    "rg -n 'git commit -n' .claude/hooks/",
+    "echo 'git commit -n'",
+    'echo "run git commit -n to skip"',
+    "git help commit",
+    "git commit --help",
+    "which git",
+    "type -a git",
+    "command -v git",
+    "brew upgrade git",
+    "git --version && bash --version",
+    "ls -la .git",
+    "cat .git/HEAD",
+    "git log -n 3 --author git",
+    "git show HEAD:README.md | grep -n git",
+    "git diff --stat -- git/",
+    "find . -name '*.git' -prune -o -print",
+    "setsid git status",
+    "flock /tmp/l git fetch origin",
+    "script -q /dev/null git log -n 3",
+    "watch -n 5 git status -sb",
+    "parallel git -C {} pull ::: a b",
+    "run-one git push origin HEAD",
+    "unbuffer git log -n 1",
+    "setsid bash -c 'git log -n 3'",
+    "history | grep -n git",
+    "git clone https://example.com/x/git.git /tmp/git",
+    "git -C git status",
+    "python3 -m pytest -k git -n 4",
+    "git checkout -b git-commit-docs",
+    "git log -n 5 -- git",
+    "bash scripts/run.sh -c config.toml",
+    "zsh -c 'echo git' && sh -c 'git log -n 1'",
 ]
 ALLOWED = [
     "git commit -m 'skip with --no-verify -n later'",
@@ -881,7 +951,6 @@ ALLOWED = [
     "git add scripts/lib-hookspath.sh",
     "git grep -n hookspath_scan",
     "git config --global user.name x",
-    "echo git commit --no-verify",
     "printf '%s\\n' 'git commit -n'",
     "grep -n -- --no-verify .githooks/pre-push",
     "git commit -- -n",
@@ -1052,6 +1121,14 @@ class GuardGitBypassTest(HookTestCase):
         self.assertIn("nested", result.stdout)
         shallow = {"tool_name": "Bash", "tool_input": {"command": "eval " * 3 + "git status"}}
         self.assertIsNone(self.decision(run_hook("guard_git_bypass.py", shallow)))
+        # CP-75-R5a: each find -exec slice counts against the budget, so a long
+        # chain (now also scanned after any word) is denied quickly, not looped on.
+        for chain in ("find -exec " * 20 + "x", "echo " + "find -exec " * 20):
+            with self.subTest(chain):
+                payload = {"tool_name": "Bash", "tool_input": {"command": chain}}
+                result = run_hook("guard_git_bypass.py", payload)
+                self.assertEqual(self.decision(result), "deny")
+                self.assertIn("nested", result.stdout)
 
     def test_config_option_denied_by_token_path(self) -> None:
         # CP-75-R3b: a git global -c / --config-env that sets core.hooksPath or an
@@ -1087,6 +1164,15 @@ class GuardGitBypassTest(HookTestCase):
             with self.subTest(command):
                 payload = {"tool_name": "Bash", "tool_input": {"command": command}}
                 self.assertIsNone(self.decision(run_hook("guard_git_bypass.py", payload)))
+
+    def test_lines_that_mention_git_allowed(self) -> None:
+        # CP-75-R5a: the any-word scan does not deny a line without a hook skip.
+        for command in MENTIONS_GIT:
+            with self.subTest(command):
+                payload = {"tool_name": "Bash", "tool_input": {"command": command}}
+                result = run_hook("guard_git_bypass.py", payload)
+                self.assertIsNone(self.decision(result))
+                self.assertEqual(result.stdout + result.stderr, "")
 
     def test_fails_open(self) -> None:
         for payload in ("{", "null", {"tool_input": {"command": 3}}):

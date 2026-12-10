@@ -88,7 +88,14 @@ hides nothing from the text rule or the token rules.
    git commit -n` and `xargs -I git git commit -n` check the git that runs,
    not the option value; the first git word after the wrapper is checked as
    well, and a wrapper option not in the table makes the guard check every
-   later word; `env -S '...'` / `--split-string` is checked as a script), inside a
+   later word; `env -S '...'` / `--split-string` is checked as a script), and,
+   as the backstop that closes the class, after ANY word: every word of a
+   simple command that is a git program name is checked as the start of a git
+   invocation wherever it stands, so a wrapper missing from the tables
+   (`setsid`, `setsid -w`, `flock FILE`, `unbuffer`, `script -q FILE`,
+   `watch`, `parallel ... ::: 1`, `run-one`, or any other) cannot hide one
+   (`script` and `watch` were confirmed to skip a failing hook on bash 5.3 /
+   git 2.56.1; the others are not installed on the test machine), inside a
    subshell or `<(...)`, inside a command substitution `$(...)` or backticks
    (also inside double quotes: `out="$(git commit -n)"`, `echo "`...`"`), and
    as `git-commit`. Program names match on the basename (`/` or `\`
@@ -99,11 +106,15 @@ hides nothing from the text rule or the token rules.
    recursively: the `-c` script of a shell (`sh`, `bash`, `zsh`, `dash`,
    `ksh`, `mksh`, `ash`, `yash`, `rbash`, as a bare name, a path such as
    `/bin/bash`, or `busybox sh`, also after a wrapper such as `env` or
-   `nice`; combined flags `-lc` / `-ec`, `-o pipefail -c` and `-c -- 'cmd'`
-   included) and the joined arguments of `eval` (`eval 'git commit -n'`).
+   `nice`, or after any word at all as above, `setsid bash -c '...'`;
+   combined flags `-lc` / `-ec`, `-o pipefail -c` and `-c -- 'cmd'`
+   included, and for a shell word after any word also the token after any
+   later `-c` cluster, past options the guard cannot read) and the joined
+   arguments of `eval` (`eval 'git commit -n'`).
    The command a `find -exec` / `-execdir` / `-ok` / `-okdir` runs is
    checked as a command, as is the one `xargs` runs. Scripts nested deeper
-   than 8 levels, or more than 256 nested checks on one line, are denied
+   than 8 levels, or more than 256 nested checks on one line (each script and
+   each `find -exec` slice counts), are denied
    (the guard would otherwise stop looking). A redirection between `git` and its subcommand
    (`git 2>/dev/null commit`) is skipped too. `$` is dropped from every word
    first, so ANSI-C and locale quoting (`$'--no-verify'`, `$"-n"`,
@@ -159,6 +170,17 @@ Named false positives (accepted; each fails toward deny):
   message says that every `core.*` write is blocked and that an intended
   change is for the maintainer to run outside Claude Code.
 - `git config --unset-regexp` for any regex, and every `--edit` / `-e`.
+- A command that only MENTIONS git, unquoted, followed by a hook-skip shape:
+  `echo git commit -n`, `printf '%s' git push --no-verify`, `grep -n git
+  commit -n`, `man git commit -n`, `make -C x git commit -n`, and the same
+  for a rule 3 write (`echo git config core.autocrlf false`). The any-word
+  scan cannot tell a program that runs its arguments from one that prints
+  them. Quote the text (`echo 'git commit -n'`) and it is one word, allowed.
+  `ssh host git commit -n` and `docker exec c git commit -n` are denied too;
+  they do run the skip, on another machine or in a container. Lines that
+  mention git without a hook skip (`grep -n git README.md`, `man git-commit`,
+  `git log --grep=commit -n 5`, `rg 'git commit' docs/`, `setsid git
+  status`, `watch -n 5 git status -sb`) stay allowed.
 - `#` is not treated as a comment, so `git commit -m x # --no-verify` is denied
   (treating it as a comment would also cut `fix#1` and hide a later `-n`).
 - A line `shlex` cannot parse (an apostrophe in a `#` comment or in heredoc
