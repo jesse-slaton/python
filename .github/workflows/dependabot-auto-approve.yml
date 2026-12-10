@@ -39,7 +39,14 @@
 # leaves the merged content equal to the verified diff. It also runs on
 # failure and cancellation (always()): a push makes cancel-in-progress cancel
 # this run and a stale --match-head-commit fails the arming step, and either
-# way the approval must not stay live.
+# way the approval must not stay live. The job-level `if` carries always() too:
+# on cancel GitHub re-evaluates the `if` of every running job, and a job with
+# no status function has an implicit success(), so it would be cancelled
+# outright and this step would never run. With always() the job keeps running,
+# its remaining steps are re-evaluated (steps without always() are skipped or
+# stopped) and the re-check runs. A job cancelled before it starts has approved
+# nothing, so there is nothing to clean up. The job has no `needs:`, so
+# always() cannot make it run after a failed upstream job.
 # The concurrency group is expected to keep the next run pending until this
 # one, cleanup included, finishes (GitHub documents only at most one running
 # job per group). Fail-safe worst case: if a next run ever overlapped this
@@ -87,7 +94,8 @@ jobs:
   dependabot:
     name: Dependabot auto-approve
     runs-on: ubuntu-latest
-    if: github.event.pull_request.user.login == 'dependabot[bot]'
+    # always(): see "Head re-check" at the top; the Dependabot guard still applies.
+    if: always() && github.event.pull_request.user.login == 'dependabot[bot]'
     permissions:
       contents: write # gh pr merge --auto needs it to enable auto-merge
       pull-requests: write # approve, enable/disable auto-merge, dismiss, post the major-update comment
