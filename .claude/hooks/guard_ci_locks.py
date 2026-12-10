@@ -46,7 +46,10 @@ each may name one), `output_dir` as a directory, `id` as a
 symbol id (the file before `::`; `scaffold`, `inline_symbol` and
 `safe_delete_symbol` write that file), and the same fields in each `edits[]`
 / `changes[]` item. A call with no recognized field, a non-string field, an
-`id` with no file part, or an item with no path fails CLOSED (`export_graph`
+`id` with no file part, or an item with no path fails CLOSED. An `edits` /
+`changes` given as a JSON-encoded string is decoded first (a decode failure
+fails closed), and a `batch_edit` with only a `transaction_id` is a status
+query and is allowed (`export_graph`
 and the `generate_*` tools with no output field return inline and are
 allowed). `move_symbol` needs both `id` and `target_file`, and the three
 symbol-id tools need `id`: a missing one fails closed. `dry_run` is not
@@ -56,6 +59,7 @@ honored for them.
 from __future__ import annotations
 
 import itertools
+import json
 import os
 import re
 import sys
@@ -263,12 +267,20 @@ def legacy_targets(tool: str, args: dict[str, Any]) -> tuple[list[str], list[str
         items = args.get(key)
         if items is None:
             continue
+        if isinstance(items, str):
+            # batch_edit accepts `edits` as a JSON-encoded string.
+            try:
+                items = json.loads(items)
+            except (ValueError, RecursionError):
+                raise Unknown(f"{key} is not valid JSON") from None
         if not isinstance(items, list) or not items:
             raise Unknown(f"{key} is not a non-empty list")
         for item in items:
             if not legacy_fields(item, files, dirs):
                 raise Unknown(f"{key} item without a path")
         found = True
+    if not found and tool == "batch_edit" and args.get("transaction_id") is not None:
+        return files, dirs  # a transaction status query: nothing is written
     if not found and tool not in INLINE_OK_TOOLS:
         raise Unknown(f"{tool} without a recognized path field")
     return files, dirs

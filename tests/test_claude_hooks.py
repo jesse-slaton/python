@@ -347,6 +347,17 @@ GORTEX_DENIED: list[tuple[str, dict[str, Any]]] = [
     ("safe_delete_symbol", {}),
     ("generate_docs", {"output_path": 3}),
     ("generate_skill", {"output_dir": ["x"]}),
+    # CG4-5: `edits` as a JSON-encoded string is decoded; a bad one fails closed.
+    ("batch_edit", {"edits": json.dumps([{"op": "edit_file", "path": LOCK}])}),
+    ("batch_edit", {"edits": json.dumps([{"path": SRC}, {"path": REQ_LOCK}])}),
+    ("batch_edit", {"edits": "[{"}),
+    # Deep nesting: json.loads raises RecursionError on Python <= 3.12 (CI runs
+    # 3.12); it must fail closed, not reach the fail-open top-level handler.
+    ("batch_edit", {"edits": "[" * 100_000 + "]" * 100_000}),
+    ("batch_edit", {"edits": json.dumps({"path": SRC})}),
+    ("batch_edit", {"edits": "[]"}),
+    ("batch_edit", {"transaction_id": "t1", "edits": json.dumps([{"path": LOCK}])}),
+    ("edit_file", {"transaction_id": "t1"}),
 ]
 GORTEX_ALLOWED: list[tuple[str, dict[str, Any]]] = [
     ("edit", {"operation": "file", "target": {"file": SRC}, "match": "a", "replacement": "b"}),
@@ -414,6 +425,9 @@ GORTEX_ALLOWED: list[tuple[str, dict[str, Any]]] = [
     ("scaffold", {"id": f"python/{SRC}::f", "new_name": "g"}),
     ("inline_symbol", {"id": "python/x.go::f"}),
     ("safe_delete_symbol", {"id": f"python/{SRC}::f", "dry_run": False}),
+    # CG4-5: a JSON-string `edits` on ordinary files, and a status query.
+    ("batch_edit", {"edits": json.dumps([{"op": "edit_file", "path": "x.md"}])}),
+    ("batch_edit", {"transaction_id": "t1"}),
 ]
 
 DENIED = [
