@@ -246,24 +246,43 @@ class InstallHooksTest(unittest.TestCase):
         tmpdir.mkdir()
         self.env["TMPDIR"] = str(tmpdir)
 
+    def run_install_bounded(self, limit: float) -> tuple[int, str]:
+        """Run install-hooks.sh, failing the test (never hanging) past LIMIT seconds.
+
+        Output goes to files, not pipes, so a hook child the probe failed to
+        stop cannot keep the read side open; on timeout the installer's whole
+        session is killed. Returns (exit status, stderr).
+        """
+        out_path, err_path = self.tmp / "install.out", self.tmp / "install.err"
+        with out_path.open("w") as out, err_path.open("w") as err:
+            proc = subprocess.Popen(
+                ["bash", "scripts/install-hooks.sh"],  # noqa: S607 - bash from PATH, as git runs it
+                cwd=self.repo,
+                env=self.env,
+                stdin=subprocess.DEVNULL,
+                stdout=out,
+                stderr=err,
+                start_new_session=True,
+            )
+            try:
+                returncode = proc.wait(timeout=limit)
+            except subprocess.TimeoutExpired:
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(proc.pid, signal.SIGKILL)
+                proc.wait()
+                self.fail(f"install-hooks.sh did not return within {limit}s")
+        return returncode, err_path.read_text()
+
     def test_hanging_global_hook_is_refused_after_the_timeout(self) -> None:
         pid_file = self.hanging_pre_commit()
         self.use_private_tmpdir()
         self.env["HOOKS_PROBE_TIMEOUT"] = "2"
         started = time.monotonic()
-        result = subprocess.run(
-            ["bash", "scripts/install-hooks.sh"],  # noqa: S607 - bash from PATH, as git runs it
-            cwd=self.repo,
-            env=self.env,
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=60,
-        )
+        returncode, stderr = self.run_install_bounded(30)
         self.assertLess(time.monotonic() - started, 30)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("did not finish within 2s", result.stderr)
-        self.assertIn("Nothing was changed", result.stderr)
+        self.assertNotEqual(returncode, 0)
+        self.assertIn("did not finish within 2s", stderr)
+        self.assertIn("Nothing was changed", stderr)
         self.assertEqual(self.shim_state(), dict.fromkeys(HOOKS))
         self.assert_dead(pid_file)
         self.assert_no_sandbox()
