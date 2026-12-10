@@ -78,25 +78,26 @@ hookspath_resolve() {
     esac
 }
 
-# hookspath_run_bounded LIMIT SANDBOX CMD...
-#   Run CMD from SANDBOX/wt with stdin from SANDBOX/stdin and stdout+stderr to
+# hookspath_run_bounded LIMIT SANDBOX WORKDIR CMD...
+#   Run CMD from WORKDIR with stdin from SANDBOX/stdin and stdout+stderr to
 #   SANDBOX/log, for at most LIMIT seconds. CMD runs in its own process group
 #   (job control, `set -m`), so on timeout the whole group, including anything
 #   CMD started, gets TERM and then KILL. Pure bash, no timeout(1), so it works
 #   on stock macOS and Linux. The group id is kept in SANDBOX/pgid while CMD
 #   runs, for the cleanup trap in hookspath_delegates.
-# Arguments: $1 - whole seconds; $2 - sandbox directory; $3... - the command.
+# Arguments: $1 - whole seconds; $2 - sandbox directory; $3 - directory to run
+#   in; $4... - the command.
 # Globals set: none. Creates SANDBOX/timedout when the limit was hit.
 # Returns: CMD's exit status; 124 when the limit was hit.
 hookspath_run_bounded() {
-    local limit="$1" sb="$2" pid watch rc=0
-    shift 2
+    local limit="$1" sb="$2" workdir="$3" pid watch rc=0
+    shift 3
     rm -f "$sb/timedout"
     set -m
     # The brace group's 2>/dev/null only hides what bash itself prints while
     # forking (bash 3.2 can warn "child setpgid ... Operation not permitted"
     # under load); CMD's own output still goes to SANDBOX/log.
-    { (cd "$sb/wt" && exec "$@") <"$sb/stdin" >"$sb/log" 2>&1 & } 2>/dev/null
+    { (cd "$workdir" && exec "$@") <"$sb/stdin" >"$sb/log" 2>&1 & } 2>/dev/null
     pid=$!
     (
         sleep "$limit"
@@ -134,7 +135,11 @@ hookspath_run_bounded() {
 #   its own exit status
 #   followed the sentinel's (0 on pass, non-zero on every failure). Each run
 #   is bounded by HOOKS_PROBE_TIMEOUT seconds (default 60); a run that does
-#   not finish in time is a refusal.
+#   not finish in time is a refusal. commit-msg is handed git's own message
+#   path, in both forms git uses: the relative `.git/COMMIT_EDITMSG` from the
+#   main worktree root, and the absolute per-worktree path (rev-parse
+#   --git-path COMMIT_EDITMSG) from the linked worktree, so a wrapper that
+#   conditions on either form is refused. The path is compared byte for byte.
 # Arguments: $1 - absolute hooks directory; $2 - hook name (pre-commit,
 #   commit-msg or pre-push); $3 - sandbox directory.
 # Globals read: HOOKS_PROBE_TIMEOUT (validated by hookspath_delegates).
@@ -143,17 +148,14 @@ hookspath_run_bounded() {
 # Returns: 0 when DIR/HOOK delegates; 1 otherwise.
 hookspath_probe_one() {
     local dir="$1" h="$2" sb="$3" want_rc got stdin_data commit parent zero
-    local -a args=() inputs=("")
-    local expect_cwd got_cwd
-    # Git runs every hook from the worktree root, so that is where the repo hook
-    # must end up. Both sides are physical paths (macOS /tmp is /private/tmp).
-    expect_cwd="$(cd "$sb/wt" && pwd -P)" || return 1
+    local -a args=() inputs=("") forms=(wt)
+    local expect_cwd got_cwd form workdir
     if [ ! -x "$dir/$h" ]; then
         echo "  $dir/$h is missing or not executable, so git would run no $h hook at all" >&2
         return 1
     fi
     case "$h" in
-        commit-msg) args=("$sb/msg") ;;
+        commit-msg) forms=(wt main) ;;
         pre-push)
             # Named origin, like most real pushes; the probe never contacts it.
             args=(origin "$sb/remote.git")
@@ -172,59 +174,78 @@ refs/heads/main $commit refs/heads/main $parent"
             )
             ;;
     esac
-    for stdin_data in "${inputs[@]}"; do
-        if [ "${#args[@]}" -gt 0 ]; then printf 'args:%s\n' "${args[@]}"; fi >"$sb/want"
-        # The failing statuses the repo hooks really return: 1 (the hooks and
-        # the pre-commit framework), 2 (.githooks/pre-push on a bad PUSH_GATE),
-        # 127 and 128 (a missing command or a git fatal under `set -e`), plus 3,
-        # 126 (not executable), 130 and 143 (INT and TERM) and 255 (the top
-        # of the range). This is a representative set, NOT every status from 1
-        # to 255: a hook that passes some other specific status through as 0
-        # is not caught.
-        for want_rc in 0 1 2 3 126 127 128 130 143 255; do
-            rm -f "$sb/ran" "$sb/out" "$sb/stdin.got" "$sb/cwd"
-            printf '%s\n' "$want_rc" >"$sb/rc"
-            # git gives pre-commit and commit-msg an empty stdin, so those
-            # hooks get a zero-byte file; pre-push gets its ref list exactly.
-            if [ "$h" = pre-push ]; then
-                printf '%s\n' "$stdin_data" >"$sb/stdin"
+    for form in "${forms[@]}"; do
+        # Git runs every hook from the worktree root, so that is where the repo
+        # hook must end up. Both sides are physical paths (macOS /tmp is
+        # /private/tmp).
+        workdir="$sb/wt"
+        if [ "$form" = main ]; then workdir="$sb/main"; fi
+        expect_cwd="$(cd "$workdir" && pwd -P)" || return 1
+        if [ "$h" = commit-msg ]; then
+            # Git's own message path: relative in the main worktree, absolute
+            # (under the per-worktree git dir) in a linked one.
+            if [ "$form" = main ]; then
+                args=(.git/COMMIT_EDITMSG)
+                printf 'probe\n' >"$workdir/.git/COMMIT_EDITMSG" || return 1
             else
-                : >"$sb/stdin"
+                args=("$(git -C "$sb/wt" rev-parse --git-path COMMIT_EDITMSG)") || return 1
+                printf 'probe\n' >"${args[0]}" || return 1
             fi
-            got=0
-            hookspath_run_bounded "${HOOKS_PROBE_TIMEOUT:-60}" "$sb" \
-                "$dir/$h" ${args[@]+"${args[@]}"} || got=$?
-            if [ -f "$sb/timedout" ]; then
-                echo "  $dir/$h did not finish within ${HOOKS_PROBE_TIMEOUT:-60}s and was stopped (a hook that hangs would hang git too; raise HOOKS_PROBE_TIMEOUT if it is only slow)" >&2
-                return 1
-            fi
-            if [ ! -f "$sb/ran" ]; then
-                echo "  $dir/$h did not run the repository's shared $h hook (\$(git rev-parse --git-common-dir)/hooks/$h)" >&2
-                return 1
-            fi
-            if [ "$want_rc" -eq 0 ] && [ "$got" -ne 0 ]; then
-                echo "  $dir/$h exited $got although the repository's $h hook passed" >&2
-                return 1
-            fi
-            if [ "$want_rc" -ne 0 ] && [ "$got" -eq 0 ]; then
-                echo "  $dir/$h exited 0 although the repository's $h hook failed (it ignores the repo hook's result)" >&2
-                return 1
-            fi
-            # The input the repo hook saw is compared byte for byte with what
-            # git passed (blank lines and the final newline included); for
-            # the other hooks that is nothing, so injected input is caught.
-            if ! cmp -s "$sb/want" "$sb/out" || ! cmp -s "$sb/stdin" "$sb/stdin.got"; then
-                echo "  $dir/$h ran the repository's $h hook with different arguments or input than git passed" >&2
-                return 1
-            fi
-            # git runs the hook from the worktree root; a global hook that
-            # changes directory before handing off would run the repo hook
-            # elsewhere.
-            got_cwd="$(cat "$sb/cwd" 2>/dev/null)"
-            if [ "$got_cwd" != "$expect_cwd" ]; then
-                echo "  $dir/$h changed directory before handing off: the repository's $h hook ran in '$got_cwd', not in the worktree root '$expect_cwd' where git runs it" >&2
-                return 1
-            fi
+        fi
+        for stdin_data in "${inputs[@]}"; do
+            if [ "${#args[@]}" -gt 0 ]; then printf 'args:%s\n' "${args[@]}"; fi >"$sb/want"
+            # The failing statuses the repo hooks really return: 1 (the hooks and
+            # the pre-commit framework), 2 (.githooks/pre-push on a bad PUSH_GATE),
+            # 127 and 128 (a missing command or a git fatal under `set -e`), plus 3,
+            # 126 (not executable), 130 and 143 (INT and TERM) and 255 (the top
+            # of the range). This is a representative set, NOT every status from 1
+            # to 255: a hook that passes some other specific status through as 0
+            # is not caught.
+            for want_rc in 0 1 2 3 126 127 128 130 143 255; do
+                rm -f "$sb/ran" "$sb/out" "$sb/stdin.got" "$sb/cwd"
+                printf '%s\n' "$want_rc" >"$sb/rc"
+                # git gives pre-commit and commit-msg an empty stdin, so those
+                # hooks get a zero-byte file; pre-push gets its ref list exactly.
+                if [ "$h" = pre-push ]; then
+                    printf '%s\n' "$stdin_data" >"$sb/stdin"
+                else
+                    : >"$sb/stdin"
+                fi
+                got=0
+                hookspath_run_bounded "${HOOKS_PROBE_TIMEOUT:-60}" "$sb" "$workdir" \
+                    "$dir/$h" ${args[@]+"${args[@]}"} || got=$?
+                if [ -f "$sb/timedout" ]; then
+                    echo "  $dir/$h did not finish within ${HOOKS_PROBE_TIMEOUT:-60}s and was stopped (a hook that hangs would hang git too; raise HOOKS_PROBE_TIMEOUT if it is only slow)" >&2
+                    return 1
+                fi
+                if [ ! -f "$sb/ran" ]; then
+                    echo "  $dir/$h did not run the repository's shared $h hook (\$(git rev-parse --git-common-dir)/hooks/$h)" >&2
+                    return 1
+                fi
+                if [ "$want_rc" -eq 0 ] && [ "$got" -ne 0 ]; then
+                    echo "  $dir/$h exited $got although the repository's $h hook passed" >&2
+                    return 1
+                fi
+                if [ "$want_rc" -ne 0 ] && [ "$got" -eq 0 ]; then
+                    echo "  $dir/$h exited 0 although the repository's $h hook failed (it ignores the repo hook's result)" >&2
+                    return 1
+                fi
+                # The input the repo hook saw is compared byte for byte with what
+                # git passed (blank lines and the final newline included); for
+                # the other hooks that is nothing, so injected input is caught.
+                if ! cmp -s "$sb/want" "$sb/out" || ! cmp -s "$sb/stdin" "$sb/stdin.got"; then
+                    echo "  $dir/$h ran the repository's $h hook with different arguments or input than git passed" >&2
+                    return 1
+                fi
+                # git runs the hook from the worktree root; a global hook that
+                # changes directory before handing off would run the repo hook
+                # elsewhere.
+                got_cwd="$(cat "$sb/cwd" 2>/dev/null)"
+                if [ "$got_cwd" != "$expect_cwd" ]; then
+                    echo "  $dir/$h changed directory before handing off: the repository's $h hook ran in '$got_cwd', not in the worktree root '$expect_cwd' where git runs it" >&2
+                    return 1
+                fi
+            done
         done
     done
     return 0
@@ -311,7 +332,6 @@ hookspath_delegates() {
         printf '%s\n' "$commit" >"$sb/commit"
         "${g[@]}" update-ref refs/heads/main "$commit" || exit 1
         "${g[@]}" worktree add -q --no-checkout --detach "$sb/wt" "$commit" >/dev/null || exit 1
-        printf 'probe\n' >"$sb/msg"
         for h in $hooks; do
             cat >"$sb/main/.git/hooks/$h" <<EOF
 #!/bin/sh

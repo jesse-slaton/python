@@ -166,6 +166,31 @@ r="$(git rev-parse --git-dir)/hooks/{name}"
 [ -x "$r" ] && exec "$r" "$@"
 exit 0
 """
+# Hands off only when git's message path ends in COMMIT_EDITMSG (as it always
+# does in real git, relative in the main worktree and absolute in a linked
+# one): must be accepted. A probe that passes an unrelated path is wrong.
+HANDS_OFF_ON_COMMIT_EDITMSG = """#!/bin/sh
+case "$1" in
+  *COMMIT_EDITMSG) exec "$(git rev-parse --git-common-dir)/hooks/{name}" "$@" ;;
+esac
+exit 0
+"""
+# Skips the hand-off when git's message path ends in COMMIT_EDITMSG, which is
+# every real commit: must be refused.
+SKIPS_ON_COMMIT_EDITMSG = """#!/bin/sh
+case "$1" in
+  *COMMIT_EDITMSG) exit 0 ;;
+esac
+exec "$(git rev-parse --git-common-dir)/hooks/{name}" "$@"
+"""
+# Hands off only when the message path is absolute, so the main worktree's
+# relative `.git/COMMIT_EDITMSG` skips the repo hook: must be refused.
+HANDS_OFF_ONLY_ON_ABSOLUTE_PATH = """#!/bin/sh
+case "$1" in
+  /*) exec "$(git rev-parse --git-common-dir)/hooks/{name}" "$@" ;;
+esac
+exit 0
+"""
 # Saves the shared hooks path, changes to /tmp, then hands off: the repo hook
 # would run from the wrong directory, so it must be refused.
 CHANGES_DIRECTORY = """#!/bin/sh
@@ -334,6 +359,10 @@ class InstallHooksTest(unittest.TestCase):
                 **chaining_bodies(),
                 "pre-commit": HANDS_OFF_ON_EMPTY_STDIN,
                 "commit-msg": HANDS_OFF_ON_EMPTY_STDIN,
+            },
+            "commit-msg hands off only when its argument ends in COMMIT_EDITMSG": {
+                **chaining_bodies(),
+                "commit-msg": HANDS_OFF_ON_COMMIT_EDITMSG,
             },
             "steps into another directory and back before handing off": dict.fromkeys(
                 HOOKS, CD_AWAY_AND_BACK
@@ -625,6 +654,14 @@ class InstallHooksTest(unittest.TestCase):
             "commit-msg feeds the repo hook input git never sent": {
                 **chaining_bodies(),
                 "commit-msg": INJECTS_STDIN,
+            },
+            "commit-msg skips the hand-off on a COMMIT_EDITMSG path": {
+                **chaining_bodies(),
+                "commit-msg": SKIPS_ON_COMMIT_EDITMSG,
+            },
+            "commit-msg hands off only for an absolute message path": {
+                **chaining_bodies(),
+                "commit-msg": HANDS_OFF_ONLY_ON_ABSOLUTE_PATH,
             },
             "commit-msg drops its argument": {**chaining_bodies(), "commit-msg": DROPS_ARGS},
             "looks in --git-dir, not --git-common-dir": dict.fromkeys(HOOKS, USES_GIT_DIR),
