@@ -390,6 +390,12 @@ GORTEX_DENIED: list[tuple[str, dict[str, Any]]] = [
     ("edit", {"operation": "apply_overlay", "options": {"from": "feature"}}),
     ("edit", {"operation": "future_write_op", "target": {"file": SRC}}),
     ("edit", {"target": {"file": SRC}}),
+    # CR-75-R7c (rebutted): the Gortex facade-v1 schema (`capabilities`,
+    # domain edit) lists "operation" in the required fields of every edit
+    # operation, with no default, so a call without it is not a documented
+    # file edit; it stays denied (fail closed) rather than guessed as `file`.
+    ("edit", {"target": {"file": SRC}, "match": "a", "replacement": "b"}),
+    ("edit", {"target": {"file": LOCK}, "match": "a", "replacement": "b"}),
     ("refactor", {"operation": "move", "target": {"symbol": f"python/{SRC}::f"}}),
     ("refactor", {"operation": "fix_all"}),
     ("refactor", {"operation": "apply_code_action", "target": {"file": 3}}),
