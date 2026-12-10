@@ -1619,6 +1619,26 @@ class GuardGitBypassTest(HookTestCase):
             [("a", False), (";", False), (";", False), (";", True), ("b", False)],
         )
 
+    def test_fallback_split_keeps_the_escape_blind_reading(self) -> None:
+        # CP-75-R7a self-review: the fallback reads `\;` and `\ ` as escapes
+        # (so `-m \; -n` is one command), and ALSO returns the split in which a
+        # backslash escapes nothing, so reading escapes never hides a command
+        # the d0c9497 fallback checked (found by the fuzz differential).
+        guard = load_hook("guard_git_bypass")
+        commands = guard.rough_commands("x \\ GIT_EDITOR=v y; git commit \\ -n # don't")
+        self.assertIn(["x", " GIT_EDITOR=v", "y"], commands)
+        self.assertIn(["x", "GIT_EDITOR=v", "y"], commands)
+        self.assertIn(["git", "commit", "-n", "#", "don", "t"], commands)
+        escaped = guard.rough_commands("git commit -m \\; -n # don't")
+        self.assertIn(["git", "commit", "-m", ";", "-n", "#", "don", "t"], escaped)
+        for line in (
+            "x \\ GIT_EDITOR=\"sh -c 'git commit -n'\" don't",
+            "\\;GIT_EDITOR=\"sh -c 'git commit -n'\"x don't",
+            "git commit -m x\\ -n don't",
+        ):
+            with self.subTest(line):
+                self.assertIsNotNone(guard.check(line))
+
     def test_env_values_per_invocation(self) -> None:
         # CP-75-R7b: every value a name is given on the line is kept; a
         # command's own prefix assignment is the one value it runs with.

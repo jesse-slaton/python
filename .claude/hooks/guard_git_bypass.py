@@ -334,6 +334,12 @@ ROUGH_TOKEN_SPAN = re.compile(
     rf"(?P<op>{OPERATOR.pattern})"
     r"|(?:\"[^\"]*\"|'[^']*'|\\[\s\S]|[^\s;&|()<>'\"\\])+|['\"\\]"
 )
+# The fallback split before escapes were read: a backslash is an ordinary
+# word character (dropped later), so `\ ` and `\;` still split. Checked too,
+# so reading escapes can only add commands to check, never hide one.
+ROUGH_TOKEN_PLAIN = re.compile(
+    rf"(?P<op>{OPERATOR.pattern})|(?:\"[^\"\n]*\"|'[^'\n]*'|[^\s;&|()<>'\"])+|['\"]"
+)
 # Characters split_commands treats as blanks between words.
 BLANKS = " \t\r"
 Token = tuple[str, bool]  # (text, is an unquoted operator run)
@@ -791,13 +797,16 @@ def rough_commands(line: str) -> list[list[str]]:
     word of its own and is dropped. Two splits are returned together: one in
     which a quote never spans a newline (a heredoc apostrophe cannot swallow
     a later command line) and one in which it may (a quoted newline in a
-    message is not a command boundary). Only an unquoted operator splits.
+    message is not a command boundary), plus the split in which a backslash
+    escapes nothing (fails toward deny). Only an unquoted operator splits.
     Heredoc body lines are not git commands, so a heredoc commit without a
     hook-skip flag stays allowed.
     """
     commands = group_commands(rough_tokens(line, ROUGH_TOKEN))
-    spanning = group_commands(rough_tokens(line, ROUGH_TOKEN_SPAN))
-    return commands + [c for c in spanning if c not in commands]
+    for pattern in (ROUGH_TOKEN_SPAN, ROUGH_TOKEN_PLAIN):
+        more = group_commands(rough_tokens(line, pattern))
+        commands.extend(c for c in more if c not in commands)
+    return commands
 
 
 def group_commands(tokens: list[Token]) -> list[list[str]]:
