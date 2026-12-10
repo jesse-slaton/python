@@ -221,6 +221,7 @@ Named false positives (accepted; each fails toward deny):
   mention git without a hook skip (`grep -n git README.md`, `man git-commit`,
   `git log --grep=commit -n 5`, `rg 'git commit' docs/`, `setsid git
   status`, `watch -n 5 git status -sb`) stay allowed.
+- Any config value set on the line (and any `GIT_EDITOR`-style variable) is read as a command, whatever the key, so a value that spells out a hook skip is denied even under a key git never runs: `git -c user.name='git commit -n' log`. A key list could miss a key git does run; a value such as `vim`, `less`, a name or an e-mail address passes.
 - `#` is not treated as a comment, so `git commit -m x # --no-verify` is denied
   (treating it as a comment would also cut `fix#1` and hide a later `-n`).
 - A line `shlex` cannot parse (an apostrophe in a `#` comment or in heredoc
