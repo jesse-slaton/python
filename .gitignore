@@ -140,3 +140,6 @@ Thumbs.db
 .opencode/skills/gortex-*/
 /opencode.json
 /AGENTS.md
+
+# Claude Code per-user project settings
+.claude/settings.local.json
