@@ -579,6 +579,13 @@ DENIED = [
     # one on a later command line and hide it (both commit on real git).
     "git commit -F - <<'EOF'\nfix: don't crash\nEOF\ngit commit -n -m y # it's",
     'git commit -F - <<"EOF"\nfix: say "hi\nEOF\ngit commit -n -m y # say "bye',
+    # CG4-2: git inside a command substitution in double quotes (each committed
+    # past a failing hook, or emptied core.hooksPath, on real git, bash and zsh).
+    'out="$(git commit -n -m x 2>&1)"',
+    'echo "$(git commit -n -m x)"',
+    'echo "`git commit -n -m x`"',
+    'x=$(echo "$(git commit -n -m x)")',
+    'printf "%s" "$(git config --remove-section core)"',
     # Already denied, and real bypasses: kept as regression rows.
     "NULLV=/dev/null git --config-env=core.hooksPath=NULLV commit -m x",
     "NULLV=/dev/null git --config-env core.hooksPath=NULLV commit -m x",
@@ -695,6 +702,12 @@ ALLOWED = [
     # CG4-1: quoted text in an unparsable line is one word, never a flag.
     'git commit -m "skip -n later" # don\'t',
     "git commit -m 'a -m' -s # it's",
+    # CG4-2: a substitution that runs a harmless git command stays allowed.
+    'echo "$(git status)"',
+    'out="$(git rev-parse HEAD)"',
+    'git commit -m "$(cat msg.txt)"',
+    'git commit -m "`cat msg.txt`"',
+    'echo "branch: $(git branch --show-current)" && git log -n 1',
 ]
 
 

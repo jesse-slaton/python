@@ -75,11 +75,16 @@ ruleset on main is the enforcement.
    prefixes, after any wrapper (`env`, `env -i`, `sudo -u x`, `nice -n 5`,
    `timeout 60`, `time`, `exec`, `command`, `coproc`, `function`, `xargs`,
    ...; wrapper options are skipped by searching for the git word), inside a
-   subshell or `<(...)`, and as `git-commit`. A redirection between `git` and
-   its subcommand (`git 2>/dev/null commit`) is skipped too. `$` is dropped
-   from every word first, so ANSI-C and locale quoting (`$'--no-verify'`,
-   `$"-n"`, `--no-$'v'erify`) match like the bare word. Quoted text (a
-   commit message) is one token and never matches.
+   subshell or `<(...)`, inside a command substitution `$(...)` or backticks
+   (also inside double quotes: `out="$(git commit -n)"`, `echo "`...`"`), and
+   as `git-commit`. A redirection between `git` and its subcommand
+   (`git 2>/dev/null commit`) is skipped too. `$` is dropped from every word
+   first, so ANSI-C and locale quoting (`$'--no-verify'`, `$"-n"`,
+   `--no-$'v'erify`) match like the bare word. Quoted text (a commit message)
+   is one token and never matches, EXCEPT the text after a `$(` or backtick:
+   that is read as commands up to the end of the line, so a quoted message
+   that spells out a substitution running a hook-skipping git command
+   (`git commit -m "see $(git commit -n)"`) is denied (fails toward deny).
 2. **core.hooksPath, by text.** A line is denied when its text (quotes,
    backslashes and `$` removed, lowercased) mentions `hookspath`,
    `include.path`, `includeif.` or an `[include` section AND mentions git (a

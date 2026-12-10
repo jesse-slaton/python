@@ -13,7 +13,9 @@ false positives that buys are named in README.md.
    (`>/dev/null`, `2>&1`) and NAME=VALUE prefixes, or anywhere after a wrapper
    such as `env -i`, `sudo -u x`, `nice -n 5`, `timeout 60`, `coproc` or
    `function`; `git-commit` counts too. Redirections between git and its
-   subcommand are skipped as well.
+   subcommand are skipped as well. The text after every `$(` and backtick
+   is checked as commands too, so a substitution inside double quotes
+   (`out="$(git commit -n)"`) is seen.
 
 2. core.hooksPath (text rules instead of a full git/env/config parser).
    a. Deny any line whose text (quotes, backslashes and `$` removed, lowercased)
@@ -75,6 +77,9 @@ RESERVED = {"{", "}", "!", "if", "then", "elif", "else", "do", "while", "until",
 # `<<`, `<<<`, `<>`, `>&`, `<&`, `>|`, `&>`, `&>>`.
 REDIRECT = re.compile(r"<<<|<<|<>|>>|>\||[<>]&|[<>]|&>>?")
 PUNCTUATION = ";&|()<>\n"
+# The start of a command substitution, `$(` or a backtick. Inside double quotes
+# shlex keeps it in one quoted word, so the text after each one is parsed again.
+SUBST = re.compile(r"\$\(|`")
 # shlex returns a run of punctuation as one token (`;>`, `<(`, `)>&`); this
 # splits a run into shell operators, longest first.
 OPERATOR = re.compile(r"&&|\|\||;;|\|&|&>>?|<<<|<<|<>|>>|>\||[<>]&|[;&|()<>\n]")
@@ -425,18 +430,32 @@ def unquote_dollar(cmd: list[str]) -> list[str]:
     return [t.replace("$", "") for t in cmd if t != "$"]
 
 
+def all_commands(line: str, commands: list[list[str]] | None) -> list[list[str]]:
+    """Every command rules 1 and 3 check in LINE, given its shlex split COMMANDS.
+
+    An unparsable line takes the rough split. A heredoc line takes both: shlex
+    can pair an apostrophe in a heredoc body with one on a later command line
+    and read that command as quoted text. The text after each `$(` / backtick,
+    up to the end of the line, is read as commands too: that covers a
+    substitution inside double quotes (`out="$(git commit -n)"`), which shlex
+    keeps in one quoted word. Every addition fails toward deny.
+    """
+    if commands is None:
+        commands = rough_commands(line)
+    elif "\n" in line and HEREDOC.search(line):
+        commands = commands + rough_commands(line)
+    for start in SUBST.finditer(line):
+        tail = line[start.end() :]
+        commands = commands + (split_commands(tail) or rough_commands(tail))
+    return commands
+
+
 def check(line: str) -> str | None:
     """Return a deny reason for the shell LINE, or None to allow it."""
     commands = split_commands(line)
     if mentions_hookspath(line, commands):
         return REASON_HOOKSPATH
-    if commands is None:
-        commands = rough_commands(line)
-    elif "\n" in line and HEREDOC.search(line):
-        # shlex can pair an apostrophe in a heredoc body with one on a later
-        # command line and read that command as quoted text: check both splits.
-        commands = commands + rough_commands(line)
-    for cmd in commands:
+    for cmd in all_commands(line, commands):
         found = git_invocation(unquote_dollar(cmd))
         if found is None:
             continue
