@@ -343,3 +343,25 @@ Run `pytest --cov=. --cov-report=html` to generate an HTML coverage report and i
 - [mypy Documentation](https://mypy.readthedocs.io/)
 - [Textual Documentation](https://textual.textualize.io/)
 - [PEP 8 Style Guide](https://peps.python.org/pep-0008/)
+
+## Character policy (emoji and invisible characters)
+
+`python3 scripts/check_chars.py` (CI job `Characters`, pre-commit hook `check-chars`,
+and the commit-msg stage) fails on emoji, U+FE0F, zero-width characters, a mid-file
+BOM, the no-break space, bidi controls, and literal check/ballot glyphs in any
+tracked file. Typographic quotes and dashes are rejected in code and config but
+allowed in Markdown prose. Console check/cross marks go through
+`packagemanager-tui/glyphs.py` (`status_mark`), which returns ASCII words unless
+stdout is a TTY and `NO_GLYPHS` is unset. The only allowlist is `exclude = [...]`
+in `.emoji-allow.toml` (vendored files and test fixtures; a reviewed change);
+a pattern that matches everything (`*`, `**`, `**/*`) or an absolute one is a
+config error, and a leading `./` is ignored.
+
+The bidi set also includes U+200E, U+200F and U+061C (direction marks). They go
+beyond the ranges listed in #57 because they are the same class of invisible
+direction control. Files must be valid UTF-8 (or UTF-16 with a BOM, or BOM-less
+mostly-ASCII UTF-16, which is detected and decoded); an invalid byte is reported
+as `U+FFFD [invalid-utf8]` at its location. In `--message` mode (commit-msg) git's
+comment lines and the `git commit -v` diff below the scissors line are ignored,
+since git discards them.
+Regenerate the vendored ranges with `scripts/gen_emoji_ranges.py` (see its docstring).

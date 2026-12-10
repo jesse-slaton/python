@@ -11,8 +11,8 @@ output for plain console use (e.g. updater.py). Within the TUI, NO_GLYPHS is the
 reliable switch. Widgets must also render these marks as literal text (rich Text),
 never as a markup str: Textual would parse "[OK]" as a style tag and drop it.
 
-The glyphs are spelled as escapes, never literals, so no literal status glyph
-appears anywhere in the tree.
+The glyphs are spelled as escapes, never literals, so scripts/check_chars.py can
+reject every literal status glyph in the tree without an allowlist.
 """
 
 import os
