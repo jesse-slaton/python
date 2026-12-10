@@ -257,7 +257,23 @@ def test_nul_binaries_stay_skipped(tmp_path: Path) -> None:
     assert run_check(root, ["a.bin", "zeros.bin"]) == []
 
 
-@pytest.mark.parametrize("pattern", ["**", "*", "**/*", "./**", "/abs/path.py"])
+@pytest.mark.parametrize(
+    "pattern",
+    [
+        "**",
+        "*",
+        "**/*",
+        "./**",
+        "/abs/path.py",
+        "**/**",
+        "**/**/**",
+        "*/**",
+        "**/./**",
+        ".//**",
+        "./*",
+        "**/../x",
+    ],
+)
 def test_exclude_rejects_match_all_and_absolute(tmp_path: Path, pattern: str) -> None:
     root = make_repo(tmp_path, {"a.py": "x\n"}, allow=f'exclude = ["{pattern}"]\n')
     with pytest.raises(ValueError, match="exclude pattern"):
@@ -267,3 +283,11 @@ def test_exclude_rejects_match_all_and_absolute(tmp_path: Path, pattern: str) ->
 def test_exclude_leading_dot_slash_is_normalized(tmp_path: Path) -> None:
     root = make_repo(tmp_path, {"vendor/x.py": "\u00a0\n"}, allow='exclude = ["./vendor/**"]\n')
     assert run_check(root, ["vendor/x.py"]) == []
+
+
+@pytest.mark.parametrize(
+    "pattern", ["vendor/**", "tests/fixtures/**", "scripts/emoji_ranges.py", "**/*.py", "*.md"]
+)
+def test_exclude_accepts_legitimate_patterns(tmp_path: Path, pattern: str) -> None:
+    root = make_repo(tmp_path, {"a.py": "x\n"}, allow=f'exclude = ["{pattern}"]\n')
+    assert run_check(root, ["a.py"]) is not None

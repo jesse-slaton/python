@@ -251,16 +251,37 @@ def _glob_to_regex(glob: str) -> re.Pattern[str]:
     return re.compile("".join(out) + r"\Z")
 
 
-MATCH_ALL_GLOBS = frozenset({"*", "**", "**/*"})
+# Probe paths for the semantic match-all test. No legitimate exclude covers every
+# one of a set: a pattern that does disables the checker for the whole tree
+# (top level or nested), however it is spelled (`**/**`, `*/**`, `./**`, ...).
+# Patterns that merely cover every `*.py` (e.g. `**/*.py`) are NOT rejected: they
+# can be a legitimate vendored-file allowlist, and are left to code review.
+_ROOT_PROBES = ("a", "a.py", ".hidden", "README.md", "LICENSE")
+_NESTED_PROBES = (
+    "x/a.py",
+    "x/y/z.txt",
+    "scripts/check_chars.py",
+    ".github/workflows/ci.yml",
+    "docs/guide.md",
+)
+
+
+def _is_match_all(rx: re.Pattern[str]) -> bool:
+    """True if the pattern matches every probe at top level or every nested probe."""
+    return all(rx.match(p) for p in _ROOT_PROBES) or all(rx.match(p) for p in _NESTED_PROBES)
 
 
 def _normalize_glob(glob: str) -> str:
-    """Strip a leading `./`; reject absolute and match-everything patterns."""
-    norm = glob.removeprefix("./")
-    if norm.startswith("/"):
+    """Drop `.` and empty segments; reject absolute, `..` and match-everything patterns."""
+    if glob.startswith("/"):
         msg = f"{ALLOW_FILE}: exclude pattern {glob!r} must be repo-relative, not absolute"
         raise ValueError(msg)
-    if norm in MATCH_ALL_GLOBS or not norm:
+    parts = [seg for seg in glob.split("/") if seg not in ("", ".")]
+    if ".." in parts:
+        msg = f"{ALLOW_FILE}: exclude pattern {glob!r} must not contain '..'"
+        raise ValueError(msg)
+    norm = "/".join(parts)
+    if not norm or _is_match_all(_glob_to_regex(norm)):
         msg = f"{ALLOW_FILE}: exclude pattern {glob!r} would disable the check for every file"
         raise ValueError(msg)
     return norm
