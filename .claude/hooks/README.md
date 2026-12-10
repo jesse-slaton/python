@@ -40,7 +40,10 @@ not matched. Per `operation` (facade tools) or tool name (legacy):
 | edit `apply_overlay`, any unknown or missing operation | none can be read from the input | deny (fail closed) |
 | legacy `edit_file`, `write_file`, `edit_symbol`, `batch_edit`, `apply_code_action`, `export_graph` | every likely path field: `path`, `file_path`, `file`, `source`, `destination`, `output_path` (files), `output_dir` (directory), `id` (symbol file), and the same in each `edits[]` / `changes[]` item; `dry_run` is not honored | deny when no field is recognized, a field is not a string, an `id` has no file part, or an item has no path (`export_graph` with no output field is inline: allowed) |
 
-A directory is denied when it is a lock directory or inside one. Symbol ids
+A directory is denied when it is a lock directory or inside one. A
+`move_file` / refactor `move` destination and an `output_path` (both tool
+families) may name a directory, so each is checked as a file AND as a
+directory: `.github/ci-tools/` (with or without the slash) is denied. Symbol ids
 carry the repo name first (`python/.github/...`); the check matches the last
 three path parts, so the prefix does not matter. The schemas come from the
 Gortex `capabilities` tool (facade-v1). Coexisting with Gortex's own hooks

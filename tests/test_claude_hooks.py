@@ -271,6 +271,41 @@ GORTEX_DENIED: list[tuple[str, dict[str, Any]]] = [
     ("export_graph", {"output_path": 7}),
     # The legacy tools do not honor dry_run here (their schema is not confirmed).
     ("edit_file", {"path": LOCK, "dry_run": True}),
+    # CG3-8: a destination or output path that names a lock directory.
+    (
+        "edit",
+        {
+            "operation": "batch",
+            "changes": [
+                {"op": "move_file", "source": "tmp/lint.lock", "destination": ".github/ci-tools/"}
+            ],
+        },
+    ),
+    (
+        "edit",
+        {
+            "operation": "batch",
+            "changes": [
+                {
+                    "op": "move_file",
+                    "source": "tmp/lint.lock",
+                    "destination": ".github/ci-requirements",
+                }
+            ],
+        },
+    ),
+    (
+        "refactor",
+        {
+            "operation": "move",
+            "target": {"symbol": f"python/{SRC}::f"},
+            "destination": ".github/ci-tools/",
+        },
+    ),
+    ("edit", {"operation": "export_graph", "options": {"output_path": ".github/ci-tools/"}}),
+    ("edit", {"operation": "docs", "options": {"output_path": "/r/.github/ci-requirements"}}),
+    ("export_graph", {"output_path": "/r/.github/ci-requirements/"}),
+    ("batch_edit", {"edits": [{"op": "move_file", "source": SRC, "destination": ".github/ci-tools"}]}),
 ]
 GORTEX_ALLOWED: list[tuple[str, dict[str, Any]]] = [
     ("edit", {"operation": "file", "target": {"file": SRC}, "match": "a", "replacement": "b"}),
@@ -321,6 +356,12 @@ GORTEX_ALLOWED: list[tuple[str, dict[str, Any]]] = [
     ("apply_code_action", {"path": SRC, "index": 0, "start_line": 1}),
     ("export_graph", {}),
     ("export_graph", {"format": "mermaid", "output_path": "/abs/graph.mmd"}),
+    # CG3-8: a destination next to, not in, a lock directory stays allowed.
+    ("edit", {"operation": "export_graph", "options": {"output_path": ".github/graph.cypher"}}),
+    (
+        "refactor",
+        {"operation": "move", "target": {"symbol": f"python/{SRC}::f"}, "destination": ".github/"},
+    ),
 ]
 
 DENIED = [

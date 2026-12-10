@@ -72,6 +72,10 @@ GORTEX_TOOL = re.compile(
 # Legacy tools: fields that may name a written file, and batch item lists.
 LEGACY_FILE_KEYS = ("path", "file_path", "file", "output_path", "source", "destination")
 LEGACY_LIST_KEYS = ("edits", "changes")
+# A destination or output path may name a directory (move into it, write into
+# it), so it is checked as a file AND as a directory (any write into a lock
+# directory is denied).
+DIRECTORY_SHAPED_KEYS = ("destination", "output_path")
 REASON_REQUIREMENTS = (
     "{path} is a generated CI hash lock; never edit it by hand. Edit the matching "
     ".in source under .github/ci-requirements/ (or advance EXCLUDE_NEWER in "
@@ -157,8 +161,12 @@ def symbol_file(symbol: object) -> list[str]:
     return []
 
 
-def batch_targets(changes: object) -> list[str]:
-    """Every path an edit `batch` writes; raise Unknown when one cannot be told."""
+def batch_targets(changes: object, dirs: list[str]) -> list[str]:
+    """Every path an edit `batch` writes; raise Unknown when one cannot be told.
+
+    A `move_file` destination is also added to DIRS: it may name a directory
+    (move into it), so it is checked both as a file and as a directory.
+    """
     if changes is None:
         return []  # status query: options.transaction_id only
     if not isinstance(changes, list):
@@ -171,6 +179,7 @@ def batch_targets(changes: object) -> list[str]:
         elif op == "move_file":
             paths.append(_str(_get(item, "source"), "batch move_file without a source"))
             paths.append(_str(_get(item, "destination"), "batch move_file without a destination"))
+            dirs.append(paths[-1])
         elif op == "edit_symbol":
             paths.extend(symbol_file(_get(item, "id")))
         else:
@@ -187,6 +196,8 @@ def legacy_fields(obj: object, files: list[str], dirs: list[str]) -> bool:
     for key in LEGACY_FILE_KEYS:
         if _get(obj, key) is not None:
             files.append(_str(_get(obj, key), f"non-string {key}"))
+            if key in DIRECTORY_SHAPED_KEYS:
+                dirs.append(files[-1])
             found = True
     if _get(obj, "output_dir") is not None:
         dirs.append(_str(_get(obj, "output_dir"), "non-string output_dir"))
@@ -239,7 +250,7 @@ def gortex_targets(tool: str, args: dict[str, Any]) -> tuple[list[str], list[str
     if tool == "edit" and op in {"file", "write"}:
         files.append(_str(_get(target, "file"), f"{op} without target.file"))
     elif tool == "edit" and op == "batch":
-        files.extend(batch_targets(args.get("changes")))
+        files.extend(batch_targets(args.get("changes"), dirs))
     elif (tool == "edit" and op in {"symbol", "scaffold"}) or (
         tool == "refactor" and op in {"rename", "delete", "inline"}
     ):
@@ -247,6 +258,7 @@ def gortex_targets(tool: str, args: dict[str, Any]) -> tuple[list[str], list[str
     elif tool == "refactor" and op == "move":
         files.extend(symbol_file(_get(target, "symbol")))
         files.append(_str(args.get("destination"), "move without destination"))
+        dirs.append(files[-1])
     elif tool == "refactor" and op in {"apply_code_action", "fix_all"}:
         files.append(_str(_get(target, "file"), f"{op} without target.file"))
     elif tool == "edit" and op in {"docs", "export_graph", "wiki", "skill"}:
@@ -256,6 +268,7 @@ def gortex_targets(tool: str, args: dict[str, Any]) -> tuple[list[str], list[str
             out_dir = "wiki"
         if out_path is not None:
             files.append(_str(out_path, f"{op} with a non-string output_path"))
+            dirs.append(files[-1])
         if out_dir is not None:
             dirs.append(_str(out_dir, f"{op} with a non-string output_dir"))
     else:
