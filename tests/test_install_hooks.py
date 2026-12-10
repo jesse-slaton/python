@@ -54,6 +54,22 @@ rc=$?
 [ "$rc" -ge 2 ] && exit "$rc"
 exit 0
 """
+# Turns 127 (command not found, as `set -e` propagates it) into a pass:
+# must be refused.
+IGNORES_127 = """#!/bin/sh
+"$(git rev-parse --git-common-dir)/hooks/{name}" "$@"
+rc=$?
+[ "$rc" -eq 127 ] && exit 0
+exit "$rc"
+"""
+# Passes through only the statuses 0, 1 and 3 and turns any other failure
+# (2, 127, 128, ...) into a pass: must be refused.
+ONLY_0_1_3 = """#!/bin/sh
+"$(git rev-parse --git-common-dir)/hooks/{name}" "$@"
+rc=$?
+case "$rc" in 0|1|3) exit "$rc" ;; esac
+exit 0
+"""
 # Forwards only the first ref of a multi-ref push: must be refused.
 PRE_PUSH_FIRST_REF_ONLY = """#!/bin/sh
 IFS= read -r first
@@ -352,6 +368,8 @@ class InstallHooksTest(unittest.TestCase):
             "pre-push missing": {"pre-commit": CHAIN, "commit-msg": CHAIN},
             "empty directory": {},
             "swallows exit status 1": dict.fromkeys(HOOKS, SWALLOWS_RC1),
+            "swallows exit status 127": dict.fromkeys(HOOKS, IGNORES_127),
+            "passes through only 0, 1 and 3": dict.fromkeys(HOOKS, ONLY_0_1_3),
             "pre-push forwards only the first ref": {
                 **chaining_bodies(),
                 "pre-push": PRE_PUSH_FIRST_REF_ONLY,

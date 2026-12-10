@@ -117,7 +117,7 @@ hookspath_run_bounded() {
 #   Run DIR/HOOK the way git would, from the throwaway linked worktree
 #   SANDBOX/wt whose shared hooks directory holds a sentinel HOOK (written by
 #   hookspath_delegates), once with the sentinel passing and once per failing
-#   exit status (1 and 3). pre-push is probed with two multi-ref inputs, one
+#   exit status (1, 2, 3, 127 and 128). pre-push is probed with two multi-ref inputs, one
 #   naming no main branch at all and one with main as its LAST ref, so a hook
 #   that forwards only the first ref, or delegates only for pushes to main, is
 #   caught. DIR/HOOK delegates only if, every time, it ran the sentinel with
@@ -157,9 +157,11 @@ refs/heads/main $commit refs/heads/main $zero"
             if [ "${#args[@]}" -gt 0 ]; then printf 'args:%s\n' "${args[@]}"; fi
             if [ -n "$stdin_data" ]; then printf '%s\n' "$stdin_data" | sed 's/^/stdin:/'; fi
         } >"$sb/want"
-        # 1 is how the repo hooks (and the pre-commit framework) fail, so a hook
-        # that passes on only some non-zero statuses must be caught on 1 too.
-        for want_rc in 0 1 3; do
+        # The failing statuses the repo hooks really return: 1 (the hooks and
+        # the pre-commit framework), 2 (.githooks/pre-push on a bad PUSH_GATE),
+        # 127 and 128 (a missing command or a git fatal under `set -e`), plus 3.
+        # A hook that passes on only some non-zero statuses is caught on these.
+        for want_rc in 0 1 2 3 127 128; do
             rm -f "$sb/ran" "$sb/out"
             printf '%s\n' "$want_rc" >"$sb/rc"
             printf '%s\n' "$stdin_data" >"$sb/stdin"

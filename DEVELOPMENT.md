@@ -252,8 +252,8 @@ The scripts do not read the hook text to decide this. They PROBE it: in a
 throwaway repository (with a linked worktree, so the common dir differs from the
 worktree's git dir) they place a sentinel hook in the shared hooks directory and
 run each of your hooks there, once with the sentinel passing and once per
-failing exit status (1 and 3); `pre-push` gets two multi-ref inputs, one that
-pushes no `main` branch at all. Your directory is accepted only if every hook
+failing exit status (1, 2, 3, 127 and 128); `pre-push` gets two multi-ref
+inputs, one that pushes no `main` branch at all. Your directory is accepted only if every hook
 ran the sentinel with git's arguments and its full input and passed its result
 through; otherwise both scripts fail, name the hook and the reason, and change
 nothing. The probe is behavioral, so it cannot detect a global hook that skips
