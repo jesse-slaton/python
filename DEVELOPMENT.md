@@ -230,8 +230,53 @@ This writes small shims into the clone's shared hooks directory
 (`git rev-parse --git-common-dir`/hooks). Each shim runs the checked-out
 worktree's `.githooks/<hook>` and refuses the commit or push when that branch has
 no such hook (a branch cut before the hooks existed: merge main into it).
-`core.hooksPath` must stay unset, and do not run `pre-commit install` (it would
-replace the shim). `bash scripts/check-hooks.sh` verifies the wiring. The hooks are:
+Do not run `pre-commit install` (it would replace the shim).
+`bash scripts/check-hooks.sh` verifies the wiring.
+
+`core.hooksPath` makes git run hooks from that directory INSTEAD of the shared
+one, so both scripts refuse it, with one exception: a chaining hooks directory
+(typically a global one, `git config --global core.hooksPath ~/.config/git/hooks`)
+whose `pre-commit`, `commit-msg` and `pre-push` each end by running
+`"$(git rev-parse --git-common-dir)/hooks/<name>"` with the same arguments (and,
+for `pre-push`, the same stdin; `pre-commit` and `commit-msg` get none) and exit
+non-zero whenever that hook fails and zero when it passes (git only tells zero
+from non-zero, so mapping one failing status to another is fine; `exec` or
+`exit $?` are the simple ways). For example:
+
+```sh
+#!/bin/sh
+# ... your own global checks ...
+repo_hooks="$(git rev-parse --git-common-dir)/hooks"
+[ -x "$repo_hooks/commit-msg" ] && exec "$repo_hooks/commit-msg" "$@"
+exit 0
+```
+
+The scripts do not read the hook text to decide this. They PROBE it: in a
+throwaway repository (with a linked worktree, so the common dir differs from the
+worktree's git dir) they place a sentinel hook in the shared hooks directory and
+run each of your hooks there, every hook from both the main worktree and the linked one (so a hook that hands off only in a linked worktree, or only in the main clone, is refused), once with the sentinel passing and once per
+failing exit status (1, 2, 3, 126, 127, 128, 130, 143 and 255); `pre-push` is run as a push to a
+remote named `origin` with two multi-ref inputs, one creating refs and naming no
+`main` branch at all, one updating three existing refs. `commit-msg` is run with git's own message path, in both forms git uses: the relative `.git/COMMIT_EDITMSG` from the main worktree and the absolute `<git-dir>/COMMIT_EDITMSG` (from `git rev-parse --git-path COMMIT_EDITMSG`) from the linked worktree, so a hook that conditions on that path is probed the way a real commit runs it. Your directory is
+accepted only if every hook ran the sentinel with git's arguments, its exact
+input (byte for byte; an empty stdin for `pre-commit` and `commit-msg`, as in
+git) and the working directory git uses (the worktree root; a hook that `cd`s
+elsewhere before handing off is refused, one that changes directory and returns
+is fine), and exited non-zero on every failure and zero on a pass; otherwise both
+scripts fail, name the hook and the reason, and change nothing. The probe tests that representative set of failing statuses, not every status from 1 to 255, so a hook that passes some other specific status through as 0 is not caught. The probe is behavioral, so it also cannot detect a global hook that skips
+delegation conditionally on the environment, on repository content (an env
+var, the staged files) or on arguments and refs the probe does not use (another
+remote name, a branch name); such a hook is your responsibility. A relative
+`core.hooksPath` is always refused (it names a different directory in each
+worktree). Note that the
+probe RUNS your global hooks, just as git does on every commit; keep them free
+of side effects outside the repository they run in. Each probe run is limited to
+`HOOKS_PROBE_TIMEOUT` seconds (default 60, at most 3600); a hook that runs longer is stopped
+and the directory is refused. The scripts never change
+your global configuration. Gortex's post-* githooks (`gortex githook install
+post-commit|post-merge|post-checkout`) coexist with this setup, in the shared
+hooks directory or a global one, because the installer owns only `pre-commit`,
+`commit-msg` and `pre-push`.
 
 - `pre-commit`: runs the pre-commit framework's pre-commit hooks (gitleaks,
   typos, actionlint, whitespace). Warns and skips when `pre-commit` is not installed.

@@ -6,8 +6,11 @@
 # worktree uses. Each shim runs the checked-out worktree's .githooks/<hook>,
 # and FAILS CLOSED when that worktree's branch has no such hook (a branch cut
 # before the hooks existed), so no worktree can silently commit or push
-# without the local checks. core.hooksPath must stay unset: it would bypass
-# the shared directory. Run from anywhere inside the repo.
+# without the local checks. core.hooksPath would make git skip the shared
+# directory, so it must be unset, with one exception: a directory (typically
+# a global hooks directory) that a behavioral probe proves hands every one of
+# these hooks on to the shared directory (see scripts/lib-hookspath.sh). Run
+# from anywhere inside the repo.
 
 set -euo pipefail
 
@@ -20,42 +23,18 @@ MARKER="# installed by scripts/install-hooks.sh"
 # exactly as it was.
 #
 # core.hooksPath must be unset in every scope that applies to any worktree
-# (system, global, local, and each linked worktree's own config). The one
-# value tolerated is the earlier installer's local `.githooks`, which this run
+# (system, global, local, and each linked worktree's own config), except for a
+# value naming a directory the probe proves delegates every hook to the shared
+# directory, and the earlier installer's local `.githooks`, which this run
 # migrates away. Anything else would bypass the shared shims.
 # shellcheck source=scripts/lib-hookspath.sh
 . scripts/lib-hookspath.sh
 hookspath_scan || { echo "FAIL: could not read core.hooksPath everywhere; nothing was changed." >&2; exit 1; }
-legacy=0
-nconf=0
-for i in ${HP_WT[@]+"${!HP_WT[@]}"}; do
-    scope="${HP_SCOPE[$i]}" value="${HP_VALUE[$i]}" wt="${HP_WT[$i]}"
-    if [ "$scope" = "local" ] && [ "$value" = ".githooks" ]; then
-        legacy=1
-        continue
-    fi
-    # Shared scopes repeat once per worktree; report each only once.
-    if [ "$scope" != "worktree" ]; then
-        [ "$wt" = "$(pwd -P)" ] || continue
-    fi
-    if [ "$nconf" -eq 0 ]; then
-        echo "FAIL: core.hooksPath is set where it would bypass the shared hook shims; nothing was changed." >&2
-    fi
-    nconf=$((nconf + 1))
-    echo "  worktree $wt: '$value' (scope: $scope)" >&2
-    case "$scope" in
-        local | global | system | worktree)
-            echo "    move any hooks you need from '$value' into .githooks/, then: git -C '$wt' config --$scope --unset core.hooksPath" >&2
-            ;;
-        *)
-            echo "    it comes from the '$scope' scope (GIT_CONFIG_* or -c); remove it there" >&2
-            ;;
-    esac
-done
-if [ "$nconf" -gt 0 ]; then
-    echo "Then re-run: bash scripts/install-hooks.sh" >&2
+if ! hookspath_vet "$HOOKS" 1; then
+    echo "Nothing was changed. Fix the above, then re-run: bash scripts/install-hooks.sh" >&2
     exit 1
 fi
+legacy="$HP_LEGACY"
 
 hooks_dir="$(git rev-parse --path-format=absolute --git-common-dir)/hooks"
 
@@ -98,5 +77,6 @@ if [ "$legacy" -eq 1 ]; then
     git config --local --unset core.hooksPath
     echo "Removed the old core.hooksPath=.githooks setting (replaced by the shims)."
 fi
-bash scripts/check-hooks.sh
+# The probe above already printed its "accepted" note; do not repeat it.
+HP_QUIET_ACCEPT=1 bash scripts/check-hooks.sh
 trap - ERR

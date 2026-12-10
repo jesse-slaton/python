@@ -10,14 +10,12 @@ cd "$(git rev-parse --show-toplevel)"
 MARKER="# installed by scripts/install-hooks.sh"
 FIX="Fix: run 'bash scripts/install-hooks.sh' from this repo"
 
-# core.hooksPath set anywhere that applies to any worktree bypasses the shims.
+# core.hooksPath set anywhere that applies to any worktree bypasses the shims,
+# unless the probe proves its directory delegates every hook to them.
 # shellcheck source=scripts/lib-hookspath.sh
 . scripts/lib-hookspath.sh
 hookspath_scan || { echo "$FIX" >&2; exit 1; }
-if [ "${#HP_WT[@]}" -gt 0 ]; then
-    for i in "${!HP_WT[@]}"; do
-        echo "FAIL: worktree ${HP_WT[$i]} has core.hooksPath='${HP_VALUE[$i]}' (scope: ${HP_SCOPE[$i]}); it must be unset so the shared hook shims run" >&2
-    done
+if ! hookspath_vet "pre-commit commit-msg pre-push" 0; then
     echo "$FIX" >&2
     exit 1
 fi
