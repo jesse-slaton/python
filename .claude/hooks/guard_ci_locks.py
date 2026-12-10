@@ -32,6 +32,16 @@ Gortex tools (`mcp__gortex__{edit,refactor}` and the plugin prefix
   directory (the file names it writes there are Gortex's choice).
 * edit `apply_overlay` writes unsaved overlay buffers for files the input does
   not name, so it fails closed. Any unknown or missing `operation` fails closed.
+
+Legacy Gortex write tools (`edit_file`, `write_file`, `edit_symbol`,
+`batch_edit`, `apply_code_action`, `export_graph`, both prefixes): their
+schemas are not all confirmed, so every likely path field is checked: `path`,
+`file_path`, `file`, `source`, `destination`, `output_path` as files,
+`output_dir` as a directory, `id` as a symbol id, and the same fields in each
+`edits[]` / `changes[]` item. A call with no recognized field, a non-string
+field, an `id` with no file part, or an item with no path fails CLOSED
+(`export_graph` with no output field returns inline and is allowed).
+`dry_run` is not honored for them.
 """
 
 from __future__ import annotations
@@ -48,7 +58,20 @@ sys.path.insert(0, str(PurePath(__file__).parent))
 from _hookio import deny, read_input, tool_input
 
 LOCK_DIRS = {(".github", "ci-requirements"), (".github", "ci-tools")}
-GORTEX_TOOL = re.compile(r"mcp__(?:plugin_gortex_)?gortex__(edit|refactor)")
+LEGACY_TOOLS = (
+    "edit_file",
+    "write_file",
+    "edit_symbol",
+    "batch_edit",
+    "apply_code_action",
+    "export_graph",
+)
+GORTEX_TOOL = re.compile(
+    rf"mcp__(?:plugin_gortex_)?gortex__(edit|refactor|{'|'.join(LEGACY_TOOLS)})"
+)
+# Legacy tools: fields that may name a written file, and batch item lists.
+LEGACY_FILE_KEYS = ("path", "file_path", "file", "output_path", "source", "destination")
+LEGACY_LIST_KEYS = ("edits", "changes")
 REASON_REQUIREMENTS = (
     "{path} is a generated CI hash lock; never edit it by hand. Edit the matching "
     ".in source under .github/ci-requirements/ (or advance EXCLUDE_NEWER in "
@@ -155,8 +178,57 @@ def batch_targets(changes: object) -> list[str]:
     return paths
 
 
+def legacy_fields(obj: object, files: list[str], dirs: list[str]) -> bool:
+    """Collect the path fields of a legacy Gortex input OBJ; True when one was found.
+
+    A present field that is not a non-empty string raises Unknown.
+    """
+    found = False
+    for key in LEGACY_FILE_KEYS:
+        if _get(obj, key) is not None:
+            files.append(_str(_get(obj, key), f"non-string {key}"))
+            found = True
+    if _get(obj, "output_dir") is not None:
+        dirs.append(_str(_get(obj, "output_dir"), "non-string output_dir"))
+        found = True
+    if _get(obj, "id") is not None:
+        symbol = symbol_file(_get(obj, "id"))
+        if not symbol:
+            raise Unknown("id without a file part")
+        files.extend(symbol)
+        found = True
+    return found
+
+
+def legacy_targets(tool: str, args: dict[str, Any]) -> tuple[list[str], list[str]]:
+    """(file paths, directories) a legacy Gortex write TOOL can write; fails closed.
+
+    The legacy schemas (edit_file, write_file, edit_symbol, batch_edit) are not
+    confirmed, so every likely path field is checked and a call with none
+    recognized raises Unknown. dry_run is not trusted here.
+    """
+    files: list[str] = []
+    dirs: list[str] = []
+    found = legacy_fields(args, files, dirs)
+    for key in LEGACY_LIST_KEYS:
+        items = args.get(key)
+        if items is None:
+            continue
+        if not isinstance(items, list) or not items:
+            raise Unknown(f"{key} is not a non-empty list")
+        for item in items:
+            if not legacy_fields(item, files, dirs):
+                raise Unknown(f"{key} item without a path")
+        found = True
+    if not found and tool != "export_graph":
+        raise Unknown(f"{tool} without a recognized path field")
+    return files, dirs
+
+
 def gortex_targets(tool: str, args: dict[str, Any]) -> tuple[list[str], list[str]]:
     """(file paths, directories) a Gortex TOOL call can write; raise Unknown if unsure."""
+    if tool in LEGACY_TOOLS:
+        return legacy_targets(tool, args)
     if args.get("dry_run") is True:
         return [], []
     op = args.get("operation")

@@ -9,7 +9,7 @@ write whose target cannot be determined, which the lock guard denies (below).
 
 | Script | Event / matcher | What it does |
 | --- | --- | --- |
-| `guard_ci_locks.py` | PreToolUse `Edit\|Write\|MultiEdit\|NotebookEdit\|mcp__gortex__edit\|mcp__gortex__refactor\|mcp__plugin_gortex_gortex__edit\|mcp__plugin_gortex_gortex__refactor` | Denies edits of the generated hash locks (`.github/ci-requirements/*.lock`, `.github/ci-tools/*.lock`) and points at `bash scripts/check-ci-locks-fresh.sh --write` for the `ci-requirements` locks (edit the `.in` first) and at the regeneration recipe in the file's header comment for `ci-tools/lock-tools.lock` (it has no `.in`). Paths are normalized (`..` collapsed, relative paths resolved against the hook input `cwd`), the message family comes from that resolved path, and the directory names match case-insensitively. The Gortex MCP edit tools are covered too (Gortex section below). `MultiEdit` is kept in the matchers: Context7 was not reachable during this round, so its removal from current Claude Code was not confirmed (a stale matcher alternative is harmless). |
+| `guard_ci_locks.py` | PreToolUse `Edit\|Write\|MultiEdit\|NotebookEdit` plus the Gortex write tools `edit`, `refactor`, `edit_file`, `write_file`, `edit_symbol`, `batch_edit`, `apply_code_action`, `export_graph` under both prefixes (`mcp__gortex__`, `mcp__plugin_gortex_gortex__`), spelled out in the matcher | Denies edits of the generated hash locks (`.github/ci-requirements/*.lock`, `.github/ci-tools/*.lock`) and points at `bash scripts/check-ci-locks-fresh.sh --write` for the `ci-requirements` locks (edit the `.in` first) and at the regeneration recipe in the file's header comment for `ci-tools/lock-tools.lock` (it has no `.in`). Paths are normalized (`..` collapsed, relative paths resolved against the hook input `cwd`), the message family comes from that resolved path, and the directory names match case-insensitively. The Gortex MCP edit tools are covered too (Gortex section below). `MultiEdit` is kept in the matchers: Context7 was not reachable during this round, so its removal from current Claude Code was not confirmed (a stale matcher alternative is harmless). |
 | `guard_git_bypass.py` | PreToolUse `Bash` | Denies commands that skip or rewire the repo's git hooks (the local gate): hook-skipping `git commit` / `git push` flags, and anything that can change `core.hooksPath`. Rules below. |
 | `_hookio.py` | (shared) | stdin parsing and the PreToolUse deny output. |
 
@@ -21,8 +21,12 @@ reason is shown to Claude.
 
 In this environment most edits go through the Gortex MCP tools, not the native
 ones, so the lock guard also matches `edit` and `refactor` under both tool-name
-prefixes (`mcp__gortex__` and the plugin form `mcp__plugin_gortex_gortex__`).
-Read-only Gortex tools are not matched. Per `operation`:
+prefixes (`mcp__gortex__` and the plugin form `mcp__plugin_gortex_gortex__`),
+plus the legacy write tools (the same set the user's global Gortex hook
+matches, and `apply_code_action` / `export_graph`). Their schemas are not all
+confirmed (`gortex tools describe` does not list the preset-gated ones), so
+they fail closed when no path field is recognized. Read-only Gortex tools are
+not matched. Per `operation` (facade tools) or tool name (legacy):
 
 | Operation | Paths checked | When the target is unknown |
 | --- | --- | --- |
@@ -34,6 +38,7 @@ Read-only Gortex tools are not matched. Per `operation`:
 | edit `docs`, `export_graph` | `options.output_path` as a file; `options.output_dir` as a directory | inline output when unset: allowed |
 | edit `wiki`, `skill` | `options.output_dir` as a directory (`wiki` defaults to `wiki`) | allowed: the defaults are outside the lock dirs |
 | edit `apply_overlay`, any unknown or missing operation | none can be read from the input | deny (fail closed) |
+| legacy `edit_file`, `write_file`, `edit_symbol`, `batch_edit`, `apply_code_action`, `export_graph` | every likely path field: `path`, `file_path`, `file`, `source`, `destination`, `output_path` (files), `output_dir` (directory), `id` (symbol file), and the same in each `edits[]` / `changes[]` item; `dry_run` is not honored | deny when no field is recognized, a field is not a string, an `id` has no file part, or an item has no path (`export_graph` with no output field is inline: allowed) |
 
 A directory is denied when it is a lock directory or inside one. Symbol ids
 carry the repo name first (`python/.github/...`); the check matches the last

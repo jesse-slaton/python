@@ -19,7 +19,18 @@ REPO = Path(__file__).resolve().parents[1]
 HOOKS = REPO / ".claude" / "hooks"
 NATIVE_EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
 GORTEX_PREFIXES = ("mcp__gortex__", "mcp__plugin_gortex_gortex__")
-GORTEX_WRITE_TOOLS = tuple(f"{p}{t}" for p in GORTEX_PREFIXES for t in ("edit", "refactor"))
+# The facade-v1 tools plus the legacy write tools the user's global settings match.
+GORTEX_LEGACY_TOOLS = (
+    "edit_file",
+    "write_file",
+    "edit_symbol",
+    "batch_edit",
+    "apply_code_action",
+    "export_graph",
+)
+GORTEX_WRITE_TOOLS = tuple(
+    f"{p}{t}" for p in GORTEX_PREFIXES for t in ("edit", "refactor", *GORTEX_LEGACY_TOOLS)
+)
 
 
 def run_hook(
@@ -72,7 +83,13 @@ class SettingsTest(unittest.TestCase):
         for tool in (*NATIVE_EDIT_TOOLS, *GORTEX_WRITE_TOOLS):
             with self.subTest(tool):
                 self.assertTrue(matcher.fullmatch(tool), tool)
-        for tool in ("Bash", "Read", "mcp__gortex__read", "mcp__gortex__search"):
+        for tool in (
+            "Bash",
+            "Read",
+            "mcp__gortex__read",
+            "mcp__gortex__search",
+            "mcp__gortex__edit_memory",
+        ):
             with self.subTest(tool):
                 self.assertIsNone(matcher.fullmatch(tool), tool)
 
@@ -224,6 +241,36 @@ GORTEX_DENIED: list[tuple[str, dict[str, Any]]] = [
     ("refactor", {"operation": "fix_all"}),
     ("refactor", {"operation": "apply_code_action", "target": {"file": 3}}),
     ("refactor", {"operation": "future_op", "target": {"symbol": "python/x.py::f"}}),
+    # CG3-7: legacy Gortex write tools (path fields: path, file_path, file, id,
+    # edits[] / changes[] items, output_path / output_dir).
+    ("edit_file", {"path": LOCK, "old_string": "a", "new_string": "b"}),
+    ("edit_file", {"file_path": f"/abs/r/{REQ_LOCK}", "old_string": "a", "new_string": "b"}),
+    ("edit_file", {"file": REQ_LOCK}),
+    ("edit_file", {"path": SRC, "file_path": LOCK}),
+    ("write_file", {"path": REQ_LOCK, "content": "x"}),
+    ("write_file", {"file_path": LOCK, "content": "x"}),
+    ("edit_symbol", {"id": f"python/{LOCK}::x", "new_source": "y"}),
+    ("batch_edit", {"edits": [{"op": "edit_file", "path": LOCK}]}),
+    ("batch_edit", {"edits": [{"op": "edit_file", "path": SRC}, {"path": REQ_LOCK}]}),
+    ("batch_edit", {"changes": [{"op": "move_file", "source": SRC, "destination": LOCK}]}),
+    ("batch_edit", {"edits": [{"op": "edit_symbol", "id": f"python/{REQ_LOCK}::x"}]}),
+    ("apply_code_action", {"path": LOCK, "index": 0, "start_line": 1}),
+    ("export_graph", {"output_path": f"/r/{REQ_LOCK}"}),
+    ("export_graph", {"output_dir": "/r/.github/ci-tools"}),
+    # Fail closed: no recognized path field, or a non-string one.
+    ("edit_file", {"old_string": "a", "new_string": "b"}),
+    ("edit_file", {"path": 3}),
+    ("write_file", {"content": "x"}),
+    ("edit_symbol", {"new_source": "y"}),
+    ("edit_symbol", {"id": "no-file-part"}),
+    ("batch_edit", {}),
+    ("batch_edit", {"edits": []}),
+    ("batch_edit", {"edits": [{"old_string": "a"}]}),
+    ("batch_edit", {"edits": "oops"}),
+    ("apply_code_action", {"index": 0}),
+    ("export_graph", {"output_path": 7}),
+    # The legacy tools do not honor dry_run here (their schema is not confirmed).
+    ("edit_file", {"path": LOCK, "dry_run": True}),
 ]
 GORTEX_ALLOWED: list[tuple[str, dict[str, Any]]] = [
     ("edit", {"operation": "file", "target": {"file": SRC}, "match": "a", "replacement": "b"}),
@@ -264,6 +311,16 @@ GORTEX_ALLOWED: list[tuple[str, dict[str, Any]]] = [
     ("refactor", {"operation": "apply_code_action", "target": {"file": SRC}}),
     ("refactor", {"operation": "fix_all", "target": {"file": SRC}}),
     ("refactor", {"operation": "move", "target": {"symbol": "x"}, "dry_run": True}),
+    # CG3-7: legacy tools on ordinary files.
+    ("edit_file", {"path": SRC, "old_string": "a", "new_string": "b"}),
+    ("edit_file", {"file_path": ".github/ci-requirements/lint.in"}),
+    ("write_file", {"path": "uv.lock", "content": "x"}),
+    ("edit_symbol", {"id": f"python/{SRC}::main", "new_source": "y"}),
+    ("batch_edit", {"edits": [{"op": "edit_file", "path": SRC}, {"path": "docs/a.md"}]}),
+    ("batch_edit", {"changes": [{"op": "move_file", "source": SRC, "destination": "b.py"}]}),
+    ("apply_code_action", {"path": SRC, "index": 0, "start_line": 1}),
+    ("export_graph", {}),
+    ("export_graph", {"format": "mermaid", "output_path": "/abs/graph.mmd"}),
 ]
 
 DENIED = [

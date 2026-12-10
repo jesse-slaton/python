@@ -2,7 +2,7 @@
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "Edit|Write|MultiEdit|NotebookEdit|mcp__gortex__edit|mcp__gortex__refactor|mcp__plugin_gortex_gortex__edit|mcp__plugin_gortex_gortex__refactor",
+        "matcher": "Edit|Write|MultiEdit|NotebookEdit|mcp__gortex__edit|mcp__gortex__refactor|mcp__gortex__edit_file|mcp__gortex__write_file|mcp__gortex__edit_symbol|mcp__gortex__batch_edit|mcp__gortex__apply_code_action|mcp__gortex__export_graph|mcp__plugin_gortex_gortex__edit|mcp__plugin_gortex_gortex__refactor|mcp__plugin_gortex_gortex__edit_file|mcp__plugin_gortex_gortex__write_file|mcp__plugin_gortex_gortex__edit_symbol|mcp__plugin_gortex_gortex__batch_edit|mcp__plugin_gortex_gortex__apply_code_action|mcp__plugin_gortex_gortex__export_graph",
         "hooks": [
           {
             "type": "command",
