@@ -218,7 +218,11 @@ hides nothing from the text rule or the token rules.
    `--get-colorbool`, `--list` / `-l`) is classified before the two-operand
    form is read as a set, so `git config --get core.bare true` (a read with a
    value filter) is allowed; a write action next to it (`--get --add`, a git
-   error anyway) is still denied.
+   error anyway) is still denied. Only a read flag BEFORE the first operand
+   counts: legacy `git config` reads every word after its first operand as an
+   operand (on git 2.56.1 `git config core.bare true --get` sets core.bare and
+   `git config core.bare --list` sets it to `--list`), so those are denied as
+   the sets they are, as is a read flag after `--` or after a `#` word.
 
 Named false positives (accepted; each fails toward deny):
 
