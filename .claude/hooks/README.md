@@ -162,7 +162,8 @@ Accepted gaps (a text guard cannot see these):
 - `git am --no-verify` (skips applypatch hooks); only commit, push, merge and
   pull are checked.
 - Commands built at runtime: a key assembled from variables
-  (`k=core.hooks; git config "${k}Path" x`), `eval`, base64 or other decoding,
-  aliases, and scripts or files run from the command line.
+  (`k=core.hooks; git config "${k}Path" x`), word splitting on `$IFS`
+  (`git commit$IFS-n -m x` runs `git commit -n` in bash), `eval`, base64 or
+  other decoding, aliases, and scripts or files run from the command line.
 
 Tests: `tests/test_claude_hooks.py`. They run in CI through the repo-level `pytest tests` step added by the separate PR #73 (not yet merged, so until it lands CI does not run them); run locally with `python3 -m unittest tests.test_claude_hooks`.
