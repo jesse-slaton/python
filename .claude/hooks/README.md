@@ -123,6 +123,46 @@ hides nothing from the text rule or the token rules.
    that is read as commands up to the end of the line, so a quoted message
    that spells out a substitution running a hook-skipping git command
    (`git commit -m "see $(git commit -n)"`) is denied (fails toward deny).
+   **Commands git runs itself** are checked by all three rules too, as a
+   class (each counts against the same nesting budget): the value of every
+   git option that takes a command, `rebase --exec` / `-x` (also `--exec=`,
+   an abbreviation such as `--ex`, and a cluster such as `-ix`), `difftool
+   --extcmd` / `-x`, `filter-branch --setup` and every `--*-filter`,
+   `--upload-pack` (fetch, pull, clone, ls-remote), `--receive-pack` / `push
+   --exec`, `archive --exec`, `grep -O<pager>`, `send-email --sendmail-cmd`
+   and the other `--*-cmd`; the command of `submodule foreach [--recursive]`
+   and of `bisect run`; the git command `for-each-repo` runs; an `ext::`
+   URL's command; and EVERY config value set on the line, by global `-c` /
+   `--config-env`, `clone -c`, `git config <key> <value>` (and `set`,
+   `--add`, `--replace-all`), `GIT_CONFIG_KEY_<n>` / `GIT_CONFIG_VALUE_<n>`
+   or `GIT_CONFIG_PARAMETERS`. An alias body is checked as a shell command
+   when it starts with `!` and as git arguments otherwise (`alias.c=commit
+   -n` makes `git c` a `git commit -n`); any other value is checked as a
+   shell command as it stands, which covers every key whose value git runs
+   (`core.editor`, `sequence.editor`, `core.pager`, `pager.<cmd>`,
+   `core.sshCommand`, `core.fsmonitor`, `diff.external`,
+   `difftool.<tool>.cmd`, `mergetool.<tool>.cmd`, `credential.helper`,
+   ...) without a list that could miss one, while a value such as
+   `core.editor=vim` or a user name stays allowed. The values of
+   `GIT_EDITOR`, `GIT_SEQUENCE_EDITOR`, `GIT_PAGER`, `GIT_SSH`,
+   `GIT_SSH_COMMAND`, `GIT_EXTERNAL_DIFF`, `GIT_ASKPASS`, `EDITOR`,
+   `VISUAL` and `PAGER` assigned on the line are checked as shell commands.
+   `--config-env alias.<name>=<VAR>` takes its value from `VAR` when the
+   line assigns it, and is denied when it does not (the alias cannot be
+   read). Confirmed to make a hook-skipping commit on git 2.56.1: rebase
+   `--exec` / `-x` / `--exec=` / `--ex` / `-ix`, `submodule foreach` (with
+   and without `--recursive`), a `!` alias and a plain alias by `-c`,
+   `--config-env`, `clone -c`, `git config alias.x` then use,
+   `GIT_CONFIG_KEY_0` / `VALUE_0` and `GIT_CONFIG_PARAMETERS`, `bisect run`,
+   `difftool -x` / `--extcmd`, `filter-branch --setup` / `--env-filter` /
+   `--tree-filter`, `GIT_SEQUENCE_EDITOR` and `-c sequence.editor` on
+   `rebase -i`, `-c core.sshCommand` and `GIT_SSH_COMMAND`, `fetch` /
+   `ls-remote --upload-pack`, `archive --exec`, `grep -O`,
+   `GIT_EXTERNAL_DIFF` and `for-each-repo`; an `ext::` URL ran its command.
+   By specification (not run as a probe: they need a tty, a push, a merge
+   conflict or mail): `core.editor` / `GIT_EDITOR`, `core.pager` /
+   `GIT_PAGER` (seen running under a tty), `core.fsmonitor`,
+   `mergetool.<tool>.cmd`, `--receive-pack` and `send-email --*-cmd`.
 2. **core.hooksPath, by text.** A line is denied when its text (quotes,
    backslashes and `$` removed, lowercased) mentions `hookspath`,
    `include.path`, `includeif.` or an `[include` section AND mentions git (a
@@ -214,7 +254,7 @@ Accepted gaps (a text guard cannot see these):
   (`k=core.hooks; git config "${k}Path" x`), word splitting on `$IFS`
   (`git commit$IFS-n -m x` runs `git commit -n` in bash), an `eval` or
   `bash -c` string assembled from variables (`eval "$cmd"`), base64 or other
-  decoding, and aliases. A literal `bash -c '...'` / `eval '...'` script is
+  decoding, and aliases defined in a config file rather than on the line. A literal `bash -c '...'` / `eval '...'` script is
   checked (rule 1 above); a script FILE is not: `bash x.sh`, `sh ./x.sh`,
   `source x.sh` or `./x.sh` where the file skips the hooks. The guard sees
   only the command line; the file may not exist yet or may be written by an

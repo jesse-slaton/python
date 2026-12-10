@@ -971,6 +971,62 @@ DENIED = [
     # skip in a command that does not run it. Quote the text to print it.
     "echo git commit -n",
     "echo git commit --no-verify",
+    # CP-75-R6b: git runs these command strings itself; each was confirmed to
+    # make a hook-skipping commit on git 2.56.1 unless marked "by spec".
+    "git rebase --exec 'git commit -n -m x' HEAD~1",
+    "git rebase -x 'git commit -n -m x' HEAD~1",
+    "git rebase --exec='git commit -n -m x' HEAD~1",
+    "git rebase --ex 'git commit -n -m x' HEAD~1",
+    "git rebase -ix 'git commit -n -m x' HEAD~1",
+    "git rebase -i -x'git commit -n -m x' HEAD~1",
+    "git -C /tmp/r rebase --exec 'make test && git commit -n -m x' HEAD~3",
+    "git submodule foreach 'git commit -n -m x'",
+    "git submodule foreach --recursive 'git commit -n -m x'",
+    "git submodule --quiet foreach -- git commit -n -m x",
+    "git -c alias.zz='!git commit -n -m x' zz",
+    "git -c 'alias.zz=!sh -c \"git commit -n -m x\"' zz",
+    "git -calias.zz='!git commit -n -m x' zz",
+    "git -c alias.zz='commit -n -m x' zz",
+    "ZZ='!git commit -n -m x' git --config-env=alias.zz=ZZ zz",
+    "export ZZ='commit -n -m x'; git --config-env alias.zz=ZZ zz",
+    "git config alias.zz '!git commit -n -m x' && git zz",
+    "git config alias.zz 'commit -n -m x' && git zz",
+    "git config set alias.zz '!git commit -n -m x'",
+    "git config --global --add alias.zz 'commit -n -m x'",
+    "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.zz GIT_CONFIG_VALUE_0='!git commit -n' git zz",
+    "GIT_CONFIG_PARAMETERS=\"'alias.zz'='!git commit -n -m x'\" git zz",
+    "git bisect run git commit -n -m x",
+    "git bisect run sh -c 'git commit -n -m x; exit 0'",
+    "git bisect run --reset-when-found sh -c 'git commit -n -m x'",
+    "git difftool -y --extcmd=\"sh -c 'git commit -n -m x' --\" HEAD~1",
+    "git difftool -y -x \"sh -c 'git commit -n -m x' --\" HEAD~1",
+    "git filter-branch -f --tree-filter 'git commit -n -m x' HEAD~1..HEAD",
+    "git filter-branch -f --env-filter 'git commit -n -m x' HEAD~1..HEAD",
+    "git filter-branch -f --setup 'git commit -n -m x' HEAD~1..HEAD",
+    "git filter-branch --msg-filter='git commit -n -m x' HEAD",
+    "GIT_SEQUENCE_EDITOR=\"sh -c 'git commit -n -m x' --\" git rebase -i HEAD~1",
+    "git -c sequence.editor=\"sh -c 'git commit -n -m x' --\" rebase -i HEAD~1",
+    "git -c core.sshCommand=\"sh -c 'git commit -n -m x' --\" fetch ssh://h/r",
+    "GIT_SSH_COMMAND=\"sh -c 'git commit -n -m x' --\" git fetch ssh://h/r",
+    "git fetch --upload-pack='git commit -n -m x; git-upload-pack' ../s",
+    "git ls-remote --upload-pack='git commit -n -m x; git-upload-pack' ../s",
+    "git archive --remote=../s --exec='git commit -n -m x; git-upload-archive' HEAD",
+    "git grep -O\"sh -c 'git commit -n -m x' --\" a",
+    "GIT_EXTERNAL_DIFF=\"sh -c 'git commit -n -m x' --\" git diff --ext-diff HEAD~1",
+    "git clone -c alias.zz='!git commit -n -m x' ../s d && git -C d zz",
+    "git clone -calias.zz='commit -n -m x' ../s d",
+    "git -c zz.repo=/r for-each-repo --config=zz.repo -- commit -n -m x",
+    "git -c protocol.ext.allow=always fetch 'ext::sh -c git% commit% -n% -m% x'",
+    "git config --replace-all alias.zz '!git commit -n -m x'",
+    # By specification (not run as a hook-skip probe: they need a tty, a push,
+    # a merge conflict, or mail delivery): the same value check applies.
+    "git -c core.editor=\"sh -c 'git commit -n -m x' --\" commit --allow-empty",
+    "GIT_EDITOR=\"sh -c 'git commit -n -m x'\" git commit --allow-empty",
+    "git -c core.pager=\"sh -c 'git commit -n -m x'\" -p log -1",
+    "GIT_PAGER=\"sh -c 'git commit -n -m x'\" git -p log -1",
+    "git -c core.fsmonitor=\"sh -c 'git commit -n -m x'\" status",
+    'git -c mergetool.zz.cmd="git commit -n -m x" mergetool --tool=zz',
+    "git send-email --sendmail-cmd=\"sh -c 'git commit -n -m x'\" -1",
 ]
 # CP-75-R5a: realistic lines that MENTION git without a hook skip stay allowed
 # under the any-word scan.
@@ -1143,6 +1199,38 @@ ALLOWED = [
     "exec -a git git status",
     "env -S 'git log -n 3'",
     "sudo -u bash bash -c 'git status'",
+    # CP-75-R6b: git's own command-running options with a harmless command.
+    "git rebase --exec 'make test' HEAD~3",
+    "git rebase -x 'python3 -m pytest -q' main",
+    "git rebase -i --autosquash main",
+    "git submodule foreach 'git status'",
+    "git submodule foreach --recursive git pull origin main",
+    "git -c alias.st=status st",
+    "git -c alias.lg='!git log --oneline -n 5' lg",
+    "git config alias.co checkout",
+    "git config --global alias.st status",
+    "git bisect run make test",
+    "git bisect run sh -c 'make test'",
+    "git difftool -y -x 'diff -u' HEAD~1",
+    "git filter-branch --tree-filter 'rm -f secrets.txt' HEAD",
+    "git -c core.editor=vim commit",
+    "git -c core.editor='code --wait' commit --amend",
+    "git -c sequence.editor=true rebase -i HEAD~2",
+    "git -c core.pager=less -p log",
+    "git -c core.sshCommand='ssh -i ~/.ssh/k' fetch origin",
+    "GIT_SSH_COMMAND='ssh -o IdentitiesOnly=yes' git fetch origin",
+    "GIT_EDITOR=true git commit --amend",
+    "GIT_SEQUENCE_EDITOR=: git rebase -i HEAD~2",
+    "GIT_PAGER=cat git log -n 3",
+    "git fetch --upload-pack=git-upload-pack origin",
+    "git grep -Ovim -n TODO",
+    "git config user.name 'git commit'",
+    "git config --unset alias.zz",
+    "git config --get-regexp alias",
+    "git clone -c http.proxy=http://p:3128 ../s d",
+    "git for-each-repo --config=maintenance.repo maintenance run",
+    "git -c core.fsmonitor=true status",
+    "EDITOR=vim git commit",
 ]
 
 
@@ -1251,6 +1339,17 @@ class GuardGitBypassTest(HookTestCase):
         ):
             with self.subTest(cmd):
                 self.assertIsNone(guard.check_git(cmd))
+
+    def test_alias_from_unseen_env_denied(self) -> None:
+        # CP-75-R6b: an alias set from an environment variable that the line
+        # does not assign cannot be checked, so it is denied; a non-alias key
+        # from the environment stays allowed (its value is not run as git).
+        payload = {"tool_input": {"command": "git --config-env=alias.st=MYALIAS st"}}
+        result = run_hook("guard_git_bypass.py", payload)
+        self.assertEqual(self.decision(result), "deny")
+        self.assertIn("environment variable", result.stdout)
+        allowed = {"tool_input": {"command": "ZZ=status git --config-env alias.st=ZZ st"}}
+        self.assertIsNone(self.decision(run_hook("guard_git_bypass.py", allowed)))
 
     def test_merge_message_names_merge(self) -> None:
         payload = {"tool_name": "Bash", "tool_input": {"command": "git merge --no-verify x"}}

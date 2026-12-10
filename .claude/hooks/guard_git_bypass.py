@@ -38,6 +38,23 @@ does before splitting words (a continuation inside `hooksPath` hides nothing).
    than MAX_SCRIPT_CHECKS nested checks, each script and each find -exec
    slice counting, on one line) is denied.
 
+   Commands git runs itself are checked the same way, as a class: the
+   value of every git option that takes a command (rebase --exec / -x,
+   difftool --extcmd / -x, filter-branch --setup and every --*-filter,
+   --upload-pack, --receive-pack / push --exec, archive --exec, grep -O,
+   send-email --*-cmd), the command of `submodule foreach` and `bisect run`,
+   the git command `for-each-repo` runs, an `ext::` URL, and EVERY config
+   value set on the line (global -c / --config-env, `clone -c`, `git config
+   <key> <value>`, GIT_CONFIG_KEY_n/VALUE_n, GIT_CONFIG_PARAMETERS): an
+   alias body as a shell command when it starts with `!`, else as git
+   arguments; any other value as a shell command, which covers every key
+   whose value git runs (core.editor, sequence.editor, core.pager,
+   core.sshCommand, core.fsmonitor, diff.external, *.cmd, ...) with no list
+   to miss one. The values of GIT_EDITOR, GIT_SEQUENCE_EDITOR, GIT_PAGER,
+   GIT_SSH(_COMMAND), GIT_EXTERNAL_DIFF and the like are checked as shell
+   commands too. An alias taken from an environment variable the line does
+   not assign is denied. Each counts against the nesting budget.
+
 2. core.hooksPath (text rules instead of a full git/env/config parser).
    a. Deny any line whose text (quotes, backslashes and `$` removed, lowercased)
       mentions `hookspath`, `include.path`, `includeif.` or an `[include`
@@ -57,7 +74,8 @@ does before splitting words (a continuation inside `hooksPath` hides nothing).
 
 Commands built at runtime (variables, base64, an eval or `bash -c` string
 assembled from variables, aliases, script FILES such as `bash x.sh`) are
-invisible to a text guard: this catches honest mistakes, not deliberate
+invisible to a text guard (an alias set in a config FILE, not on the
+line, included): this catches honest mistakes, not deliberate
 evasion. Fails open on any internal error.
 """
 
@@ -388,6 +406,68 @@ CONFIG_OPTS_WITH_VALUE = {"-f", "--file", "--blob", "-t", "--type", "--default",
 PROTECTED_SECTIONS = ("core", "include", "includeif")
 MIN_ACTION_PREFIX = 2
 
+# Options with which a git subcommand runs a command string it is given
+# (verified on git 2.56.1): subcommand -> (long options, short options). The
+# value is checked as a shell script. A long option also matches a prefix of
+# MIN_GIT_PREFIX+ characters (git's parse-options accepts an unambiguous one;
+# filter-branch, a shell script, takes only full names, so a prefix there
+# just over-reads).
+GIT_EXEC_OPTIONS: dict[str, tuple[tuple[str, ...], str]] = {
+    "rebase": (("exec",), "x"),
+    "difftool": (("extcmd",), "x"),
+    "fetch": (("upload-pack",), ""),
+    "pull": (("upload-pack",), ""),
+    "clone": (("upload-pack",), "u"),
+    "ls-remote": (("upload-pack", "exec"), ""),
+    "push": (("receive-pack", "exec"), ""),
+    "archive": (("exec",), ""),
+    "grep": (("open-files-in-pager",), "O"),
+    "send-email": (("sendmail-cmd", "to-cmd", "cc-cmd", "header-cmd", "smtp-server"), ""),
+    "filter-branch": (
+        (
+            "setup",
+            "env-filter",
+            "tree-filter",
+            "index-filter",
+            "parent-filter",
+            "msg-filter",
+            "commit-filter",
+            "tag-name-filter",
+        ),
+        "",
+    ),
+}
+MIN_GIT_PREFIX = 2
+# Long options whose value may only be attached (`--open-files-in-pager=vim`).
+GIT_LONG_ATTACHED = {"open-files-in-pager"}
+# Short options of those subcommands that take a value (the rest of the
+# cluster or the next token), so a cluster such as `-ix` or `-s ours` is read
+# right; an option that only takes an attached value (`-S<key>`, `-O<pager>`)
+# ends the cluster.
+GIT_SHORT_WITH_VALUE = {"rebase": "sXCx", "difftool": "tx", "clone": "obcju", "grep": "efmABC"}
+GIT_SHORT_ATTACHED = {"rebase": "S", "grep": "O"}
+# Subcommands that take a git command (alias body style) as their operands.
+FOREACH_SKIP = {"--recursive", "--quiet", "-q", "--"}
+# Environment variables whose value git (or ssh) runs as a shell command.
+EXEC_ENV = {
+    "GIT_EDITOR",
+    "GIT_SEQUENCE_EDITOR",
+    "GIT_PAGER",
+    "GIT_SSH",
+    "GIT_SSH_COMMAND",
+    "GIT_EXTERNAL_DIFF",
+    "GIT_ASKPASS",
+    "SSH_ASKPASS",
+    "GIT_PROXY_COMMAND",
+    "EDITOR",
+    "VISUAL",
+    "PAGER",
+}
+ASSIGNMENT = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)=(.*)", re.DOTALL)
+CONFIG_VALUE_ENV = re.compile(r"GIT_CONFIG_VALUE_(\d+)")
+# `git config` flags under which positionals are not a key and a value to set.
+CONFIG_NO_SET_ACTIONS = {"unset", "unset-all", "unset-regexp", "rename-section", "remove-section"}
+
 REASON_VERIFY = (
     "Blocked: `{cmd}` with {flag} skips this repo's git hooks. The hooks in .githooks/ "
     "(pre-commit, commit-msg, pre-push with the full local gate) are the local gate for "
@@ -414,6 +494,12 @@ REASON_NESTED = (
     f"deeper than {MAX_SCRIPT_DEPTH} levels or more than {MAX_SCRIPT_CHECKS} times, so "
     "this guard cannot tell whether they skip or rewire this repo's git hooks, the local "
     "gate for every commit and push. Run the inner command directly."
+)
+REASON_ALIAS_ENV = (
+    "Blocked: this git command sets an alias from an environment variable "
+    "(`--config-env alias.<name>=<VAR>`) whose value is not on this command line, so "
+    "this guard cannot tell whether the alias skips this repo's git hooks, the local "
+    "gate for every commit and push. Spell the alias out (`git -c alias.<name>=...`)."
 )
 # Subcommands whose --no-verify (or an abbreviation) skips hooks. For push,
 # merge and pull a -n is --dry-run / --no-stat, never a hook skip.
@@ -651,7 +737,7 @@ def any_word_starts(names: list[str], wanted: set[str] | None) -> list[int]:
     return [j for j, name in enumerate(names) if name in wanted]
 
 
-def git_invocations(cmd: list[str]) -> list[tuple[str, list[str], list[str]]]:
+def git_invocations(cmd: list[str]) -> list[tuple[str, list[str], list[Setting]]]:
     """Every git command CMD may run, as (subcommand, its args, the config keys it sets).
 
     The parsed command word (see candidate_starts), plus every word in CMD
@@ -665,11 +751,16 @@ def git_invocations(cmd: list[str]) -> list[tuple[str, list[str], list[str]]]:
     return [f for f in found if f is not None]
 
 
-def git_at(cmd: list[str], names: list[str], i: int) -> tuple[str, list[str], list[str]] | None:
-    """For a git command word at CMD[i] return (subcommand, its args, the config keys it sets).
+Setting = tuple[str, str, bool]
 
-    The config keys come from the global options `-c key[=value]`,
-    `-ckey=value` and `--config-env[=]key=ENV`. None for anything but git.
+
+def git_at(cmd: list[str], names: list[str], i: int) -> tuple[str, list[str], list[Setting]] | None:
+    """For a git command word at CMD[i] return (subcommand, its args, the config it sets).
+
+    The config settings come from the global options `-c key[=value]`,
+    `-ckey=value` and `--config-env[=]key=ENV`, as (key, value, from_env):
+    for --config-env the value is the NAME of the environment variable. None
+    for anything but git.
     """
     if i >= len(cmd):
         return None
@@ -678,23 +769,28 @@ def git_at(cmd: list[str], names: list[str], i: int) -> tuple[str, list[str], li
     if names[i] != "git":
         return None
     i += 1
-    keys: list[str] = []
+    keys: list[Setting] = []
     while i < len(cmd):
         j = skip_redirect(cmd, i)
         if j != i:
             i = j
         elif cmd[i].startswith("-"):
-            key = config_option_key(cmd[i], cmd[i + 1] if i + 1 < len(cmd) else "")
-            if key is not None:
-                keys.append(key)
+            setting = config_option(cmd[i], cmd[i + 1] if i + 1 < len(cmd) else "")
+            if setting is not None:
+                keys.append(setting)
             i += 2 if cmd[i] in GIT_OPTS_WITH_VALUE else 1
         else:
             break
     return (cmd[i], cmd[i + 1 :], keys) if i < len(cmd) else ("", [], keys)
 
 
-def config_option_key(tok: str, nxt: str) -> str | None:
-    """The config key git global option TOK (value NXT when separate) sets, else None."""
+def config_option(tok: str, nxt: str) -> Setting | None:
+    """(key, value, from_env) git global option TOK (value NXT when separate) sets, else None.
+
+    `-c key` with no `=` sets the key to true (value ""). For --config-env the
+    value is the environment variable name and from_env is True.
+    """
+    from_env = tok == "--config-env" or tok.startswith("--config-env=")
     if tok in {"-c", "--config-env"}:
         value = nxt
     elif tok.startswith("--config-env="):
@@ -703,7 +799,8 @@ def config_option_key(tok: str, nxt: str) -> str | None:
         value = tok[len("-c") :]
     else:
         return None
-    return value.split("=", 1)[0]
+    key, _, val = value.partition("=")
+    return key, val, from_env
 
 
 def is_hooks_key(key: str) -> bool:
@@ -958,6 +1055,217 @@ def runner_scripts(cmd: list[str], names: list[str], i: int) -> tuple[list[str],
     return [], []
 
 
+class AliasFromEnv(Exception):  # noqa: N818 - a signal, not an error condition
+    """An alias is set from an environment variable whose value is not on the line."""
+
+
+def config_value_script(key: str, value: str) -> str:
+    """The shell text a config KEY set to VALUE can run, for checking.
+
+    An alias runs its body: `!cmd` as a shell command, anything else as git
+    arguments (`alias.c=commit -n` makes `git c` a `git commit -n`). Any
+    other value is checked as a shell command as it stands: the keys whose
+    value git runs (core.editor, sequence.editor, core.pager, pager.<cmd>,
+    core.sshCommand, core.fsmonitor, core.askPass, diff.external,
+    difftool.<tool>.cmd, mergetool.<tool>.cmd, filter.<driver>.*,
+    credential.helper, gpg.program, sendemail.*cmd, ...) are covered without
+    a list that could miss one, and a value that runs no hook-skipping git
+    (`vim`, `less`, a name or an e-mail address) passes.
+    """
+    if key.lower().startswith("alias."):
+        return value[1:] if value.startswith("!") else f"git {value}"
+    return value
+
+
+def config_set_pairs(args: list[str]) -> list[tuple[str, str]]:
+    """The (key, value) a `git config ARGS` call sets, else empty (a read or unset)."""
+    sub = args[0].lower() if args and not args[0].startswith("-") else ""
+    if sub in CONFIG_READ_SUBCOMMANDS or (sub in CONFIG_WRITE_SUBCOMMANDS and sub != "set"):
+        return []
+    if sub == "set":
+        args = args[1:]
+    positional: list[str] = []
+    i = 0
+    while i < len(args):
+        tok = args[i]
+        i += 1
+        if tok in CONFIG_OPTS_WITH_VALUE:
+            i += 1
+        elif tok.startswith("--get") or tok in {"-l", "--list"}:
+            return []
+        elif tok.startswith("--"):
+            if config_action(tok) in CONFIG_NO_SET_ACTIONS | CONFIG_ALWAYS_DENY:
+                return []
+        elif tok.startswith("-") and len(tok) > 1:
+            continue
+        else:
+            positional.append(tok)
+    return [(positional[0], positional[1])] if len(positional) > 1 else []
+
+
+def git_long_value(tok: str, nxt: str | None, names: tuple[str, ...]) -> str | None:
+    """The value of long option TOK (next token NXT) when it is one of NAMES, else None.
+
+    `--name=value` or `--name value`; a prefix of MIN_GIT_PREFIX+ characters
+    that selects exactly one of NAMES counts as that name.
+    """
+    body, eq, attached = tok[2:].partition("=")
+    if body not in names:
+        hits = [n for n in names if n.startswith(body)]
+        if len(body) < MIN_GIT_PREFIX or len(hits) != 1:
+            return None
+    if eq:
+        return attached
+    full = body if body in names else hits[0]
+    return None if full in GIT_LONG_ATTACHED else nxt
+
+
+def git_short_value(sub: str, tok: str, nxt: str | None, letters: str) -> str | None:
+    """The value of a short option in LETTERS inside cluster TOK of `git SUB`, else None."""
+    with_value = GIT_SHORT_WITH_VALUE.get(sub, "")
+    attached = GIT_SHORT_ATTACHED.get(sub, "")
+    body = tok[1:]
+    for pos, ch in enumerate(body):
+        rest = body[pos + 1 :]
+        if ch in letters:
+            if ch in attached:
+                return rest
+            return rest or nxt
+        if ch in with_value or ch in attached:
+            return None
+    return None
+
+
+def git_option_scripts(sub: str, args: list[str]) -> list[str]:
+    """The command strings `git SUB ARGS` runs through GIT_EXEC_OPTIONS options."""
+    longs, shorts = GIT_EXEC_OPTIONS.get(sub, ((), ""))
+    scripts: list[str] = []
+    for k, tok in enumerate(args):
+        nxt = args[k + 1] if k + 1 < len(args) else None
+        if tok == "--":
+            break
+        if tok.startswith("--") and longs:
+            value = git_long_value(tok, nxt, longs)
+        elif tok.startswith("-") and len(tok) > 1 and shorts:
+            value = git_short_value(sub, tok, nxt, shorts)
+        else:
+            value = None
+        if value:
+            scripts.append(value)
+    return scripts
+
+
+def operands_after(args: list[str], word: str, skip: set[str]) -> list[str] | None:
+    """The tokens after WORD in ARGS with leading SKIP options dropped, else None."""
+    if word not in args:
+        return None
+    rest = args[args.index(word) + 1 :]
+    while rest and (rest[0] in skip or rest[0].startswith("--reset-when-found")):
+        rest = rest[1:]
+    return rest
+
+
+def git_runs(sub: str, args: list[str], settings: list[Setting], env: dict[str, str]) -> list[str]:
+    """Every command string one git invocation runs itself, as shell text to check.
+
+    The value of a command-running option (GIT_EXEC_OPTIONS: rebase --exec,
+    difftool --extcmd, filter-branch --*-filter, --upload-pack, ...), the
+    command of `submodule foreach` and `bisect run`, the git command
+    `for-each-repo` runs, an `ext::` URL's command, and every config value
+    the invocation sets (global -c / --config-env, `clone -c`, `git config
+    <key> <value>`), read by config_value_script. A --config-env value is
+    looked up in ENV (assignments on the same line); an alias whose value is
+    not there raises AliasFromEnv.
+    """
+    scripts = git_option_scripts(sub, args)
+    foreach = operands_after(args, "foreach", FOREACH_SKIP) if sub == "submodule" else None
+    if foreach:
+        scripts.append(" ".join(foreach))
+    if sub == "bisect" and args[:1] == ["run"]:
+        scripts.append(" ".join(operands_after(args, "run", {"--"}) or []))
+    if sub == "for-each-repo":
+        rest = [a for a in args if not a.startswith("--config")]
+        if "--config" in args:
+            rest = args[args.index("--config") + 2 :]
+        scripts.append("git " + " ".join(a for a in rest if a != "--"))
+    # ext::<command> runs the command (with protocol.ext.allow=always).
+    scripts.extend(a[len("ext::") :].replace("% ", " ") for a in args if a.startswith("ext::"))
+    pairs = invocation_config(sub, args, settings, env)
+    scripts.extend(config_value_script(k, v) for k, v in pairs)
+    return [s for s in scripts if s.strip()]
+
+
+def invocation_config(
+    sub: str, args: list[str], settings: list[Setting], env: dict[str, str]
+) -> list[tuple[str, str]]:
+    """Every (key, value) config pair one git invocation sets (see git_runs)."""
+    pairs: list[tuple[str, str]] = []
+    for key, value, from_env in settings:
+        if not from_env:
+            pairs.append((key, value))
+        elif value in env:
+            pairs.append((key, env[value]))
+        elif key.lower().startswith("alias."):
+            raise AliasFromEnv(key)
+    if sub == "config":
+        pairs.extend(config_set_pairs([a for a in args if a != "--"]))
+    if sub == "clone":  # clone -c / --config sets config in the new repository
+        for k, tok in enumerate(args):
+            nxt = args[k + 1] if k + 1 < len(args) else ""
+            value = nxt if tok in {"-c", "--config"} else None
+            if tok.startswith("--config="):
+                value = tok[len("--config=") :]
+            elif tok.startswith("-c") and len(tok) > len("-c") and not tok.startswith("--"):
+                value = tok[len("-c") :]
+            if value is not None:
+                key, _, val = value.partition("=")
+                pairs.append((key, val))
+    return pairs
+
+
+def line_env(commands: list[list[str]]) -> dict[str, str]:
+    """NAME -> VALUE for every NAME=VALUE word on the line (prefix, export, env, ...)."""
+    env: dict[str, str] = {}
+    for cmd in commands:
+        for tok in unquote_dollar(cmd):
+            m = ASSIGNMENT.fullmatch(tok)
+            if m:
+                env[m.group(1)] = m.group(2)
+    return env
+
+
+def env_scripts(env: dict[str, str]) -> list[str]:
+    """Shell text the environment assignments ENV make git run, for checking.
+
+    EXEC_ENV values (GIT_EDITOR, GIT_SEQUENCE_EDITOR, GIT_SSH_COMMAND, ...),
+    each GIT_CONFIG_VALUE_<n> read as the value of GIT_CONFIG_KEY_<n>, and
+    each `'key'='value'` pair in GIT_CONFIG_PARAMETERS.
+    """
+    scripts = [v for k, v in env.items() if k in EXEC_ENV]
+    for name, value in env.items():
+        m = CONFIG_VALUE_ENV.fullmatch(name)
+        if m:
+            scripts.append(config_value_script(env.get(f"GIT_CONFIG_KEY_{m.group(1)}", ""), value))
+    params = env.get("GIT_CONFIG_PARAMETERS")
+    if params:
+        try:
+            words = shlex.split(params)
+        except ValueError:
+            words = params.split()
+        for word in words:
+            key, _, value = word.partition("=")
+            scripts.append(config_value_script(key, value))
+    return [s for s in scripts if s.strip()]
+
+
+def git_scripts(cmd: list[str], env: dict[str, str]) -> list[str]:
+    """Every command string the git invocations in CMD run themselves (see git_runs)."""
+    scripts: list[str] = []
+    for sub, args, settings in git_invocations(unquote_dollar(cmd)):
+        scripts.extend(git_runs(sub.lower(), args, settings, env))
+    return scripts
+
+
 def check(line: str, depth: int = 0, budget: list[int] | None = None) -> str | None:
     """Return a deny reason for the shell LINE, or None to allow it.
 
@@ -977,19 +1285,31 @@ def check(line: str, depth: int = 0, budget: list[int] | None = None) -> str | N
     if mentions_hookspath(line, commands):
         return REASON_HOOKSPATH
     pending = all_commands(line, commands)
-    for cmd in pending:  # grows while iterating: find -exec slices are appended
+    env = line_env(pending)
+    reason = check_scripts(env_scripts(env), depth, budget)
+    # `pending` grows while iterating: find -exec slices are appended.
+    for cmd in pending if reason is None else []:
         scripts, runs = nested_scripts(cmd)
+        try:
+            scripts = [*scripts, *git_scripts(cmd, env)]
+        except AliasFromEnv:
+            return REASON_ALIAS_ENV
         # Each find -exec slice is a nested check too: a chain of them
         # (`find -exec find -exec ...`) would otherwise grow without bound.
         budget[0] -= len(runs)
         if budget[0] < 0:
             return REASON_NESTED
         pending.extend(runs)
-        for script in scripts:
-            reason = check(script, depth + 1, budget)
-            if reason:
-                return reason
-        reason = check_git(cmd)
+        reason = check_scripts(scripts, depth, budget) or check_git(cmd)
+        if reason:
+            break
+    return reason
+
+
+def check_scripts(scripts: list[str], depth: int, budget: list[int]) -> str | None:
+    """The first deny reason among SCRIPTS, each checked one level deeper, else None."""
+    for script in scripts:
+        reason = check(script, depth + 1, budget)
         if reason:
             return reason
     return None
@@ -1004,11 +1324,11 @@ def check_git(cmd: list[str]) -> str | None:
     return None
 
 
-def check_invocation(sub: str, args: list[str], keys: list[str]) -> str | None:
-    """Rules 1 and 3 for one git invocation: subcommand SUB, ARGS, config KEYS it sets."""
+def check_invocation(sub: str, args: list[str], settings: list[Setting]) -> str | None:
+    """Rules 1 and 3 for one git invocation: subcommand SUB, ARGS, config SETTINGS it sets."""
     # Defense in depth for rule 2a: a `-c` / `--config-env` that sets
     # core.hooksPath or an include is denied from the tokens too.
-    if any(is_hooks_key(k) for k in keys):
+    if any(is_hooks_key(k) for k, _, _ in settings):
         return REASON_HOOKSPATH
     if sub == "config":
         # git config accepts `--` before its positionals (`--remove-section -- core`):
