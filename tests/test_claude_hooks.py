@@ -445,7 +445,15 @@ DENIED = [
     "$'git' commit -n -m x",
     "git push $'--no-verify' origin HEAD",
     "git config $'--remove-section' core",
+    # CG3-6: git global options that take a separate value (git 2.56.1).
+    "git --attr-source HEAD commit -n -m x",
+    "git --shallow-file x commit -n -m x",
+    "git --attr-source HEAD push --no-verify origin HEAD",
+    "git --shallow-file x config --remove-section core",
     # Already denied, and real bypasses: kept as regression rows.
+    "NULLV=/dev/null git --config-env=core.hooksPath=NULLV commit -m x",
+    "NULLV=/dev/null git --config-env core.hooksPath=NULLV commit -m x",
+    "git --attr-source=HEAD commit -n -m x",
     "git commit -$'n' -m x",
     "(git commit -n -m x)",
     "time git commit -n -m x",
@@ -539,6 +547,9 @@ ALLOWED = [
     'git commit -m "$msg"',
     "git commit -F $HOME/msg.txt",
     "git push $remote HEAD",
+    # CG3-6: the value of --attr-source / --shallow-file is not the subcommand.
+    "git --attr-source commit log -n 3",
+    "git --shallow-file commit log -n 3",
 ]
 
 

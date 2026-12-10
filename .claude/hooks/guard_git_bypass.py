@@ -77,8 +77,21 @@ PUNCTUATION = ";&|()<>\n"
 # shlex returns a run of punctuation as one token (`;>`, `<(`, `)>&`); this
 # splits a run into shell operators, longest first.
 OPERATOR = re.compile(r"&&|\|\||;;|\|&|&>>?|<<<|<<|<>|>>|>\||[<>]&|[;&|()<>\n]")
-# git global options that consume the next token.
-GIT_OPTS_WITH_VALUE = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env"}
+# git global options that consume the next token. Checked against `git -h`
+# and by probing git 2.56.1: global options take no abbreviations, and of the ones
+# with a value only --exec-path requires the attached `=` form (bare
+# --exec-path prints the path and exits). --config-env sets config, so rule 2a
+# also scans its text.
+GIT_OPTS_WITH_VALUE = {
+    "-C",
+    "-c",
+    "--git-dir",
+    "--work-tree",
+    "--namespace",
+    "--config-env",
+    "--attr-source",
+    "--shallow-file",
+}
 # git commit options that consume the next token (when not given as --opt=value).
 COMMIT_LONG_WITH_VALUE = {
     "--message",
