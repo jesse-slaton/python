@@ -5,7 +5,7 @@
 # Steps (in order, every step runs; the gate exits non-zero if any failed):
 #   1. ruff check          -- lint (ruff version from .github/ci-requirements/lint.lock)
 #   2. ruff format --check -- formatting
-#   3. pre-commit          -- pre-commit run --all-files (gitleaks, typos, ...)
+#   3. pre-commit          -- pre-commit run --all-files (gitleaks, typos, check-chars, ...)
 #   4. pytest              -- update-catalog-fetcher suite + repo-level tests/, as the Test legs run
 #                             them; FAILS when 0 tests are collected (pytest exit 5)
 #   5. bandit              -- same args as CI (-c pyproject.toml -r . -ll)

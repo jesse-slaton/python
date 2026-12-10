@@ -38,4 +38,20 @@ repos:
         stages: [commit-msg]
         args: [feat, fix, docs, style, refactor, perf, test, build, ci, chore, revert]
 
+  # Local hooks. The checker is stdlib-only, so `language: system` needs nothing
+  # installed beyond python3 (CI runs it as its own `Characters` job).
+  - repo: local
+    hooks:
+      - id: check-chars
+        name: reject emoji and invisible characters
+        entry: python3 scripts/check_chars.py
+        language: system
+        pass_filenames: false
+        always_run: true
+      - id: check-chars-commit-msg
+        name: reject emoji and invisible characters in the commit message
+        entry: python3 scripts/check_chars.py --message
+        language: system
+        stages: [commit-msg]
+
   # Language hooks are added per repo below this line.

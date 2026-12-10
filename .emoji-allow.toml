@@ -1,0 +1,4 @@
+# Paths exempt from scripts/check_chars.py. ONLY vendored or third-party files and
+# test fixtures belong here; changing this list is a reviewed change.
+# Globs are repo-root relative: `*` stays within a path segment, `**` crosses them.
+exclude = []
