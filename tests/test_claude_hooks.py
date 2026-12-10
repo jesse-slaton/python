@@ -19,6 +19,7 @@ import time
 import unittest
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 REPO = Path(__file__).resolve().parents[1]
 HOOKS = REPO / ".claude" / "hooks"
@@ -73,6 +74,20 @@ def load_hook(name: str) -> Any:
     finally:
         sys.path.remove(str(HOOKS))
     return module
+
+
+def make_symlinks(case: unittest.TestCase, links: tuple[tuple[Path, Path, bool], ...]) -> None:
+    """Create each (link, target, target is a directory) symlink, or skip CASE.
+
+    Windows without the symlink privilege (or Developer Mode) raises OSError,
+    and a platform without symlinks NotImplementedError: the test is skipped
+    then, naming the cause. Any other error is a real failure and propagates.
+    """
+    for link, target, is_dir in links:
+        try:
+            link.symlink_to(target, target_is_directory=is_dir)
+        except (OSError, NotImplementedError) as exc:
+            case.skipTest(f"symlinks are unavailable here ({type(exc).__name__}: {exc})")
 
 
 class HookTestCase(unittest.TestCase):
@@ -244,12 +259,17 @@ class GuardCiLocksTest(HookTestCase):
             for family in ("ci-requirements", "ci-tools"):
                 (repo / ".github" / family).mkdir(parents=True)
                 (repo / ".github" / family / "lint.lock").write_text("x")
-            (repo / "req-alias").symlink_to(repo / ".github" / "ci-requirements")
-            (repo / "tools-alias").symlink_to(repo / ".github" / "ci-tools")
-            (repo / "gh-alias").symlink_to(repo / ".github")
-            (repo / "lock-link.txt").symlink_to(repo / ".github" / "ci-tools" / "lint.lock")
-            (Path(tmp) / "checkout-link").symlink_to(repo)
-            (repo / "dangling").symlink_to(repo / "scripts-missing")
+            make_symlinks(
+                self,
+                (
+                    (repo / "req-alias", repo / ".github" / "ci-requirements", True),
+                    (repo / "tools-alias", repo / ".github" / "ci-tools", True),
+                    (repo / "gh-alias", repo / ".github", True),
+                    (repo / "lock-link.txt", repo / ".github" / "ci-tools" / "lint.lock", False),
+                    (Path(tmp) / "checkout-link", repo, True),
+                    (repo / "dangling", repo / "scripts-missing", True),
+                ),
+            )
             cases = (
                 ("Edit", {"file_path": "req-alias/lint.lock"}, "Edit the matching .in"),
                 ("Edit", {"file_path": f"{repo}/req-alias/lint.lock"}, "Edit the matching .in"),
@@ -358,6 +378,40 @@ class GuardCiLocksTest(HookTestCase):
                 result = run_hook("guard_ci_locks.py", payload)
                 self.assertIsNone(self.decision(result))
                 self.assertEqual(result.stdout + result.stderr, "")
+
+    def test_symlink_fixture_skips_only_when_symlinks_are_unavailable(self) -> None:
+        # CR-75-R7h: a missing symlink privilege (OSError, as on Windows) or no
+        # symlink support (NotImplementedError) skips; any other error stays
+        # visible; directory links are created with target_is_directory=True.
+        # A throwaway case receives the skip, so this test itself keeps running.
+        probe = unittest.TestCase()
+        link, target = Path("l"), Path("t")
+        for exc in (OSError("A required privilege is not held"), NotImplementedError()):
+            with (
+                self.subTest(exc=type(exc).__name__),
+                mock.patch.object(Path, "symlink_to", side_effect=exc),
+                self.assertRaises(unittest.SkipTest),
+            ):
+                make_symlinks(probe, ((link, target, True),))
+        for exc in (ValueError("bad"), TypeError("bad")):
+            with mock.patch.object(Path, "symlink_to", side_effect=exc):
+                try:
+                    make_symlinks(probe, ((link, target, True),))
+                except unittest.SkipTest:
+                    self.fail(f"{type(exc).__name__} was skipped, not raised")
+                except type(exc):
+                    pass
+                else:
+                    self.fail(f"{type(exc).__name__} was swallowed")
+        with mock.patch.object(Path, "symlink_to") as made:
+            make_symlinks(probe, ((link, target, True), (link, target, False)))
+        self.assertEqual(
+            made.call_args_list,
+            [
+                mock.call(target, target_is_directory=True),
+                mock.call(target, target_is_directory=False),
+            ],
+        )
 
     def test_fails_open(self) -> None:
         for payload in ("not json", "[]", {"tool_input": "oops"}, {}):
