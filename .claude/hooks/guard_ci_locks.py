@@ -33,20 +33,29 @@ REASON_TOOLS = (
 )
 
 
-def is_ci_lock(path: str, cwd: str = "") -> bool:
-    """True when PATH names <anything>/.github/ci-requirements|ci-tools/<x>.lock.
+def lock_family(path: str, cwd: str = "") -> str | None:
+    """The lock directory ("ci-requirements" / "ci-tools") PATH names, else None.
 
-    PATH is resolved against CWD when relative and normalized (so `..` segments
-    cannot hide a lock); the directory names and extension match case-insensitively
-    (macOS default filesystems are case-insensitive).
+    Matches <anything>/.github/ci-requirements|ci-tools/<x>.lock. PATH is resolved
+    against CWD when relative and normalized (so `..` segments cannot hide a lock),
+    and the family comes from that same resolved path; the directory names and
+    extension match case-insensitively (macOS default filesystems are
+    case-insensitive).
     """
     path = path.replace("\\", "/")
     if cwd and not PurePath(path).is_absolute():
         path = str(PurePath(cwd) / path)
     parts = tuple(p.lower() for p in PurePath(os.path.normpath(path)).parts)
     if len(parts) < 3:  # noqa: PLR2004 - .github, dir, file
-        return False
-    return (parts[-3], parts[-2]) in LOCK_DIRS and parts[-1].endswith(".lock")
+        return None
+    if (parts[-3], parts[-2]) in LOCK_DIRS and parts[-1].endswith(".lock"):
+        return parts[-2]
+    return None
+
+
+def is_ci_lock(path: str, cwd: str = "") -> bool:
+    """True when PATH (resolved against CWD) names a generated CI hash lock."""
+    return lock_family(path, cwd) is not None
 
 
 def main() -> int:
@@ -57,8 +66,10 @@ def main() -> int:
     args = tool_input(data)
     path = args.get("file_path") or args.get("notebook_path")
     cwd = data.get("cwd")
-    if isinstance(path, str) and is_ci_lock(path, cwd if isinstance(cwd, str) else ""):
-        family = PurePath(os.path.normpath(path.replace("\\", "/"))).parent.name.lower()
+    family = (
+        lock_family(path, cwd if isinstance(cwd, str) else "") if isinstance(path, str) else None
+    )
+    if family:
         reason = REASON_TOOLS if family == "ci-tools" else REASON_REQUIREMENTS
         deny(reason.format(path=path))
     return 0

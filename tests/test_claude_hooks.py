@@ -89,6 +89,21 @@ class GuardCiLocksTest(HookTestCase):
         self.assertIn("uv pip compile", tools.stdout)
         self.assertNotIn("Edit the matching .in", tools.stdout)
 
+    def test_reason_family_uses_cwd_resolved_path(self) -> None:
+        # CP-75-R2e: a relative path is resolved against cwd before the family is picked.
+        cases = (
+            ("lock-tools.lock", "/r/.github/ci-tools", "header comment"),
+            ("lint.lock", "/r/.github/ci-requirements", "Edit the matching .in"),
+            ("../ci-requirements/lint.lock", "/r/.github/ci-tools", "Edit the matching .in"),
+            ("../ci-tools/lock-tools.lock", "/r/.github/ci-requirements", "header comment"),
+        )
+        for path, cwd, expected in cases:
+            with self.subTest(path=path, cwd=cwd):
+                payload = {"tool_input": {"file_path": path}, "cwd": cwd}
+                result = run_hook("guard_ci_locks.py", payload)
+                self.assertEqual(self.decision(result), "deny")
+                self.assertIn(expected, result.stdout)
+
     def test_normalized_case_and_notebook_denied(self) -> None:
         cases = (
             ("NotebookEdit", "notebook_path", "/r/.github/ci-requirements/lint.lock", None),
