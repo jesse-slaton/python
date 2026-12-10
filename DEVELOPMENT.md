@@ -258,9 +258,11 @@ run each of your hooks there, once with the sentinel passing and once per
 failing exit status (1, 2, 3, 126, 127, 128, 130, 143 and 255); `pre-push` is run as a push to a
 remote named `origin` with two multi-ref inputs, one creating refs and naming no
 `main` branch at all, one updating three existing refs. Your directory is
-accepted only if every hook ran the sentinel with git's arguments and its exact
+accepted only if every hook ran the sentinel with git's arguments, its exact
 input (byte for byte; an empty stdin for `pre-commit` and `commit-msg`, as in
-git), and exited non-zero on every failure and zero on a pass; otherwise both
+git) and the working directory git uses (the worktree root; a hook that `cd`s
+elsewhere before handing off is refused, one that changes directory and returns
+is fine), and exited non-zero on every failure and zero on a pass; otherwise both
 scripts fail, name the hook and the reason, and change nothing. The probe tests that representative set of failing statuses, not every status from 1 to 255, so a hook that passes some other specific status through as 0 is not caught. The probe is behavioral, so it also cannot detect a global hook that skips
 delegation conditionally on the environment, on repository content (an env
 var, the staged files) or on arguments and refs the probe does not use (another

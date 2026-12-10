@@ -129,19 +129,25 @@ hookspath_run_bounded() {
 #   only for short pushes, or skips origin, is caught. DIR/HOOK delegates only
 #   if, every time, it ran the sentinel with git's arguments and git's stdin
 #   byte for byte (the ref list for pre-push, an empty stdin for pre-commit
-#   and commit-msg, as in real git) unchanged, and its own exit status
+#   and commit-msg, as in real git) unchanged, from the worktree root (the
+#   working directory git gives every hook, compared as physical paths), and
+#   its own exit status
 #   followed the sentinel's (0 on pass, non-zero on every failure). Each run
 #   is bounded by HOOKS_PROBE_TIMEOUT seconds (default 60); a run that does
 #   not finish in time is a refusal.
 # Arguments: $1 - absolute hooks directory; $2 - hook name (pre-commit,
 #   commit-msg or pre-push); $3 - sandbox directory.
 # Globals read: HOOKS_PROBE_TIMEOUT (validated by hookspath_delegates).
-# Globals set: none. Rewrites SANDBOX/{ran,out,rc,want,stdin,stdin.got,log}. Prints the
+# Globals set: none. Rewrites SANDBOX/{ran,out,rc,want,stdin,stdin.got,cwd,log}. Prints the
 #   reason for a failure on stderr.
 # Returns: 0 when DIR/HOOK delegates; 1 otherwise.
 hookspath_probe_one() {
     local dir="$1" h="$2" sb="$3" want_rc got stdin_data commit parent zero
     local -a args=() inputs=("")
+    local expect_cwd got_cwd
+    # Git runs every hook from the worktree root, so that is where the repo hook
+    # must end up. Both sides are physical paths (macOS /tmp is /private/tmp).
+    expect_cwd="$(cd "$sb/wt" && pwd -P)" || return 1
     if [ ! -x "$dir/$h" ]; then
         echo "  $dir/$h is missing or not executable, so git would run no $h hook at all" >&2
         return 1
@@ -176,7 +182,7 @@ refs/heads/main $commit refs/heads/main $parent"
         # to 255: a hook that passes some other specific status through as 0
         # is not caught.
         for want_rc in 0 1 2 3 126 127 128 130 143 255; do
-            rm -f "$sb/ran" "$sb/out" "$sb/stdin.got"
+            rm -f "$sb/ran" "$sb/out" "$sb/stdin.got" "$sb/cwd"
             printf '%s\n' "$want_rc" >"$sb/rc"
             # git gives pre-commit and commit-msg an empty stdin, so those
             # hooks get a zero-byte file; pre-push gets its ref list exactly.
@@ -209,6 +215,14 @@ refs/heads/main $commit refs/heads/main $parent"
             # the other hooks that is nothing, so injected input is caught.
             if ! cmp -s "$sb/want" "$sb/out" || ! cmp -s "$sb/stdin" "$sb/stdin.got"; then
                 echo "  $dir/$h ran the repository's $h hook with different arguments or input than git passed" >&2
+                return 1
+            fi
+            # git runs the hook from the worktree root; a global hook that
+            # changes directory before handing off would run the repo hook
+            # elsewhere.
+            got_cwd="$(cat "$sb/cwd" 2>/dev/null)"
+            if [ "$got_cwd" != "$expect_cwd" ]; then
+                echo "  $dir/$h changed directory before handing off: the repository's $h hook ran in '$got_cwd', not in the worktree root '$expect_cwd' where git runs it" >&2
                 return 1
             fi
         done
@@ -304,6 +318,7 @@ hookspath_delegates() {
 : >'$sbq/ran'
 for a in "\$@"; do printf 'args:%s\n' "\$a"; done >'$sbq/out'
 cat >'$sbq/stdin.got'
+pwd -P >'$sbq/cwd'
 exit "\$(cat '$sbq/rc')"
 EOF
             chmod +x "$sb/main/.git/hooks/$h"

@@ -166,6 +166,22 @@ r="$(git rev-parse --git-dir)/hooks/{name}"
 [ -x "$r" ] && exec "$r" "$@"
 exit 0
 """
+# Saves the shared hooks path, changes to /tmp, then hands off: the repo hook
+# would run from the wrong directory, so it must be refused.
+CHANGES_DIRECTORY = """#!/bin/sh
+repo_hooks="$(cd "$(git rev-parse --git-common-dir)" && pwd -P)/hooks"
+cd /tmp || exit 1
+exec "$repo_hooks/{name}" "$@"
+"""
+# Steps into a subdirectory and back before handing off: the repo hook runs
+# from the right directory, so it must be accepted.
+CD_AWAY_AND_BACK = """#!/bin/sh
+repo_hooks="$(git rev-parse --git-common-dir)/hooks"
+here="$(pwd -P)"
+cd "$(git rev-parse --git-dir)" || exit 1
+cd "$here" || exit 1
+exec "$repo_hooks/{name}" "$@"
+"""
 
 
 # A gortex-managed post-* hook, shaped like what `gortex githook install`
@@ -319,6 +335,9 @@ class InstallHooksTest(unittest.TestCase):
                 "pre-commit": HANDS_OFF_ON_EMPTY_STDIN,
                 "commit-msg": HANDS_OFF_ON_EMPTY_STDIN,
             },
+            "steps into another directory and back before handing off": dict.fromkeys(
+                HOOKS, CD_AWAY_AND_BACK
+            ),
             "maps every failing status to 1": {
                 "pre-commit": MAPS_FAILURE_TO_1,
                 "commit-msg": MAPS_FAILURE_TO_1,
@@ -609,6 +628,7 @@ class InstallHooksTest(unittest.TestCase):
             },
             "commit-msg drops its argument": {**chaining_bodies(), "commit-msg": DROPS_ARGS},
             "looks in --git-dir, not --git-common-dir": dict.fromkeys(HOOKS, USES_GIT_DIR),
+            "changes directory before handing off": dict.fromkeys(HOOKS, CHANGES_DIRECTORY),
         }
         for label, bodies in cases.items():
             with self.subTest(label):
@@ -623,6 +643,13 @@ class InstallHooksTest(unittest.TestCase):
                 result = self.check()
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("would bypass the shared hook shims", result.stderr)
+
+    def test_hook_that_changes_directory_is_refused_with_a_clear_reason(self) -> None:
+        self.set_global_hookspath(dict.fromkeys(HOOKS, CHANGES_DIRECTORY))
+        result = self.install()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("changed directory", result.stderr)
+        self.assertIn("pre-commit", result.stderr)
 
     def test_check_refuses_non_delegating_hookspath_after_install(self) -> None:
         self.assertEqual(self.install().returncode, 0)
