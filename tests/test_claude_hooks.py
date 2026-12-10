@@ -1183,6 +1183,15 @@ DENIED = [
     "git config core.bare true # --get",
     "eval 'git config core.bare true # --get'",
     "git config core.autocrlf input #--list",
+    # Legacy git config stops reading options at its first operand: each of
+    # these SET the key on git 2.56.1 (the --list row set core.bare to
+    # `--list`), so a trailing read flag does not make a read.
+    "git config core.bare true --get",
+    "git config core.bare true --get-all",
+    "git config core.bare --list",
+    "git config core.bare true -l",
+    "git config alias.zz 'commit -n' --get && git zz",
+    "git config core.bare -n",
     # CR-75-R7b: the argument vector is kept, and a real command is still read.
     "git bisect run sh -c 'git config core.bare true'",
     "git bisect run git commit -n -m x",
@@ -1311,6 +1320,9 @@ ALLOWED = [
     "git config -l core.bare x",
     "git config get core.bare",
     "git config list --global",
+    "git config -f x.cfg --get core.bare true",
+    "git config --file=x.cfg --get core.bare true",
+    "git config -z --get core.bare true",
     # CR-75-R7b: git quotes bisect run's argument vector, so the message is
     # one printf argument and no config write runs (git 2.56.1: core.bare
     # stayed false and the text was printed).

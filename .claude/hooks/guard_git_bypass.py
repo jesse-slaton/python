@@ -1041,6 +1041,11 @@ def config_rewires_hooks(args: list[str]) -> bool:
     while i < len(args):
         tok = args[i]
         i += 1
+        # Legacy `git config` reads every word after its first operand as an
+        # operand (git 2.56.1: `git config core.bare --list` sets core.bare
+        # to `--list`); an action flag there still counts (fails toward deny).
+        if positional and not sub and tok.startswith("-"):
+            positional.append(tok)
         if tok in CONFIG_OPTS_WITH_VALUE:
             i += 1
         elif tok.startswith("--"):
@@ -1063,24 +1068,33 @@ def config_rewires_hooks(args: list[str]) -> bool:
 
 
 def is_config_read(args: list[str]) -> bool:
-    """True when legacy `git config ARGS` holds an explicit read action.
+    """True when legacy `git config ARGS` holds an explicit read action BEFORE its operands.
 
     `--get`, `--get-all`, `--get-regexp`, `--get-urlmatch`, `--get-color`,
     `--get-colorbool` (every `--get*`, as git reads them), `--list` (or a 2+
     character prefix of it) and `-l` (alone or with `-z`; in `-fl` the `l` is
-    the value of `-f`, so it is not a read). A word that starts with `#`
-    may start a shell comment (`git config core.bare true # --get` is a
-    write), so the scan stops there.
+    the value of `-f`, so it is not a read). Legacy `git config` stops reading
+    options at its first operand (git 2.56.1: `git config core.bare true
+    --get` sets core.bare, and `git config core.bare --list` sets it to
+    `--list`), so the scan stops at the first operand, at `--`, and at a word
+    that starts with `#` (it may start a shell comment); the value of an
+    option that takes one (`-f FILE`) is not an operand.
     """
-    for tok in args:
-        if tok.startswith("#"):
+    i = 0
+    while i < len(args):
+        tok = args[i]
+        i += 1
+        if tok == "--" or tok.startswith("#") or not tok.startswith("-") or tok == "-":
             return False
+        if tok in CONFIG_OPTS_WITH_VALUE:
+            i += 1
+            continue
         body = tok[2:].split("=", 1)[0].lower() if tok.startswith("--") else None
         if body is not None and (
             body.startswith("get") or (len(body) >= MIN_ACTION_PREFIX and "list".startswith(body))
         ):
             return True
-        if body is None and tok.startswith("-") and "l" in tok and set(tok[1:]) <= {"l", "z"}:
+        if body is None and "l" in tok and set(tok[1:]) <= {"l", "z"}:
             return True
     return False
 
@@ -1286,10 +1300,12 @@ def config_set_pairs(args: list[str]) -> list[tuple[str, str]]:
     while i < len(args):
         tok = args[i]
         i += 1
-        if tok in CONFIG_OPTS_WITH_VALUE:
+        if positional and sub != "set":
+            positional.append(tok)  # legacy: every word after the first operand is one
+        elif tok in CONFIG_OPTS_WITH_VALUE:
             i += 1
-        elif tok.startswith("--get") or tok in {"-l", "--list"}:
-            return []
+        elif not positional and is_config_read([tok]):
+            return []  # an explicit read before the operands; after them git sets
         elif tok.startswith("--"):
             if config_action(tok) in CONFIG_NO_SET_ACTIONS | CONFIG_ALWAYS_DENY:
                 return []
