@@ -43,6 +43,14 @@ IGNORES_RESULT = """#!/bin/sh
 exit 0
 """
 NO_OP = "#!/bin/sh\nexit 0\n"
+# Passes on only exit statuses >= 2. The repo hooks fail with 1, so this lets
+# a failing repo hook through: must be refused.
+SWALLOWS_RC1 = """#!/bin/sh
+"$(git rev-parse --git-common-dir)/hooks/{name}" "$@"
+rc=$?
+[ "$rc" -ge 2 ] && exit "$rc"
+exit 0
+"""
 
 
 def make_hooks_dir(root: Path, bodies: dict[str, str]) -> Path:
@@ -171,6 +179,7 @@ class InstallHooksTest(unittest.TestCase):
             "ignores the repo hook's result": dict.fromkeys(HOOKS, IGNORES_RESULT),
             "pre-push missing": {"pre-commit": CHAIN, "commit-msg": CHAIN},
             "empty directory": {},
+            "swallows exit status 1": dict.fromkeys(HOOKS, SWALLOWS_RC1),
         }
         for label, bodies in cases.items():
             with self.subTest(label):

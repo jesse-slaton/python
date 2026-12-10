@@ -81,10 +81,11 @@ hookspath_resolve() {
 # hookspath_probe_one DIR HOOK SANDBOX
 #   Run DIR/HOOK the way git would, from the throwaway linked worktree
 #   SANDBOX/wt whose shared hooks directory holds a sentinel HOOK (written by
-#   hookspath_delegates), twice: once with the sentinel passing and once with
-#   it failing. DIR/HOOK delegates only if, both times, it ran the sentinel
-#   with git's arguments (and, for pre-push, git's stdin) unchanged, and its
-#   own exit status followed the sentinel's (0 on pass, non-zero on fail).
+#   hookspath_delegates), once with the sentinel passing and once per failing
+#   exit status (1 and 3). DIR/HOOK delegates only if, every time, it ran
+#   the sentinel with git's arguments (and, for pre-push, git's stdin)
+#   unchanged, and its own exit status followed the sentinel's (0 on pass,
+#   non-zero on every failure).
 # Arguments: $1 - absolute hooks directory; $2 - hook name (pre-commit,
 #   commit-msg or pre-push); $3 - sandbox directory.
 # Globals set: none. Rewrites SANDBOX/{ran,out,rc,want,log}. Prints the
@@ -108,7 +109,9 @@ hookspath_probe_one() {
         if [ "${#args[@]}" -gt 0 ]; then printf 'args:%s\n' "${args[@]}"; fi
         if [ -n "$stdin_data" ]; then printf 'stdin:%s\n' "$stdin_data"; fi
     } >"$sb/want"
-    for want_rc in 0 3; do
+    # 1 is how the repo hooks (and the pre-commit framework) fail, so a hook
+    # that passes on only some non-zero statuses must be caught on 1 too.
+    for want_rc in 0 1 3; do
         rm -f "$sb/ran" "$sb/out"
         printf '%s\n' "$want_rc" >"$sb/rc"
         got=0
