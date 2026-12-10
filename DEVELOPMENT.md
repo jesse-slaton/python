@@ -252,13 +252,15 @@ The scripts do not read the hook text to decide this. They PROBE it: in a
 throwaway repository (with a linked worktree, so the common dir differs from the
 worktree's git dir) they place a sentinel hook in the shared hooks directory and
 run each of your hooks there, once with the sentinel passing and once per
-failing exit status (1, 2, 3, 127 and 128); `pre-push` gets two multi-ref
-inputs, one that pushes no `main` branch at all. Your directory is accepted only if every hook
-ran the sentinel with git's arguments and its full input and passed its result
+failing exit status (1, 2, 3, 127 and 128); `pre-push` is run as a push to a
+remote named `origin` with two multi-ref inputs, one creating refs and naming no
+`main` branch at all, one updating three existing refs. Your directory is
+accepted only if every hook ran the sentinel with git's arguments and its full input and passed its result
 through; otherwise both scripts fail, name the hook and the reason, and change
 nothing. The probe is behavioral, so it cannot detect a global hook that skips
-delegation conditionally on the environment or on repository content (an env
-var, the staged files); such a hook is your responsibility. A relative
+delegation conditionally on the environment, on repository content (an env
+var, the staged files) or on arguments and refs the probe does not use (another
+remote name, a branch name); such a hook is your responsibility. A relative
 `core.hooksPath` is always refused (it names a different directory in each
 worktree). Note that the
 probe RUNS your global hooks, just as git does on every commit; keep them free

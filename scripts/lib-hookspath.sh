@@ -117,13 +117,14 @@ hookspath_run_bounded() {
 #   Run DIR/HOOK the way git would, from the throwaway linked worktree
 #   SANDBOX/wt whose shared hooks directory holds a sentinel HOOK (written by
 #   hookspath_delegates), once with the sentinel passing and once per failing
-#   exit status (1, 2, 3, 127 and 128). pre-push is probed with two multi-ref inputs, one
-#   naming no main branch at all and one with main as its LAST ref, so a hook
-#   that forwards only the first ref, or delegates only for pushes to main, is
-#   caught. DIR/HOOK delegates only if, every time, it ran the sentinel with
-#   git's arguments (and, for pre-push, every line of git's stdin) unchanged,
-#   and its own exit status followed the sentinel's (0 on pass, non-zero on
-#   every failure). Each run is bounded by HOOKS_PROBE_TIMEOUT seconds
+#   exit status (1, 2, 3, 127 and 128). pre-push is probed, with the remote
+#   named origin, using two multi-ref inputs: two new refs and no main branch
+#   at all, then three updates of existing refs with main LAST. So a hook that
+#   forwards only the first ref, delegates only for main, only for new refs or
+#   only for short pushes, or skips origin, is caught. DIR/HOOK delegates only
+#   if, every time, it ran the sentinel with git's arguments (and, for
+#   pre-push, every line of git's stdin) unchanged, and its own exit status
+#   followed the sentinel's (0 on pass, non-zero on every failure). Each run is bounded by HOOKS_PROBE_TIMEOUT seconds
 #   (default 60); a run that does not finish in time is a refusal.
 # Arguments: $1 - absolute hooks directory; $2 - hook name (pre-commit,
 #   commit-msg or pre-push); $3 - sandbox directory.
@@ -132,7 +133,7 @@ hookspath_run_bounded() {
 #   reason for a failure on stderr.
 # Returns: 0 when DIR/HOOK delegates; 1 otherwise.
 hookspath_probe_one() {
-    local dir="$1" h="$2" sb="$3" want_rc got stdin_data commit zero
+    local dir="$1" h="$2" sb="$3" want_rc got stdin_data commit parent zero
     local -a args=() inputs=("")
     if [ ! -x "$dir/$h" ]; then
         echo "  $dir/$h is missing or not executable, so git would run no $h hook at all" >&2
@@ -141,14 +142,20 @@ hookspath_probe_one() {
     case "$h" in
         commit-msg) args=("$sb/msg") ;;
         pre-push)
-            args=(probe-remote "$sb/remote.git")
+            # Named origin, like most real pushes; the probe never contacts it.
+            args=(origin "$sb/remote.git")
             commit="$(cat "$sb/commit")"
+            parent="$(cat "$sb/parent")"
             zero=0000000000000000000000000000000000000000
+            # The first input only creates refs (all-zero remote sha); the
+            # second only updates existing ones, the common push, and has three
+            # lines.
             inputs=(
                 "refs/heads/probe-a $commit refs/heads/probe-a $zero
 refs/tags/probe-b $commit refs/tags/probe-b $zero"
-                "refs/heads/probe-c $commit refs/heads/probe-c $zero
-refs/heads/main $commit refs/heads/main $zero"
+                "refs/heads/probe-c $commit refs/heads/probe-c $parent
+refs/heads/probe-d $commit refs/heads/probe-d $parent
+refs/heads/main $commit refs/heads/main $parent"
             )
             ;;
     esac
@@ -240,8 +247,11 @@ hookspath_delegates() {
         g=(git -C "$sb/main" -c "core.hooksPath=$sb/nohooks")
         git init -q "$sb/main" || exit 1
         tree="$("${g[@]}" mktree </dev/null)" || exit 1
+        parent="$("${g[@]}" -c user.name=probe -c user.email=probe@invalid \
+            commit-tree -m probe-parent "$tree")" || exit 1
         commit="$("${g[@]}" -c user.name=probe -c user.email=probe@invalid \
-            commit-tree -m probe "$tree")" || exit 1
+            commit-tree -m probe -p "$parent" "$tree")" || exit 1
+        printf '%s\n' "$parent" >"$sb/parent"
         printf '%s\n' "$commit" >"$sb/commit"
         "${g[@]}" update-ref refs/heads/main "$commit" || exit 1
         "${g[@]}" worktree add -q --no-checkout --detach "$sb/wt" "$commit" >/dev/null || exit 1

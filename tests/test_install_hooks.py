@@ -87,6 +87,28 @@ case "$refs" in
 esac
 exit 0
 """
+# Delegates only when some ref is new (all-zero remote sha), so the common
+# push, updating an existing branch, skips the repo checks: must be refused.
+PRE_PUSH_NEW_REFS_ONLY = """#!/bin/sh
+refs=$(cat)
+printf '%s\\n' "$refs" | grep -q ' 0000000000000000000000000000000000000000$' || exit 0
+printf '%s\\n' "$refs" | "$(git rev-parse --git-common-dir)/hooks/pre-push" "$@"
+"""
+# Delegates only for pushes of at most two refs: must be refused.
+PRE_PUSH_TWO_REFS_MAX = """#!/bin/sh
+refs=$(cat)
+n=$(printf '%s\\n' "$refs" | wc -l)
+if [ "$n" -le 2 ]; then
+  printf '%s\\n' "$refs" | "$(git rev-parse --git-common-dir)/hooks/pre-push" "$@"
+  exit $?
+fi
+exit 0
+"""
+# Skips the repo checks for pushes to the remote named origin: must be refused.
+PRE_PUSH_SKIPS_ORIGIN = """#!/bin/sh
+[ "$1" = origin ] && exit 0
+exec "$(git rev-parse --git-common-dir)/hooks/pre-push" "$@"
+"""
 # Runs the repo pre-push without git's ref list on stdin: must be refused.
 PRE_PUSH_DROPS_STDIN = """#!/bin/sh
 exec "$(git rev-parse --git-common-dir)/hooks/pre-push" "$@" </dev/null
@@ -379,6 +401,18 @@ class InstallHooksTest(unittest.TestCase):
                 "pre-push": PRE_PUSH_MAIN_ONLY,
             },
             "pre-push drops stdin": {**chaining_bodies(), "pre-push": PRE_PUSH_DROPS_STDIN},
+            "pre-push delegates only for new refs": {
+                **chaining_bodies(),
+                "pre-push": PRE_PUSH_NEW_REFS_ONLY,
+            },
+            "pre-push delegates only for two refs or fewer": {
+                **chaining_bodies(),
+                "pre-push": PRE_PUSH_TWO_REFS_MAX,
+            },
+            "pre-push skips the remote named origin": {
+                **chaining_bodies(),
+                "pre-push": PRE_PUSH_SKIPS_ORIGIN,
+            },
             "commit-msg drops its argument": {**chaining_bodies(), "commit-msg": DROPS_ARGS},
             "looks in --git-dir, not --git-common-dir": dict.fromkeys(HOOKS, USES_GIT_DIR),
         }
