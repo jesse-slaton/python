@@ -1178,6 +1178,11 @@ DENIED = [
     "git config --global core.autocrlf input",
     "git config --get core.hooksPath x",
     "git config -fl core.bare true",
+    # CR-75-R7a self-review: a `--get` inside a shell comment is not an
+    # argument; git 2.56.1 wrote core.bare for the first row.
+    "git config core.bare true # --get",
+    "eval 'git config core.bare true # --get'",
+    "git config core.autocrlf input #--list",
     # CR-75-R7b: the argument vector is kept, and a real command is still read.
     "git bisect run sh -c 'git config core.bare true'",
     "git bisect run git commit -n -m x",

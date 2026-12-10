@@ -1059,9 +1059,13 @@ def is_config_read(args: list[str]) -> bool:
     `--get`, `--get-all`, `--get-regexp`, `--get-urlmatch`, `--get-color`,
     `--get-colorbool` (every `--get*`, as git reads them), `--list` (or a 2+
     character prefix of it) and `-l` (alone or with `-z`; in `-fl` the `l` is
-    the value of `-f`, so it is not a read).
+    the value of `-f`, so it is not a read). A word that starts with `#`
+    may start a shell comment (`git config core.bare true # --get` is a
+    write), so the scan stops there.
     """
     for tok in args:
+        if tok.startswith("#"):
+            return False
         body = tok[2:].split("=", 1)[0].lower() if tok.startswith("--") else None
         if body is not None and (
             body.startswith("get") or (len(body) >= MIN_ACTION_PREFIX and "list".startswith(body))
