@@ -2,12 +2,19 @@
 
 from typing import Any
 
+from rich.text import Text
 from textual.app import ComposeResult
 from textual.containers import Container
 from textual.message import Message
 from textual.widgets import DataTable, Input, Label, Static
 
+from glyphs import status_mark
 from package_manager import Package
+
+# Cell marks are rich Text, not str: Textual parses a str cell as markup, and a
+# bracketed word such as "[x]" would be swallowed as a (nonexistent) style tag.
+CHECKED = Text("[x]")
+UNCHECKED = Text("[ ]")
 
 
 class PackageTable(DataTable):
@@ -33,7 +40,7 @@ class PackageTable(DataTable):
 
     def on_mount(self) -> None:
         """Set up the table when mounted."""
-        self.add_column("☐", width=3, key="checkbox")
+        self.add_column("Sel", width=3, key="checkbox")
         self.add_column("Name", width=30, key="name")
         self.add_column("ID", width=25, key="id")
         self.add_column("Version", width=12, key="version")
@@ -54,7 +61,7 @@ class PackageTable(DataTable):
         self.selected_packages.clear()
 
         for pkg in packages:
-            checkbox = "☐"
+            checkbox = UNCHECKED
             row_data = [checkbox, pkg.name, pkg.id, pkg.version]
 
             if self.show_updates:
@@ -73,23 +80,23 @@ class PackageTable(DataTable):
 
         if pkg.id in self.selected_packages:
             self.selected_packages.remove(pkg.id)
-            self.update_cell(pkg.id, "checkbox", "☐")
+            self.update_cell(pkg.id, "checkbox", UNCHECKED)
         else:
             self.selected_packages.add(pkg.id)
-            self.update_cell(pkg.id, "checkbox", "☑")
+            self.update_cell(pkg.id, "checkbox", CHECKED)
 
     def action_select_all(self) -> None:
         """Select all packages."""
         for pkg in self.packages:
             self.selected_packages.add(pkg.id)
-            self.update_cell(pkg.id, "checkbox", "☑")
+            self.update_cell(pkg.id, "checkbox", CHECKED)
 
     def action_deselect_all(self) -> None:
         """Deselect all packages."""
         for pkg in self.packages:
             if pkg.id in self.selected_packages:
                 self.selected_packages.remove(pkg.id)
-                self.update_cell(pkg.id, "checkbox", "☐")
+                self.update_cell(pkg.id, "checkbox", UNCHECKED)
 
     def get_selected_packages(self) -> list[Package]:
         """Get list of selected packages.
@@ -163,7 +170,7 @@ class StatusBar(Static):
         Args:
             message: Loading message to display
         """
-        self.update(f"⏳ {message}")
+        self.update(Text(f"{status_mark('wait')} {message}"))
 
     def set_ready(self, count: int = 0) -> None:
         """Set status to ready state.
@@ -179,7 +186,7 @@ class StatusBar(Static):
         Args:
             message: Error message to display
         """
-        self.update(f"❌ {message}")
+        self.update(Text(f"{status_mark('fail')} {message}"))
 
     def set_success(self, message: str) -> None:
         """Set status to success state.
@@ -187,4 +194,4 @@ class StatusBar(Static):
         Args:
             message: Success message to display
         """
-        self.update(f"✓ {message}")
+        self.update(Text(f"{status_mark('ok')} {message}"))
