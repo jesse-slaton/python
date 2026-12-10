@@ -132,6 +132,46 @@ exit 0
 """
 
 
+# A gortex-managed post-* hook, shaped like what `gortex githook install`
+# writes: a marked block inside an ordinary hook file, which gortex keeps
+# alongside any other content. Its `gortex` is a stub on PATH that records the
+# call, so no real gortex daemon is ever contacted.
+GORTEX_POST_HOOKS = ("post-commit", "post-merge", "post-checkout")
+GORTEX_BLOCK = """# >>> gortex githook (managed block) >>>
+gortex_hook_run() {{ gortex "$@" >/dev/null 2>&1 || true; }}
+gortex_hook_run index --changed
+# <<< gortex githook (managed block) <<<
+"""
+GORTEX_STUB = """#!/bin/sh
+printf '%s\\n' "$*" >>"$GORTEX_STUB_LOG"
+exit 0
+"""
+# Modeled on a common dotfiles global hooks directory: each hook sources one
+# shared tail that execs the repo's hook of the same name (never itself).
+CHAIN_TAIL = """#!/bin/sh
+hook_name=$(basename "$0")
+repo_hooks="$(git rev-parse --git-common-dir 2>/dev/null)/hooks"
+if [ -x "$repo_hooks/$hook_name" ] && [ "$(cd "$repo_hooks" && pwd -P)" != "$(cd "$(dirname "$0")" && pwd -P)" ]; then
+  exec "$repo_hooks/$hook_name" "$@"
+fi
+exit 0
+"""
+SOURCES_TAIL = """#!/bin/sh
+. "$HOME/.config/git/hooks/_chain.sh"
+"""
+# The pre-push of that setup reads the ref list once and replays it.
+REPLAYS_PRE_PUSH = """#!/bin/sh
+refs=$(cat)
+hook_name=pre-push
+repo_hooks="$(git rev-parse --git-common-dir 2>/dev/null)/hooks"
+if [ -x "$repo_hooks/$hook_name" ]; then
+  printf '%s\\n' "$refs" | "$repo_hooks/$hook_name" "$@"
+  exit $?
+fi
+exit 0
+"""
+
+
 def make_hooks_dir(root: Path, bodies: dict[str, str]) -> Path:
     """Create a hooks directory with the given executable hook bodies."""
     directory = root / "global-hooks"
@@ -493,6 +533,74 @@ class InstallHooksTest(unittest.TestCase):
         self.assertEqual(self.install().returncode, 0)
         self.assertEqual(self.git("config", "--local", "core.hooksPath", ".githooks").returncode, 0)
         self.assertNotEqual(self.check().returncode, 0)
+
+    def install_gortex_stub(self) -> Path:
+        """Put a recording `gortex` stub first on PATH; return its call log."""
+        bin_dir = self.tmp / "bin"
+        bin_dir.mkdir()
+        stub = bin_dir / "gortex"
+        stub.write_text(GORTEX_STUB)
+        stub.chmod(0o755)
+        log = self.tmp / "gortex-calls.log"
+        self.env["PATH"] = f"{bin_dir}{os.pathsep}{self.env['PATH']}"
+        self.env["GORTEX_STUB_LOG"] = str(log)
+        return log
+
+    def test_gortex_post_hooks_in_the_shared_dir_survive_install(self) -> None:
+        hooks = self.repo / ".git" / "hooks"
+        hooks.mkdir(exist_ok=True)
+        seeded = {}
+        for name in GORTEX_POST_HOOKS:
+            body = f"#!/bin/sh\n# the user's own {name} work\n" + GORTEX_BLOCK.format()
+            (hooks / name).write_text(body)
+            (hooks / name).chmod(0o755)
+            seeded[name] = body.encode()
+        for _ in range(2):  # a first install and a re-run
+            result = self.install()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assert_shims_installed()
+            for name, body in seeded.items():
+                self.assertEqual((hooks / name).read_bytes(), body, name)
+        self.assertEqual(self.check().returncode, 0)
+
+    def test_chaining_global_dir_with_gortex_post_hooks_is_accepted(self) -> None:
+        calls = self.install_gortex_stub()
+        directory = Path(self.env["HOME"]) / ".config" / "git" / "hooks"
+        directory.mkdir(parents=True)
+        bodies = {
+            "_chain.sh": CHAIN_TAIL,
+            "pre-commit": SOURCES_TAIL,
+            "commit-msg": SOURCES_TAIL,
+            "pre-push": REPLAYS_PRE_PUSH,
+            # gortex added its block to the global post-* hooks, above the tail.
+            **{
+                name: SOURCES_TAIL.replace("\n.", "\n" + GORTEX_BLOCK.format() + ".", 1)
+                for name in GORTEX_POST_HOOKS
+            },
+        }
+        for name, body in bodies.items():
+            (directory / name).write_text(body)
+            (directory / name).chmod(0o644 if name == "_chain.sh" else 0o755)
+        with self.global_cfg.open("a") as cfg:
+            cfg.write("[core]\n\thooksPath = ~/.config/git/hooks\n")
+        result = self.install()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("delegates every repo hook", result.stdout)
+        self.assert_shims_installed()
+        # The probe exercises only the three repo hooks, never gortex's.
+        self.assertFalse(calls.exists(), "the probe ran a gortex post-* hook")
+        # End to end: a commit runs the repo hooks AND gortex's post-commit.
+        for name in ("pre-commit", "commit-msg"):
+            hook = self.repo / ".githooks" / name
+            hook.write_text(f"#!/bin/sh\necho 'repo {name} ran' >&2\n")
+            hook.chmod(0o755)
+        (self.repo / "f.txt").write_text("x\n")
+        self.assertEqual(self.git("add", "f.txt").returncode, 0)
+        result = self.git("commit", "-q", "-m", "test: x")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("repo pre-commit ran", result.stderr)
+        self.assertIn("repo commit-msg ran", result.stderr)
+        self.assertEqual(calls.read_text(), "index --changed\n")
 
 
 if __name__ == "__main__":
