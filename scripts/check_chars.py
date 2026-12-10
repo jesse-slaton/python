@@ -225,48 +225,54 @@ def _strict_utf8(data: bytes) -> str | None:
         return None
 
 
-def _decode_nonbom(data: bytes) -> tuple[str | None, bool]:
+def _decode_nonbom(data: bytes, *, allow_utf16: bool = True) -> tuple[str | None, bool]:
     """Decode BOM-less data; return (text or None for binary, was_utf16).
 
-    NUL-free valid UTF-8 is text. Anything else (a NUL in the first 8 KiB, or invalid
-    UTF-8) is first tried as BOM-less UTF-16 (see _decode_bomless_utf16). Failing
-    that, NUL-bearing data is binary and NUL-free invalid UTF-8 decodes with U+FFFD
-    substitution (reported separately by invalid_utf8_hits, never silent).
+    NUL-free valid UTF-8 is text. Data with a NUL in the first 8 KiB is tried as
+    BOM-less UTF-16 (see _decode_bomless_utf16) when allow_utf16, else it is binary.
+    BOM-less UTF-16 is attempted ONLY when a NUL byte is present: real UTF-16 text
+    nearly always has one (every ASCII char, space and newline encodes with 00), while
+    a NUL-free non-UTF-8 byte string (short Latin-1/CP1252 text) can decode as
+    plausible CJK and would otherwise slip past the invalid-utf8 check. NUL-free
+    invalid UTF-8 decodes with U+FFFD substitution (reported separately by
+    invalid_utf8_hits, never silent). Accepted limitation: NUL-free BOM-less UTF-16
+    (e.g. a CJK-only file with no newline whose code units contain no 00 byte) is
+    treated as invalid UTF-8, which is still reported, never silently passed.
     """
     has_nul = b"\x00" in data[:8192]
     if not has_nul:
         text = _strict_utf8(data)
         if text is not None:
             return text, False
-    utf16 = _decode_bomless_utf16(data)
-    if utf16 is not None:
-        return utf16[1], True
-    if has_nul:
-        return None, False
-    return data.removeprefix(b"\xef\xbb\xbf").decode("utf-8", errors="replace"), False
+        return data.removeprefix(b"\xef\xbb\xbf").decode("utf-8", errors="replace"), False
+    if allow_utf16:
+        utf16 = _decode_bomless_utf16(data)
+        if utf16 is not None:
+            return utf16[1], True
+    return None, False
 
 
-def decode(data: bytes) -> str | None:
+def decode(data: bytes, *, allow_utf16: bool = True) -> str | None:
     """Decode file bytes to text, or None for a binary file.
 
     UTF-16 (BOM-detected, or BOM-less detected by _decode_bomless_utf16) is decoded
     rather than skipped; a leading UTF-8 or UTF-16 BOM is consumed (a BOM at the
-    start of a file is allowed). Invalid UTF-8 decodes with U+FFFD substitution;
-    invalid_utf8_hits reports where, so it is never silent.
+    start of a file is allowed). allow_utf16=False (commit messages, which git
+    stores as UTF-8 or a legacy i18n.commitEncoding, never UTF-16) disables BOM-less
+    UTF-16 detection; an explicit BOM is still honored. Invalid UTF-8 decodes with
+    U+FFFD substitution; invalid_utf8_hits reports where, so it is never silent.
     """
     if data.startswith((b"\xff\xfe", b"\xfe\xff")):
         try:
             return data.decode("utf-16")  # consumes the BOM
         except UnicodeDecodeError:
             return None
-    return _decode_nonbom(data)[0]
+    return _decode_nonbom(data, allow_utf16=allow_utf16)[0]
 
 
 def invalid_utf8_hits(data: bytes, path: str) -> list[Hit]:
     """Report the first invalid UTF-8 byte of a non-UTF-16 text file, if any."""
     if data.startswith((b"\xff\xfe", b"\xfe\xff")) or b"\x00" in data[:8192]:
-        return []
-    if _decode_bomless_utf16(data) is not None and _strict_utf8(data) is None:
         return []
     body = data.removeprefix(b"\xef\xbb\xbf")
     try:
@@ -454,7 +460,7 @@ def strip_message(text: str, cchar: str) -> tuple[str, set[int]]:
 def scan_message(msg: Path) -> list[Hit]:
     """Scan the text git will keep from a commit message file."""
     data = msg.read_bytes()
-    text = decode(data)
+    text = decode(data, allow_utf16=False)
     if text is None:
         return []
     text, dropped = strip_message(text, comment_char())

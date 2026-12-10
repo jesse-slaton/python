@@ -274,6 +274,44 @@ def test_bomless_non_ascii_utf16_clean_text_passes(tmp_path: Path, codec: str) -
     assert run_check(root, ["f.txt"]) == []
 
 
+# NUL-free, non-UTF-8 byte strings that happen to decode as "plausible" CJK UTF-16.
+# They must stay invalid-utf8 hits, never be accepted as UTF-16 (regression CC-CP3).
+LEGACY_NUL_FREE = [
+    "d\xe9j\xe0".encode("latin-1"),
+    "\xb0C d\xe9j\xe0\n".encode("latin-1"),
+    "bug r\xe9sum\xe9 na\xefve".encode("latin-1"),
+    "na\xefve d\xe9j\xe0".encode("cp1252"),
+    "d\xe9j\xe0 \u20ac".encode("cp1252"),
+    "stra\xdfe \xa9".encode("latin-1"),
+]
+
+
+@pytest.mark.parametrize("data", LEGACY_NUL_FREE, ids=[d.hex() for d in LEGACY_NUL_FREE])
+def test_nul_free_legacy_bytes_in_file_are_invalid_utf8(tmp_path: Path, data: bytes) -> None:
+    root = make_repo(tmp_path, {"f.txt": data})
+    assert [h.rule for h in run_check(root, ["f.txt"])] == ["invalid-utf8"]
+
+
+@pytest.mark.parametrize("data", LEGACY_NUL_FREE, ids=[d.hex() for d in LEGACY_NUL_FREE])
+def test_nul_free_legacy_bytes_in_message_are_invalid_utf8(tmp_path: Path, data: bytes) -> None:
+    msg = tmp_path / "msg"
+    msg.write_bytes(data)
+    proc = subprocess.run(  # noqa: S603
+        [sys.executable, str(SCRIPT), "--message", str(msg)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 1, proc.stdout
+    assert "invalid-utf8" in proc.stdout
+
+
+def test_message_mode_never_decodes_bomless_utf16() -> None:
+    data = "feat: x \U0001f600\n".encode("utf-16-le")
+    assert check_chars.decode(data, allow_utf16=False) is None
+    assert check_chars.decode(data) is not None
+
+
 def test_nul_binaries_stay_skipped(tmp_path: Path) -> None:
     blob = bytes(range(256)) * 8
     root = make_repo(tmp_path, {"a.bin": blob, "zeros.bin": b"\x00" * 64})
