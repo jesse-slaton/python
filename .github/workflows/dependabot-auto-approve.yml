@@ -57,7 +57,9 @@
 # still enabled, auto-merge state unknown). Either way the job fails, but a
 # failed (non-required) job does not cancel auto-merge, so in the guard-failed
 # case the moved head could still merge and a human must disable auto-merge
-# or dismiss the approval by hand. A permission failure of --disable-auto is
+# or dismiss the approval by hand. --disable-auto is always attempted (auto-merge
+# may have been armed after any earlier read); a failed attempt is only a
+# warning, the final read decides. A permission failure of --disable-auto is
 # unlikely: the same token armed auto-merge earlier in this job.
 #
 # The ruleset dismisses stale approvals on pushes that change the diff. When Dependabot itself
@@ -175,12 +177,11 @@ jobs:
           # via ::error and the final exit 1.
           set +e
           # Fail closed: if the head cannot be read, treat it as moved.
-          current="" auto=""
-          if pr="$(gh api "repos/$REPO/pulls/$PR" \
-            --jq '[.head.sha, (.auto_merge != null | tostring)] | @tsv')"; then
-            current="$(cut -f1 <<<"$pr")"
-            auto="$(cut -f2 <<<"$pr")"
+          current=""
+          if current="$(gh api "repos/$REPO/pulls/$PR" --jq '.head.sha')"; then
+            :
           else
+            current=""
             echo "::error::Could not re-read the head of PR $PR; treating it as moved"
           fi
           if [ -n "$current" ] && [ "$current" = "$HEAD_SHA" ]; then
@@ -227,12 +228,19 @@ jobs:
           done < <(grep -E '^[0-9]+$' <<<"$ids" | sort -u)
           # --disable-auto plus the failing job is the real guard even if
           # dismissal returns 403 (e.g. review dismissal restricted by the ruleset).
-          if [ "$auto" = "false" ]; then
+          # Always attempt the disable: auto-merge may have been armed after
+          # any earlier read. gh may exit non-zero when auto-merge is already
+          # off, so a failed first attempt is followed by a re-read: if it
+          # shows auto-merge off, stay quiet; otherwise retry. A failure here
+          # is only a warning; the final verification below is authoritative.
+          if gh pr merge --disable-auto "$PR_URL" < /dev/null > /dev/null 2>&1; then
+            echo "Auto-merge disabled on PR $PR"
+          elif [ "$(gh api "repos/$REPO/pulls/$PR" --jq '.auto_merge != null | tostring' < /dev/null 2>/dev/null)" = "false" ]; then
             echo "Auto-merge is not enabled on PR $PR"
           elif retry gh pr merge --disable-auto "$PR_URL" < /dev/null; then
             echo "Auto-merge disabled on PR $PR"
           else
-            echo "::error::Could not disable auto-merge on PR $PR"
+            echo "::warning::Could not disable auto-merge on PR $PR; the final verification decides"
           fi
           # Final verification: the calls above reporting success is not
           # proof. Re-read both guards; a read that fails counts as not safe.
