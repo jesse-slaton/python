@@ -1352,7 +1352,10 @@ def git_runs(sub: str, args: list[str], settings: list[Setting], env: Env) -> li
     if foreach:
         scripts.append(" ".join(foreach))
     if sub == "bisect" and args[:1] == ["run"]:
-        scripts.append(" ".join(operands_after(args, "run", {"--"}) or []))
+        # git quotes each argument before the shell runs them (builtin/bisect.c,
+        # sq_quote_argv), so the argument vector is kept: a quoted message
+        # stays one word, and `sh -c '...'` still reaches its script.
+        scripts.append(shlex.join(operands_after(args, "run", {"--"}) or []))
     if sub == "for-each-repo":
         rest = [a for a in args if not a.startswith("--config")]
         if "--config" in args:

@@ -1084,6 +1084,10 @@ DENIED = [
     "git config --global core.autocrlf input",
     "git config --get core.hooksPath x",
     "git config -fl core.bare true",
+    # CR-75-R7b: the argument vector is kept, and a real command is still read.
+    "git bisect run sh -c 'git config core.bare true'",
+    "git bisect run git commit -n -m x",
+    "git bisect run -- git config --remove-section core",
 ]
 # CP-75-R7a: every shell operator as a quoted or escaped -m value. Each of
 # `;`, `&&`, `||`, `|`, `&`, `(`, `)` and a newline in quotes, and `;` escaped,
@@ -1208,6 +1212,11 @@ ALLOWED = [
     "git config -l core.bare x",
     "git config get core.bare",
     "git config list --global",
+    # CR-75-R7b: git quotes bisect run's argument vector, so the message is
+    # one printf argument and no config write runs (git 2.56.1: core.bare
+    # stayed false and the text was printed).
+    "git bisect run printf '%s\\n' 'git config core.bare true'",
+    "git bisect run echo 'git commit -n -m x'",
     "bash scripts/install-hooks.sh",
     "git commit -m 'unterminated",
     "git commit --no-verbose -m x",
