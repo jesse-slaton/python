@@ -404,6 +404,9 @@ class InstallHooksTest(unittest.TestCase):
                 self.setUp()
                 pid_file = self.hanging_pre_commit()
                 self.use_private_tmpdir()
+                # A shell cannot trap a signal it inherited as ignored, and a
+                # test run started in the background inherits SIGINT ignored;
+                # a real Ctrl-C at a terminal never is, so restore the default.
                 proc = subprocess.Popen(
                     ["bash", "scripts/install-hooks.sh"],  # noqa: S607 - bash from PATH
                     cwd=self.repo,
@@ -411,6 +414,7 @@ class InstallHooksTest(unittest.TestCase):
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                     start_new_session=True,
+                    preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL),  # noqa: PLW1509 - only resets one signal
                 )
                 try:
                     deadline = time.monotonic() + 30
