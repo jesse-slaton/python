@@ -68,6 +68,22 @@ case "$refs" in
 esac
 exit 0
 """
+# Runs the repo pre-push without git's ref list on stdin: must be refused.
+PRE_PUSH_DROPS_STDIN = """#!/bin/sh
+exec "$(git rev-parse --git-common-dir)/hooks/pre-push" "$@" </dev/null
+"""
+# Runs the repo hook without git's arguments: must be refused.
+DROPS_ARGS = """#!/bin/sh
+exec "$(git rev-parse --git-common-dir)/hooks/{name}"
+"""
+# Looks for the repo hook in the per-worktree git dir instead of the common
+# dir, so in a linked worktree it finds nothing and runs nothing: must be
+# refused (only a probe run from a linked worktree can tell).
+USES_GIT_DIR = """#!/bin/sh
+r="$(git rev-parse --git-dir)/hooks/{name}"
+[ -x "$r" ] && exec "$r" "$@"
+exit 0
+"""
 
 
 def make_hooks_dir(root: Path, bodies: dict[str, str]) -> Path:
@@ -130,11 +146,16 @@ class InstallHooksTest(unittest.TestCase):
         """Run scripts/check-hooks.sh."""
         return self.run_in_repo("bash", "scripts/check-hooks.sh")
 
-    def set_global_hookspath(self, bodies: dict[str, str]) -> None:
-        """Point the (temp) global core.hooksPath at a new dir holding BODIES."""
-        directory = make_hooks_dir(self.tmp, bodies)
+    def set_global_hookspath(self, bodies: dict[str, str], *, under_home: bool = False) -> None:
+        """Point the (temp) global core.hooksPath at a new dir holding BODIES.
+
+        With UNDER_HOME the dir is created in $HOME and configured as
+        `~/global-hooks`, so the installer must expand the tilde itself.
+        """
+        directory = make_hooks_dir(Path(self.env["HOME"]) if under_home else self.tmp, bodies)
+        value = "~/global-hooks" if under_home else str(directory)
         with self.global_cfg.open("a") as cfg:
-            cfg.write(f"[core]\n\thooksPath = {directory}\n")
+            cfg.write(f"[core]\n\thooksPath = {value}\n")
 
     def shim_state(self) -> dict[str, str | None]:
         """The content of each hook in the shared hooks dir (None if absent)."""
@@ -205,6 +226,9 @@ class InstallHooksTest(unittest.TestCase):
                 **chaining_bodies(),
                 "pre-push": PRE_PUSH_MAIN_ONLY,
             },
+            "pre-push drops stdin": {**chaining_bodies(), "pre-push": PRE_PUSH_DROPS_STDIN},
+            "commit-msg drops its argument": {**chaining_bodies(), "commit-msg": DROPS_ARGS},
+            "looks in --git-dir, not --git-common-dir": dict.fromkeys(HOOKS, USES_GIT_DIR),
         }
         for label, bodies in cases.items():
             with self.subTest(label):
@@ -226,6 +250,14 @@ class InstallHooksTest(unittest.TestCase):
         result = self.check()
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("would bypass the shared hook shims", result.stderr)
+
+    def test_tilde_hookspath_is_expanded_and_accepted(self) -> None:
+        self.set_global_hookspath(chaining_bodies(), under_home=True)
+        result = self.install()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("core.hooksPath='~/global-hooks'", result.stdout)
+        self.assertIn("delegates every repo hook", result.stdout)
+        self.assert_shims_installed()
 
     def test_relative_hookspath_is_refused(self) -> None:
         self.assertEqual(self.git("config", "--local", "core.hooksPath", "my-hooks").returncode, 0)
