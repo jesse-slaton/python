@@ -76,6 +76,8 @@ RESERVED = {"{", "}", "!", "if", "then", "elif", "else", "do", "while", "until",
 # A redirection operator token (its target is the next token): `>`, `>>`, `<`,
 # `<<`, `<<<`, `<>`, `>&`, `<&`, `>|`, `&>`, `&>>`.
 REDIRECT = re.compile(r"<<<|<<|<>|>>|>\||[<>]&|[<>]|&>>?")
+# The fd before a redirection: digits (`2>`) or a bash `{name}` (`{x}>/dev/null`).
+FD = re.compile(r"\d+|\{[A-Za-z_]\w*\}")
 PUNCTUATION = ";&|()<>\n"
 # The start of a command substitution, `$(` or a backtick. Inside double quotes
 # shlex keeps it in one quoted word, so the text after each one is parsed again.
@@ -204,10 +206,10 @@ NO_VERIFY_SUBCOMMANDS = {"push", "merge", "pull"}
 
 
 def skip_redirect(cmd: list[str], i: int) -> int:
-    """Index after a redirection at CMD[i] (with its fd digit and target), else I."""
+    """Index after a redirection at CMD[i] (with its fd and target), else I."""
     if REDIRECT.fullmatch(cmd[i]):
         return i + 2
-    if cmd[i].isdigit() and i + 1 < len(cmd) and REDIRECT.fullmatch(cmd[i + 1]):
+    if FD.fullmatch(cmd[i]) and i + 1 < len(cmd) and REDIRECT.fullmatch(cmd[i + 1]):
         return i + 3
     return i
 

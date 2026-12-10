@@ -586,6 +586,10 @@ DENIED = [
     'echo "`git commit -n -m x`"',
     'x=$(echo "$(git commit -n -m x)")',
     'printf "%s" "$(git config --remove-section core)"',
+    # CG4-3: a `{name}` fd before a redirection (committed on real bash 5.3).
+    "{x}>/dev/null git commit -n -m x",
+    "{fd}>&1 git commit -n -m x",
+    "git {x}>/dev/null commit -n -m x",
     # Already denied, and real bypasses: kept as regression rows.
     "NULLV=/dev/null git --config-env=core.hooksPath=NULLV commit -m x",
     "NULLV=/dev/null git --config-env core.hooksPath=NULLV commit -m x",

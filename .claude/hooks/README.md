@@ -71,7 +71,7 @@ ruleset on main is the enforcement.
    ambiguous with `--no-verbose` in git 2.56 and are denied anyway). git is
    found at the start of a command, after shell reserved words (`{`, `!`,
    `if`, `then`, `elif`, `else`, `do`, `while`, `until`), after redirections
-   and their targets (`>/dev/null`, `2>&1`, `<f`, `&>log`), after `NAME=VALUE`
+   and their targets (`>/dev/null`, `2>&1`, `<f`, `&>log`, a bash `{fd}>x`), after `NAME=VALUE`
    prefixes, after any wrapper (`env`, `env -i`, `sudo -u x`, `nice -n 5`,
    `timeout 60`, `time`, `exec`, `command`, `coproc`, `function`, `xargs`,
    ...; wrapper options are skipped by searching for the git word), inside a
