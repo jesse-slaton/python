@@ -327,10 +327,24 @@ class InstallHooksTest(unittest.TestCase):
 
     def test_invalid_probe_timeout_is_refused(self) -> None:
         self.set_global_hookspath(chaining_bodies())
-        self.env["HOOKS_PROBE_TIMEOUT"] = "soon"
+        for value in ("soon", "0", "010", "3601", "99999999999999999999"):
+            with self.subTest(value):
+                self.env["HOOKS_PROBE_TIMEOUT"] = value
+                result = self.install()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(
+                    f"HOOKS_PROBE_TIMEOUT='{value}' is not a whole number of seconds"
+                    " from 1 to 3600",
+                    result.stderr,
+                )
+                self.assertNotIn("did not finish within", result.stderr)
+                self.assertEqual(self.shim_state(), dict.fromkeys(HOOKS))
+
+    def test_probe_timeout_at_the_cap_is_accepted(self) -> None:
+        self.set_global_hookspath(chaining_bodies())
+        self.env["HOOKS_PROBE_TIMEOUT"] = "3600"
         result = self.install()
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("HOOKS_PROBE_TIMEOUT", result.stderr)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_interrupted_probe_removes_its_sandbox(self) -> None:
         for sig in (signal.SIGINT, signal.SIGTERM):

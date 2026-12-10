@@ -265,7 +265,7 @@ remote name, a branch name); such a hook is your responsibility. A relative
 worktree). Note that the
 probe RUNS your global hooks, just as git does on every commit; keep them free
 of side effects outside the repository they run in. Each probe run is limited to
-`HOOKS_PROBE_TIMEOUT` seconds (default 60); a hook that runs longer is stopped
+`HOOKS_PROBE_TIMEOUT` seconds (default 60, at most 3600); a hook that runs longer is stopped
 and the directory is refused. The scripts never change
 your global configuration.
 

@@ -214,18 +214,22 @@ refs/heads/main $commit refs/heads/main $parent"
 #   exit including INT and TERM.
 # Arguments: $1 - absolute hooks directory; $2 - space-separated hook names.
 # Globals read: HOOKS_PROBE_TIMEOUT (seconds per hook run, default 60; must
-#   be a positive integer).
+#   be a whole number from 1 to 3600).
 # Globals set: none. Prints the reason for a refusal on stderr.
 # Returns: 0 when every hook delegates; 1 when any does not, or when the
 #   sandbox cannot be built or the timeout is invalid (fails closed).
 hookspath_delegates() {
-    local dir="$1" hooks="$2"
-    case "${HOOKS_PROBE_TIMEOUT:-60}" in
-        "" | *[!0-9]* | 0*)
-            echo "  HOOKS_PROBE_TIMEOUT='${HOOKS_PROBE_TIMEOUT}' is not a positive whole number of seconds" >&2
-            return 1
-            ;;
+    local dir="$1" hooks="$2" t="${HOOKS_PROBE_TIMEOUT:-60}" t_ok=1
+    # Digits only, no leading zero, at most 4 digits (checked before the
+    # numeric compare, so a huge value cannot overflow it), and at most 3600.
+    case "$t" in
+        "" | *[!0-9]* | 0*) t_ok=0 ;;
+        *) if [ "${#t}" -gt 4 ] || [ "$t" -gt 3600 ]; then t_ok=0; fi ;;
     esac
+    if [ "$t_ok" -eq 0 ]; then
+        echo "  HOOKS_PROBE_TIMEOUT='${HOOKS_PROBE_TIMEOUT}' is not a whole number of seconds from 1 to 3600" >&2
+        return 1
+    fi
     (
         sb=""
         # shellcheck disable=SC2329 # invoked by the EXIT trap below
