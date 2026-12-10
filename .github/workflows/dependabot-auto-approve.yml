@@ -19,12 +19,35 @@
 # commit is skipped with a warning, not failed, so a maintainer's fixup
 # commit does not turn the run red; it just needs a human approval.
 #
-# Limit: this does not defend against someone with write access who edits
-# this workflow inside a PR. pull_request runs the PR's own copy of the file,
-# so with Actions allowed to approve PRs, write access is enough to
-# self-approve. Closing that needs code-owner review on .github/.
+# Accepted residual risk: this does not defend against someone with write
+# access who edits this workflow inside a PR. pull_request runs the PR's own
+# copy of the file, so with Actions allowed to approve PRs, write access is
+# enough to self-approve. That is accepted on purpose: the "Protect main"
+# ruleset stays identical to the maintainer's other repos (no code-owner
+# review), and the exposure is bounded by the repo having one collaborator,
+# so it reduces to a leaked or over-scoped credential.
 #
-# The ruleset dismisses stale approvals on push. When Dependabot itself
+# Head re-check: a push can land between the verify step and the approve
+# call, and GitHub does not document whether an approval pinned to a
+# superseded commit still counts. So after approving AND arming auto-merge,
+# the job re-reads the PR head. If it moved, the job dismisses the approval
+# it made, disables auto-merge and fails. The re-check runs last so a push
+# anywhere in verify -> approve -> arm is caught; a push after the re-check
+# lands after the approval exists, so the ruleset's stale-approval dismissal
+# covers any such push that changes the diff (GitHub dismisses stale approvals
+# only for pushes that affect the diff). A push that does not change the diff
+# leaves the merged content equal to the verified diff. It also runs on
+# failure and cancellation (always()): a push makes cancel-in-progress cancel
+# this run and a stale --match-head-commit fails the arming step, and either
+# way the approval must not stay live.
+# The concurrency group is expected to keep the next run pending until this
+# one, cleanup included, finishes (GitHub documents only at most one running
+# job per group). Fail-safe worst case: if a next run ever overlapped this
+# run's cleanup, its auto-merge would be disabled (auto-merge is PR-level) and
+# a human merges. Approvals are never cross-dismissed, because dismissal is
+# filtered by the verified SHA.
+#
+# The ruleset dismisses stale approvals on pushes that change the diff. When Dependabot itself
 # rebases, the synchronize event re-runs this job and it re-approves the new
 # head. A push by anyone else is not auto-approved: the stale approval is
 # dismissed and a human must approve.
@@ -34,7 +57,7 @@
 #   - Settings > Actions > General > Workflow permissions > "Allow GitHub
 #     Actions to create and approve pull requests" enabled. This is repo-wide:
 #     any workflow granted pull-requests: write can approve PRs, including one
-#     added or edited in the PR itself (see Limit above).
+#     added or edited in the PR itself (see Accepted residual risk above).
 # Do not add to repos without a ruleset that requires status checks: an
 # approval plus auto-merge would otherwise merge before CI has run.
 
@@ -52,7 +75,7 @@ jobs:
     if: github.event.pull_request.user.login == 'dependabot[bot]'
     permissions:
       contents: write # gh pr merge --auto needs it to enable auto-merge
-      pull-requests: write # approve, enable auto-merge, post the major-update comment
+      pull-requests: write # approve, enable/disable auto-merge, dismiss, post the major-update comment
     concurrency:
       group: dependabot-auto-approve-${{ github.event.pull_request.number }}
       cancel-in-progress: true
@@ -97,11 +120,17 @@ jobs:
           echo "ok=true" >> "$GITHUB_OUTPUT"
 
       - name: Approve patch and minor updates
+        id: approve
         if: >-
           steps.verify.outputs.ok == 'true'
           && contains(fromJSON('["version-update:semver-patch", "version-update:semver-minor"]'),
           steps.metadata.outputs.update-type)
-        run: gh api -X POST "repos/$REPO/pulls/$PR/reviews" -f event=APPROVE -f commit_id="$HEAD_SHA"
+        run: |
+          set -euo pipefail
+          # Keep the review id so the head re-check can dismiss this approval.
+          review_id="$(gh api -X POST "repos/$REPO/pulls/$PR/reviews" \
+            -f event=APPROVE -f commit_id="$HEAD_SHA" --jq '.id')"
+          echo "review_id=$review_id" >> "$GITHUB_OUTPUT"
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
@@ -118,6 +147,70 @@ jobs:
           PR_URL: ${{ github.event.pull_request.html_url }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      # Must stay after approve and arm; see "Head re-check" at the top.
+      - name: Re-check the head after approving
+        if: >-
+          always()
+          && steps.verify.outputs.ok == 'true'
+          && contains(fromJSON('["version-update:semver-patch", "version-update:semver-minor"]'),
+          steps.metadata.outputs.update-type)
+        run: |
+          set -uo pipefail
+          # The runner's default shell is `bash -e`; this step must keep going
+          # after a failed API call to finish cleanup. Failures are reported
+          # via ::error and the final exit 1.
+          set +e
+          # Fail closed: if the head cannot be read, treat it as moved.
+          current="" auto=""
+          if pr="$(gh api "repos/$REPO/pulls/$PR" \
+            --jq '[.head.sha, (.auto_merge != null | tostring)] | @tsv')"; then
+            current="$(cut -f1 <<<"$pr")"
+            auto="$(cut -f2 <<<"$pr")"
+          else
+            echo "::error::Could not re-read the head of PR $PR; treating it as moved"
+          fi
+          if [ -n "$current" ] && [ "$current" = "$HEAD_SHA" ]; then
+            echo "PR $PR head is still $HEAD_SHA; the approval stands"
+            exit 0
+          fi
+          echo "::error::PR $PR head moved from $HEAD_SHA to ${current:-unknown} after approval; dismissing the approval and disabling auto-merge"
+          # Dismiss every still-live approval by this workflow's bot pinned to
+          # the verified SHA: the one this run made (even if the run was
+          # cancelled before recording its id) and none on any other SHA.
+          # Approvals the ruleset already dismissed on push are skipped. If the
+          # list fails, fall back to the id the approve step recorded.
+          if listed="$(gh api --paginate "repos/$REPO/pulls/$PR/reviews" \
+            --jq '.[] | select(.user.login == "github-actions[bot]" and .state == "APPROVED") | [.id, .commit_id] | @tsv')"; then
+            ids="$(awk -F'\t' -v sha="$HEAD_SHA" '$2 == sha { print $1 }' <<<"$listed")"
+          else
+            echo "::error::Could not list reviews on PR $PR; dismissing only the recorded approval"
+            ids="$REVIEW_ID"
+          fi
+          msg="The PR head moved from $HEAD_SHA to ${current:-an unreadable SHA} after this approval; the new head was not verified. A human must review."
+          while read -r id; do
+            if gh api -X PUT "repos/$REPO/pulls/$PR/reviews/$id/dismissals" \
+              -f event=DISMISS -f message="$msg" < /dev/null > /dev/null; then
+              echo "Dismissed review $id"
+            else
+              echo "::error::Could not dismiss review $id on PR $PR"
+            fi
+          done < <(grep -E '^[0-9]+$' <<<"$ids" | sort -u)
+          # --disable-auto plus the failing job is the real guard even if
+          # dismissal returns 403 (e.g. review dismissal restricted by the ruleset).
+          if [ "$auto" = "false" ]; then
+            echo "Auto-merge is not enabled on PR $PR"
+          elif ! gh pr merge --disable-auto "$PR_URL" < /dev/null; then
+            echo "::error::Could not disable auto-merge on PR $PR"
+          fi
+          exit 1
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          REVIEW_ID: ${{ steps.approve.outputs.review_id }}
 
       - name: Comment once on major updates
         if: steps.metadata.outputs.update-type == 'version-update:semver-major'
