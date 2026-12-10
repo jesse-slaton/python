@@ -251,6 +251,29 @@ def test_bomless_utf16_clean_text_passes(tmp_path: Path) -> None:
     assert run_check(root, ["le.txt"]) == []
 
 
+CJK_PARAGRAPH = (
+    "\u4f60\u597d\uff0c\u4e16\u754c\u3002\u8fd9\u662f\u4e00\u6bb5\u4e2d\u6587\u6587\u672c\n"
+)
+
+
+@pytest.mark.parametrize("codec", ["utf-16-le", "utf-16-be"])
+@pytest.mark.parametrize(
+    "text",
+    ["\u4f60\u597d\U0001f600", CJK_PARAGRAPH + "\u5b8c\u6210 \U0001f600\n" + CJK_PARAGRAPH],
+    ids=["short_cjk", "cjk_paragraph"],
+)
+def test_bomless_non_ascii_utf16_is_decoded(tmp_path: Path, codec: str, text: str) -> None:
+    root = make_repo(tmp_path, {"f.txt": text.encode(codec)})
+    hits = run_check(root, ["f.txt"])
+    assert [h.codepoint for h in hits] == [0x1F600]
+
+
+@pytest.mark.parametrize("codec", ["utf-16-le", "utf-16-be"])
+def test_bomless_non_ascii_utf16_clean_text_passes(tmp_path: Path, codec: str) -> None:
+    root = make_repo(tmp_path, {"f.txt": CJK_PARAGRAPH.encode(codec)})
+    assert run_check(root, ["f.txt"]) == []
+
+
 def test_nul_binaries_stay_skipped(tmp_path: Path) -> None:
     blob = bytes(range(256)) * 8
     root = make_repo(tmp_path, {"a.bin": blob, "zeros.bin": b"\x00" * 64})

@@ -139,8 +139,8 @@ def _guess_bomless_utf16(data: bytes) -> str | None:
 
     Heuristic: mostly-ASCII UTF-16 has a NUL in every other byte. The high-byte
     position (odd for LE, even for BE) must be NUL in at least half the code units
-    and the other position in under a quarter (a few characters above U+00FF are fine). Non-Latin UTF-16 without a BOM is not
-    detected; such a file is skipped like any other binary.
+    and the other position in under a quarter (a few characters above U+00FF are
+    fine). Used only to break a tie when both byte orders decode to plausible text.
     """
     sample = data[:8192]
     units = len(sample) // 2
@@ -155,25 +155,101 @@ def _guess_bomless_utf16(data: bytes) -> str | None:
     return None
 
 
-def _decode_bomless_utf16(data: bytes) -> str | None:
-    """Decode BOM-less UTF-16 text, or None when the NUL-bearing data is binary."""
-    codec = _guess_bomless_utf16(data)
-    if codec is None:
+_ALLOWED_CONTROLS = frozenset("\t\n\r")
+_UTF16_CODECS = ("utf-16-le", "utf-16-be")
+_MIN_UTF16_BYTES = 4
+BMP_MAX = 0xFFFF
+
+
+def _plausible_text(text: str) -> bool:
+    """True when text looks like deliberately written text rather than decoded noise.
+
+    Rejects U+FFFD, controls other than tab/newline/carriage return, surrogates,
+    private-use and unassigned code points. Unassigned code points inside a vendored
+    emoji range are accepted so emoji newer than this Python's Unicode tables still
+    count as text (and are then reported).
+    """
+    for ch in text:
+        if ch in _ALLOWED_CONTROLS:
+            continue
+        if ch == "\ufffd":
+            return False
+        if unicodedata.category(ch) in {"Cc", "Cs", "Co", "Cn"} and not is_emoji(ord(ch)):
+            return False
+    return True
+
+
+def _decode_bomless_utf16(data: bytes) -> tuple[str, str] | None:
+    """Return (codec, text) for BOM-less UTF-16 text, or None when data is not.
+
+    Every non-ASCII UTF-16 byte stream is "valid" in some byte order, so a strict
+    decode alone cannot decide. Each of LE and BE must decode strictly (even length,
+    no unpaired surrogates) AND yield plausible text (see _plausible_text). Exactly
+    one plausible order wins. When both are plausible (mostly-ASCII text reads as
+    CJK in the wrong order) the NUL-position heuristic of _guess_bomless_utf16
+    breaks the tie, then the order that yields more valid surrogate pairs; with no
+    clear answer the file is treated as binary.
+    """
+    if len(data) < _MIN_UTF16_BYTES or len(data) % 2:
         return None
+    found: dict[str, str] = {}
+    for codec in _UTF16_CODECS:
+        try:
+            text = data.decode(codec)
+        except UnicodeDecodeError:
+            continue
+        if _plausible_text(text):
+            found[codec] = text
+    if len(found) == 1:
+        return next(iter(found.items()))
+    if len(found) < len(_UTF16_CODECS):
+        return None
+    guess = _guess_bomless_utf16(data)
+    if guess in found:
+        return guess, found[guess]
+    # Surrogate pairs (astral characters, e.g. emoji) are a strong byte-order signal:
+    # a valid pair in one order is almost never a valid pair in the other.
+    astral = {c: sum(ord(ch) > BMP_MAX for ch in t) for c, t in found.items()}
+    best = max(astral.values())
+    winners = [c for c, n in astral.items() if n == best]
+    if best > 0 and len(winners) == 1:
+        return winners[0], found[winners[0]]
+    return None
+
+
+def _strict_utf8(data: bytes) -> str | None:
+    """Decode data as UTF-8 (a leading BOM is consumed), or None when invalid."""
     try:
-        text = data.decode(codec)
+        return data.removeprefix(b"\xef\xbb\xbf").decode("utf-8")
     except UnicodeDecodeError:
         return None
-    # Binary data that happens to decode shows up as control characters.
-    if any(c < " " and c not in "\t\n\r\f" for c in text[:8192]):
-        return None
-    return text
+
+
+def _decode_nonbom(data: bytes) -> tuple[str | None, bool]:
+    """Decode BOM-less data; return (text or None for binary, was_utf16).
+
+    NUL-free valid UTF-8 is text. Anything else (a NUL in the first 8 KiB, or invalid
+    UTF-8) is first tried as BOM-less UTF-16 (see _decode_bomless_utf16). Failing
+    that, NUL-bearing data is binary and NUL-free invalid UTF-8 decodes with U+FFFD
+    substitution (reported separately by invalid_utf8_hits, never silent).
+    """
+    has_nul = b"\x00" in data[:8192]
+    if not has_nul:
+        text = _strict_utf8(data)
+        if text is not None:
+            return text, False
+    utf16 = _decode_bomless_utf16(data)
+    if utf16 is not None:
+        return utf16[1], True
+    if has_nul:
+        return None, False
+    return data.removeprefix(b"\xef\xbb\xbf").decode("utf-8", errors="replace"), False
 
 
 def decode(data: bytes) -> str | None:
     """Decode file bytes to text, or None for a binary file.
 
-    UTF-16 (BOM-detected, or BOM-less detected by _guess_bomless_utf16) is decoded
+    UTF-16 (BOM-detected, or BOM-less detected by _decode_bomless_utf16) is decoded
     rather than skipped; a leading UTF-8 or UTF-16 BOM is consumed (a BOM at the
     start of a file is allowed). Invalid UTF-8 decodes with U+FFFD substitution;
     invalid_utf8_hits reports where, so it is never silent.
@@ -183,14 +259,14 @@ def decode(data: bytes) -> str | None:
             return data.decode("utf-16")  # consumes the BOM
         except UnicodeDecodeError:
             return None
-    if b"\x00" in data[:8192]:
-        return _decode_bomless_utf16(data)
-    return data.removeprefix(b"\xef\xbb\xbf").decode("utf-8", errors="replace")
+    return _decode_nonbom(data)[0]
 
 
 def invalid_utf8_hits(data: bytes, path: str) -> list[Hit]:
     """Report the first invalid UTF-8 byte of a non-UTF-16 text file, if any."""
     if data.startswith((b"\xff\xfe", b"\xfe\xff")) or b"\x00" in data[:8192]:
+        return []
+    if _decode_bomless_utf16(data) is not None and _strict_utf8(data) is None:
         return []
     body = data.removeprefix(b"\xef\xbb\xbf")
     try:
