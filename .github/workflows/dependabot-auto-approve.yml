@@ -51,7 +51,13 @@
 # down in one pass with no sleeps (--disable-auto first, then dismissal)
 # before any retry. The approval id recorded by the approve step is always
 # dismissed too, and read back directly at the end, because the reviews list
-# can lag behind a just-created review. A job cancelled before it starts has approved
+# can lag behind a just-created review. If the id was never recorded (a cancel
+# between the approve POST and the output write, or an approve step that failed
+# early), the lagging list cannot prove safety, so the final check fails closed
+# with "approval state unknown (approval id not recorded)" after dismissing any
+# approval the list does show. The approve step's outcome cannot separate the
+# cases (a skipped approve step also skips this one), so a failed approve is an
+# accepted noisy guard failure. A job cancelled before it starts has approved
 # nothing, so there is nothing to clean up. The job has no `needs:`, so
 # always() cannot make it run after a failed upstream job.
 # The concurrency group is expected to keep the next run pending until this
@@ -306,6 +312,16 @@ jobs:
             else
               up+=("approval state unknown")
             fi
+          elif [ "$APPROVE_OUTCOME" != skipped ]; then
+            # No recorded id (the run may have been cancelled after the POST,
+            # before the id was written). A listing can lag the POST, so an
+            # empty or non-proving listing is not proof that no approval
+            # remains: fail closed. Only a skipped approve step (no POST was
+            # ever made) is known safe. Noisy on an early approve failure.
+            case " ${up[*]} " in
+              *"approval state unknown"*) ;;
+              *) up+=("approval state unknown (approval id not recorded)") ;;
+            esac
           fi
           if armed="$(retry gh api "repos/$REPO/pulls/$PR" \
             --jq '.auto_merge != null | tostring' < /dev/null)"; then
@@ -331,6 +347,7 @@ jobs:
           PR_URL: ${{ github.event.pull_request.html_url }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           REVIEW_ID: ${{ steps.approve.outputs.review_id }}
+          APPROVE_OUTCOME: ${{ steps.approve.outcome }}
 
       - name: Comment once on major updates
         if: steps.metadata.outputs.update-type == 'version-update:semver-major'
