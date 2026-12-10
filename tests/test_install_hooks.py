@@ -109,6 +109,11 @@ PRE_PUSH_SKIPS_ORIGIN = """#!/bin/sh
 [ "$1" = origin ] && exit 0
 exec "$(git rev-parse --git-common-dir)/hooks/pre-push" "$@"
 """
+# Appends a blank line to git's ref list, so the repo hook does not see git's
+# exact input: must be refused.
+PRE_PUSH_APPENDS_BLANK_LINE = """#!/bin/sh
+{{ cat; echo; }} | "$(git rev-parse --git-common-dir)/hooks/pre-push" "$@"
+"""
 # Runs the repo pre-push without git's ref list on stdin: must be refused.
 PRE_PUSH_DROPS_STDIN = """#!/bin/sh
 exec "$(git rev-parse --git-common-dir)/hooks/pre-push" "$@" </dev/null
@@ -415,6 +420,10 @@ class InstallHooksTest(unittest.TestCase):
                 "pre-push": PRE_PUSH_MAIN_ONLY,
             },
             "pre-push drops stdin": {**chaining_bodies(), "pre-push": PRE_PUSH_DROPS_STDIN},
+            "pre-push appends a blank line": {
+                **chaining_bodies(),
+                "pre-push": PRE_PUSH_APPENDS_BLANK_LINE,
+            },
             "pre-push delegates only for new refs": {
                 **chaining_bodies(),
                 "pre-push": PRE_PUSH_NEW_REFS_ONLY,
