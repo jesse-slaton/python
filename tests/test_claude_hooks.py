@@ -12,6 +12,7 @@ import json
 import re
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from typing import Any
@@ -198,6 +199,52 @@ class GuardCiLocksTest(HookTestCase):
             with self.subTest(path):
                 payload = {"tool_name": "Write", "tool_input": {"file_path": path, "content": "x"}}
                 self.assertIsNone(self.decision(run_hook("guard_ci_locks.py", payload)))
+
+    def test_symlink_into_lock_dir_denied(self) -> None:
+        # CP-75-R3d: a symlink that resolves into a lock directory, or onto a lock
+        # file, is denied; the path is matched lexically AND after realpath.
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            for family in ("ci-requirements", "ci-tools"):
+                (repo / ".github" / family).mkdir(parents=True)
+                (repo / ".github" / family / "lint.lock").write_text("x")
+            (repo / "req-alias").symlink_to(repo / ".github" / "ci-requirements")
+            (repo / "tools-alias").symlink_to(repo / ".github" / "ci-tools")
+            (repo / "gh-alias").symlink_to(repo / ".github")
+            (repo / "lock-link.txt").symlink_to(repo / ".github" / "ci-tools" / "lint.lock")
+            (Path(tmp) / "checkout-link").symlink_to(repo)
+            (repo / "dangling").symlink_to(repo / "scripts-missing")
+            cases = (
+                ("Edit", {"file_path": "req-alias/lint.lock"}, "Edit the matching .in"),
+                ("Edit", {"file_path": f"{repo}/req-alias/lint.lock"}, "Edit the matching .in"),
+                ("Write", {"file_path": "req-alias/new.lock"}, "Edit the matching .in"),
+                ("Edit", {"file_path": "tools-alias/lint.lock"}, "header comment"),
+                ("Write", {"file_path": "tools-alias/new.lock"}, "header comment"),
+                ("Edit", {"file_path": "gh-alias/ci-tools/lint.lock"}, "header comment"),
+                ("Edit", {"file_path": "lock-link.txt"}, "header comment"),
+                ("Edit", {"file_path": f"{tmp}/checkout-link/.github/ci-tools/lint.lock"}, None),
+                ("Edit", {"file_path": "sub/../req-alias/lint.lock"}, "Edit the matching .in"),
+            )
+            for tool, args, expected in cases:
+                with self.subTest(args=args):
+                    payload = {"tool_name": tool, "tool_input": args, "cwd": str(repo)}
+                    result = run_hook("guard_ci_locks.py", payload)
+                    self.assertEqual(self.decision(result), "deny")
+                    if expected:
+                        self.assertIn(expected, result.stdout)
+            for out_dir in ("req-alias", "tools-alias", "gh-alias/ci-tools", "req-alias/sub"):
+                with self.subTest(output_dir=out_dir):
+                    payload = {
+                        "tool_name": "mcp__gortex__edit",
+                        "tool_input": {"operation": "skill", "options": {"output_dir": out_dir}},
+                        "cwd": str(repo),
+                    }
+                    self.assertEqual(self.decision(run_hook("guard_ci_locks.py", payload)), "deny")
+            for path in ("gh-alias/workflows/ci.yml", "dangling/x.lock", "req-alias/../x.lock"):
+                with self.subTest(allowed=path):
+                    payload = {"tool_name": "Edit", "tool_input": {"file_path": path}}
+                    payload["cwd"] = str(repo)
+                    self.assertIsNone(self.decision(run_hook("guard_ci_locks.py", payload)))
 
     def test_fails_open(self) -> None:
         for payload in ("not json", "[]", {"tool_input": "oops"}, {}):

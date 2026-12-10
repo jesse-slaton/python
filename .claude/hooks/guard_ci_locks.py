@@ -6,6 +6,11 @@ generated; a hand edit either fails the lock-freshness check or, worse, pins
 something the .in source never asked for. Fails open on an internal error, but
 a Gortex write whose target cannot be determined fails CLOSED (see below).
 
+Every path (file or directory) is matched twice: lexically (normalized,
+relative paths taken against the hook input `cwd`) and with its symlinks
+resolved by os.path.realpath, so a symlink into a lock directory or onto a
+lock file cannot hide one.
+
 Native tools: `file_path` (Edit, Write, MultiEdit) or `notebook_path`.
 
 Gortex tools (`mcp__gortex__{edit,refactor}` and the plugin prefix
@@ -151,21 +156,57 @@ def _parts(path: str, cwd: str) -> tuple[str, ...]:
     return tuple(p.lower() for p in PurePath(os.path.normpath(path)).parts)
 
 
-def lock_family(path: str, cwd: str = "") -> str | None:
-    """The lock directory ("ci-requirements" / "ci-tools") PATH names, else None.
+def _resolved_parts(path: str, cwd: str) -> tuple[str, ...] | None:
+    """Lowercased parts of PATH with every symlink resolved (os.path.realpath).
 
-    Matches <anything>/.github/ci-requirements|ci-tools/<x>.lock. PATH is resolved
-    against CWD when relative and normalized (so `..` segments cannot hide a lock),
-    and the family comes from that same resolved path; the directory names and
-    extension match case-insensitively (macOS default filesystems are
-    case-insensitive).
+    A relative PATH is taken against CWD, else $CLAUDE_PROJECT_DIR, else the
+    hook's own working directory (Claude Code runs hooks in the session cwd).
+    realpath resolves the existing part of the path and keeps the rest, so a
+    file that does not exist yet still resolves through its parent
+    directories. None when the path cannot be resolved (a NUL byte).
     """
-    parts = _parts(path, cwd)
+    path = path.replace("\\", "/")
+    base = cwd or os.environ.get("CLAUDE_PROJECT_DIR", "")
+    if base and not PurePath(path).is_absolute():
+        path = str(PurePath(base) / path)
+    try:
+        real = os.path.realpath(path)
+    except (OSError, ValueError):
+        return None
+    return tuple(p.lower() for p in PurePath(real).parts)
+
+
+def _all_parts(path: str, cwd: str) -> list[tuple[str, ...]]:
+    """The lexical parts of PATH, then its symlink-resolved parts when they differ.
+
+    Matching both means a symlink cannot hide a lock (`alias/lint.lock` where
+    `alias` points at .github/ci-requirements, or a link whose target is a lock
+    file), and a symlinked checkout (the lexical path) still matches.
+    """
+    lexical = _parts(path, cwd)
+    resolved = _resolved_parts(path, cwd)
+    return [lexical] if resolved in {None, lexical} else [lexical, resolved]
+
+
+def _family(parts: tuple[str, ...]) -> str | None:
+    """The lock family when PARTS end in .github/<lock dir>/<x>.lock, else None."""
     if len(parts) < 3:  # noqa: PLR2004 - .github, dir, file
         return None
     if (parts[-3], parts[-2]) in LOCK_DIRS and parts[-1].endswith(".lock"):
         return parts[-2]
     return None
+
+
+def lock_family(path: str, cwd: str = "") -> str | None:
+    """The lock directory ("ci-requirements" / "ci-tools") PATH names, else None.
+
+    Matches <anything>/.github/ci-requirements|ci-tools/<x>.lock. PATH is resolved
+    against CWD when relative and normalized (so `..` segments cannot hide a lock),
+    then checked again with its symlinks resolved; the family comes from the
+    first of those that matches. The directory names and extension match
+    case-insensitively (macOS default filesystems are case-insensitive).
+    """
+    return next(filter(None, map(_family, _all_parts(path, cwd))), None)
 
 
 def is_ci_lock(path: str, cwd: str = "") -> bool:
@@ -174,9 +215,10 @@ def is_ci_lock(path: str, cwd: str = "") -> bool:
 
 
 def in_lock_dir(path: str, cwd: str = "") -> bool:
-    """True when directory PATH is a lock directory or inside one."""
-    parts = _parts(path, cwd)
-    return any(pair in LOCK_DIRS for pair in itertools.pairwise(parts))
+    """True when directory PATH (lexical or symlink-resolved) is or is inside a lock dir."""
+    return any(
+        pair in LOCK_DIRS for parts in _all_parts(path, cwd) for pair in itertools.pairwise(parts)
+    )
 
 
 def _str(value: object, what: str) -> str:
