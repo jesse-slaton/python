@@ -285,4 +285,4 @@ Accepted gaps (a text guard cannot see these):
   only the command line; the file may not exist yet or may be written by an
   earlier command on the same line, so its content is not read.
 
-Tests: `tests/test_claude_hooks.py`. They run in CI through the repo-level `pytest tests` step added by the separate PR #73 (not yet merged, so until it lands CI does not run them); run locally with `python3 -m unittest tests.test_claude_hooks`.
+Tests: `tests/test_claude_hooks.py`. They run in CI through the repo-level `pytest tests` step added by the separate PR #73 (not yet merged, so until it lands CI does not run them); run locally from the repository root with `python3 -m unittest discover -s tests -p test_claude_hooks.py` (directory discovery: `tests/` has no `__init__.py`, so the module form `tests.test_claude_hooks` can import another package named `tests` instead). No CI step or script uses the module form; `scripts/pre-push-gate.sh` and CI run pytest in `update-catalog-fetcher/`.
