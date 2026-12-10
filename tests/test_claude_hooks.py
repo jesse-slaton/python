@@ -149,6 +149,28 @@ DENIED = [
     "git config --system core.hooksPath /x",
     "git config --worktree core.hooksPath /x",
     "git config --local core.hooksPath ''",
+    # CP-75-1: section-wide and editor-based removal, subcommand syntax, case.
+    "git config --global --remove-section core",
+    "git config --remove-section core",
+    "git config --remove-section CORE",
+    "git config --global --rename-section core corex",
+    "git config --rename-section Core other",
+    "git config --edit",
+    "git config --global --edit",
+    "git config -e",
+    "git config --global -e",
+    "git config remove-section core",
+    "git config remove-section --global Core",
+    "git config rename-section core x",
+    "git config edit",
+    "git config edit --global",
+    "git config unset CORE.HOOKSPATH",
+    "git config --replace-all core.hookspath /z",
+    "git config --remove-sec core",
+    "git config core.HOOKSPATH /x",
+    "git config Core.HooksPath /x",
+    "git -c core.HOOKSPATH=/x commit -m x",
+    "git -c Core.HooksPath=/x commit -m x",
 ]
 ALLOWED = [
     "git commit -m 'skip with --no-verify -n later'",
@@ -177,6 +199,11 @@ ALLOWED = [
     "git commit -m x \\\n--amend",
     "git --config-env=user.name=NAME commit -m x",
     "git -c user.name=x commit -m x",
+    "git config --remove-section user",
+    "git config --global --rename-section user other",
+    "git config remove-section alias",
+    "git config --get-regexp core",
+    "git config --list",
 ]
 
 

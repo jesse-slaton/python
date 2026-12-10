@@ -6,8 +6,10 @@ Denied:
   * `git push` with --no-verify (for push, -n is --dry-run and is allowed);
   * both commands also deny any abbreviation of --no-verify of 6+ chars (`--no-v`...);
   * any write of core.hooksPath: `git config [--scope] core.hooksPath VALUE`,
-    `--unset`, `--add`, `--replace-all`, `git config set|unset ...`, and a
-    command-scope `git -c core.hooksPath=...`.
+    `--unset`, `--add`, `--replace-all`, `--remove-section core`,
+    `--rename-section core X`, `--edit`, the `git config set|unset|
+    remove-section|rename-section|edit` subcommands, and a command-scope
+    `git -c core.hooksPath=...`. Keys and section names compare case-insensitively.
 
 Matching is token-based (shlex) and deliberately conservative: text inside a
 quoted argument (a commit message) is one token and never matches, and an
@@ -49,9 +51,13 @@ COMMIT_SHORT_WITH_VALUE = set("mFCct")
 # Short commit options whose value may only be attached (-S<key>, -u<mode>).
 COMMIT_SHORT_OPTIONAL_VALUE = set("Su")
 CONFIG_OPTS_WITH_VALUE = {"-f", "--file", "--blob", "--type", "--default", "--comment"}
-CONFIG_WRITE_FLAGS = {"--unset", "--unset-all", "--add", "--replace-all", "--rename-section"}
+CONFIG_WRITE_FLAGS = {"--unset", "--unset-all", "--add", "--replace-all"}
+CONFIG_SECTION_FLAGS = {"--remove-section", "--rename-section"}
+CONFIG_SUBCOMMANDS = {"set", "unset", "get", "list", "edit", "remove-section", "rename-section"}
+CONFIG_MIN_PREFIX = len("--unset")
 CONFIG_READ_FLAGS = {"--get", "--get-all", "--get-regexp", "--get-urlmatch", "-l", "--list"}
 HOOKS_KEY = "core.hookspath"
+CORE_SECTION = "core"
 NO_VERIFY = "--no-verify"
 # git's parse-options accepts any unambiguous prefix of a long option. For
 # commit and push, `--no-v` also prefixes --no-verbose, so git itself rejects
@@ -144,32 +150,64 @@ def commit_skips_hooks(args: list[str]) -> str | None:
     return None
 
 
-def config_writes_hookspath(args: list[str]) -> bool:
-    """True when `git config ARGS` writes (sets, adds or unsets) core.hooksPath."""
-    if args and args[0] in {"set", "unset"}:
-        return any(a.lower() == HOOKS_KEY for a in args[1:])
-    if args and args[0] in {"get", "list"}:
-        return False
+def _config_flag(tok: str, flags: set[str]) -> bool:
+    """True when TOK is one of FLAGS or a 6+ char abbreviation of a long one."""
+    if tok in flags:
+        return True
+    return (
+        tok.startswith("--")
+        and len(tok) >= CONFIG_MIN_PREFIX
+        and any(f.startswith(tok) for f in flags)
+    )
+
+
+def _scan_config(args: list[str]) -> tuple[list[str], set[str]]:
+    """Split `git config` args (after any subcommand) into positionals and flag kinds."""
     positional: list[str] = []
-    write_flag = False
-    read_flag = False
+    kinds: set[str] = set()
     i = 0
     while i < len(args):
         tok = args[i]
         i += 1
         if tok in CONFIG_OPTS_WITH_VALUE:
             i += 1
-        elif tok in CONFIG_WRITE_FLAGS:
-            write_flag = True
-        elif tok in CONFIG_READ_FLAGS:
-            read_flag = True
+        elif tok == "-e" or _config_flag(tok, {"--edit"}):
+            kinds.add("edit")
+        elif _config_flag(tok, CONFIG_SECTION_FLAGS):
+            kinds.add("section")
+        elif _config_flag(tok, CONFIG_WRITE_FLAGS):
+            kinds.add("write")
+        elif _config_flag(tok, CONFIG_READ_FLAGS):
+            kinds.add("read")
         elif not tok.startswith("-"):
             positional.append(tok)
-    if not positional or positional[0].lower() != HOOKS_KEY:
+    return positional, kinds
+
+
+def config_writes_hookspath(args: list[str]) -> bool:
+    """True when `git config ARGS` can set, unset or rewrite core.hooksPath.
+
+    Covers the key itself (set, add, replace-all, unset), whole-section changes
+    (`--remove-section core`, `--rename-section core X`) and `--edit`, which
+    opens an editor on a config file that may hold the key. Both the classic
+    flag syntax and the git >= 2.46 subcommand syntax (`set`, `unset`,
+    `remove-section`, `rename-section`, `edit`) are handled. Section and
+    variable names are case-insensitive in git, so every compare lowercases.
+    """
+    sub = args[0] if args and args[0] in CONFIG_SUBCOMMANDS else None
+    positional, kinds = _scan_config(args[1:] if sub else args)
+    if sub in {"get", "list"}:
         return False
-    if write_flag:
+    if sub == "edit" or "edit" in kinds:
         return True
-    return not read_flag and len(positional) >= 2  # noqa: PLR2004 - key + value
+    first = positional[0].lower() if positional else ""
+    if sub in {"remove-section", "rename-section"} or "section" in kinds:
+        return first == CORE_SECTION
+    if first != HOOKS_KEY:
+        return False
+    if sub in {"set", "unset"} or "write" in kinds:
+        return True
+    return "read" not in kinds and len(positional) >= 2  # noqa: PLR2004 - key + value
 
 
 def command_scope_hookspath(opts: list[str]) -> bool:
