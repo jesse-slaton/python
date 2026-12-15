@@ -364,6 +364,42 @@ class InstallHooksTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("OK: hook shims installed", result.stdout)
 
+    def test_install_leaves_worktree_clean(self) -> None:
+        # A clean clone must stay clean: the installer must not chmod the sourced
+        # library scripts/lib-hookspath.sh (tracked 100644), and it must still
+        # make every entry point executable. Commit the baseline in the
+        # throwaway repo so git reports any mode change, then strip the
+        # executable bit from every file the installer chmods.
+        self.assertEqual(self.git("config", "--local", "core.fileMode", "true").returncode, 0)
+        lib = self.repo / "scripts" / "lib-hookspath.sh"
+        lib.chmod(0o644)
+        self.assertEqual(self.git("add", "scripts", ".githooks").returncode, 0)
+        committed = self.git("commit", "-q", "-m", "chore: baseline")
+        self.assertEqual(committed.returncode, 0, committed.stderr)
+        executables = [self.repo / ".githooks" / name for name in HOOKS] + [
+            self.repo / "scripts" / name
+            for name in (
+                "install-hooks.sh",
+                "check-hooks.sh",
+                "check-ci-locks-fresh.sh",
+                "pre-push-gate.sh",
+            )
+        ]
+        for path in executables:
+            self.assertTrue(os.access(path, os.X_OK), f"{path} should start executable")
+            path.chmod(0o644)
+        result = self.install()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for path in executables:
+            self.assertTrue(os.access(path, os.X_OK), f"install did not make {path} executable")
+        after = self.git("status", "--porcelain")
+        self.assertEqual(after.returncode, 0, after.stderr)
+        self.assertEqual(after.stdout, "", after.stdout + after.stderr)
+        self.assertEqual(lib.stat().st_mode & 0o777, 0o644)
+        indexed = self.git("ls-files", "-s", "scripts/lib-hookspath.sh")
+        self.assertEqual(indexed.returncode, 0, indexed.stderr)
+        self.assertTrue(indexed.stdout.startswith("100644 "), indexed.stdout)
+
     def test_check_fails_before_install(self) -> None:
         result = self.check()
         self.assertNotEqual(result.returncode, 0)
