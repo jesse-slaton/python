@@ -30,7 +30,7 @@ Python tool to fetch Windows updates from Microsoft Update Catalog and generate 
 
 ## Structure
 
-```
+```text
 python/
   packagemanager-tui/       # Package manager TUI application
   update-catalog-fetcher/   # Microsoft Update Catalog fetcher for Tanium Deploy

@@ -17,26 +17,30 @@ Modern terminal user interface for managing Windows packages via winget and othe
 ### From Source
 
 1. Install dependencies:
-```bash
-pip install -r requirements.txt
-```
+
+   ```bash
+   pip install -r requirements.txt
+   ```
 
 2. Run the application:
-```bash
-python packagemanager_tui.py
-```
+
+   ```bash
+   python packagemanager_tui.py
+   ```
 
 ### Building Portable EXE
 
 1. Install build dependencies:
-```bash
-pip install pyinstaller
-```
+
+   ```bash
+   pip install pyinstaller
+   ```
 
 2. Build the executable:
-```bash
-pyinstaller build.spec
-```
+
+   ```bash
+   pyinstaller build.spec
+   ```
 
 The executable will be created in the `dist/` directory as `packagemanager-tui.exe`.
 
@@ -45,6 +49,7 @@ The executable will be created in the `dist/` directory as `packagemanager-tui.e
 ### Running the TUI
 
 Simply run the executable or Python script:
+
 ```bash
 packagemanager-tui.exe
 # or
@@ -68,11 +73,13 @@ python packagemanager_tui.py
 ### Self-Updating
 
 To update the application to the latest version:
+
 ```bash
 packagemanager-tui.exe -U
 ```
 
 This will:
+
 1. Check GitHub releases for the latest version
 2. Download the new executable if available
 3. Replace the current executable

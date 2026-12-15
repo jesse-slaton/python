@@ -9,6 +9,7 @@ This document outlines the development workflow, tools, and best practices for t
 - git
 
 Check your Python version:
+
 ```bash
 python --version
 ```
@@ -16,53 +17,61 @@ python --version
 ## Initial Setup
 
 1. Clone the repository:
-```bash
-git clone <repository-url>
-cd python
-```
+
+   ```bash
+   git clone <repository-url>
+   cd python
+   ```
 
 2. Create and activate a virtual environment:
-```bash
-# Windows
-python -m venv venv
-venv\Scripts\activate
 
-# Linux/macOS
-python -m venv venv
-source venv/bin/activate
-```
+   ```bash
+   # Windows
+   python -m venv venv
+   venv\Scripts\activate
+
+   # Linux/macOS
+   python -m venv venv
+   source venv/bin/activate
+   ```
 
 3. Install development dependencies:
-```bash
-pip install -r requirements-dev.txt
-```
+
+   ```bash
+   pip install -r requirements-dev.txt
+   ```
 
 4. Install project-specific dependencies:
-```bash
-cd packagemanager-tui
-pip install -r requirements.txt
-```
+
+   ```bash
+   cd packagemanager-tui
+   pip install -r requirements.txt
+   ```
 
 ## Development Tools
 
 ### Testing with pytest
 
 Run all tests:
+
 ```bash
 pytest
 ```
 
 Run tests with coverage report:
+
 ```bash
 pytest --cov=. --cov-report=term-missing
 ```
 
 Run specific test file:
+
 ```bash
 pytest tests/test_module.py
 ```
 
 Run tests with verbose output:
+
 ```bash
 pytest -v
 ```
@@ -72,16 +81,19 @@ pytest -v
 Ruff is a fast Python linter that replaces flake8, isort, pyupgrade, and more.
 
 Check code for issues:
+
 ```bash
 ruff check .
 ```
 
 Auto-fix issues where possible:
+
 ```bash
 ruff check --fix .
 ```
 
 Format code:
+
 ```bash
 ruff format .
 ```
@@ -89,6 +101,7 @@ ruff format .
 ### Type Checking with mypy
 
 Run type checking:
+
 ```bash
 mypy .
 ```
@@ -96,11 +109,13 @@ mypy .
 ### Code Formatting with Black
 
 Format all Python files:
+
 ```bash
 black .
 ```
 
 Check formatting without making changes:
+
 ```bash
 black --check .
 ```
@@ -108,24 +123,31 @@ black --check .
 ### Static Analysis
 
 #### Pylint
+
 Run comprehensive code analysis:
+
 ```bash
 pylint **/*.py
 ```
 
 Generate report for SonarQube:
+
 ```bash
 pylint **/*.py --output-format=parseable > pylint-report.txt
 ```
 
 #### Bandit (Security Analysis)
+
 Scan for security issues:
+
 ```bash
 bandit -r . -f json -o bandit-report.json
 ```
 
 #### Vulture (Dead Code Detection)
+
 Find unused code:
+
 ```bash
 vulture .
 ```
@@ -133,6 +155,7 @@ vulture .
 ### SonarQube Analysis
 
 If you have SonarQube set up, run analysis with:
+
 ```bash
 sonar-scanner
 ```
@@ -142,14 +165,17 @@ Configuration is in `sonar-project.properties`.
 ## Code Quality Standards
 
 ### Code Coverage Target
+
 - Maintain >80% code coverage for all modules
 - Critical modules should have >90% coverage
 - All public functions must have tests
 
 ### Type Hints
+
 - All function parameters and return values must have type hints
 - Use `typing` module for complex types
 - Example:
+
 ```python
 from typing import List, Dict, Optional
 
@@ -160,10 +186,12 @@ def process_packages(packages: List[str], options: Optional[Dict[str, str]] = No
 ```
 
 ### Docstrings
+
 - All public functions, classes, and modules must have docstrings
 - Use Google-style docstrings
 - Include Args, Returns, and Raises sections where applicable
 - Example:
+
 ```python
 def install_package(package_name: str, version: Optional[str] = None) -> bool:
     """Install a package using the package manager.
@@ -183,6 +211,7 @@ def install_package(package_name: str, version: Optional[str] = None) -> bool:
 ```
 
 ### Naming Conventions
+
 - Functions and variables: `snake_case`
 - Classes: `PascalCase`
 - Constants: `UPPER_CASE`
@@ -193,30 +222,35 @@ def install_package(package_name: str, version: Optional[str] = None) -> bool:
 Before committing code, run these checks:
 
 1. Format code:
-```bash
-ruff format .
-black .
-```
+
+   ```bash
+   ruff format .
+   black .
+   ```
 
 2. Fix linting issues:
-```bash
-ruff check --fix .
-```
+
+   ```bash
+   ruff check --fix .
+   ```
 
 3. Run type checking:
-```bash
-mypy .
-```
+
+   ```bash
+   mypy .
+   ```
 
 4. Run tests with coverage:
-```bash
-pytest --cov=. --cov-report=term-missing
-```
+
+   ```bash
+   pytest --cov=. --cov-report=term-missing
+   ```
 
 5. Security scan:
-```bash
-bandit -r .
-```
+
+   ```bash
+   bandit -r .
+   ```
 
 ### Git hooks and the local gate
 
@@ -279,14 +313,20 @@ hooks directory or a global one, because the installer owns only `pre-commit`,
 `commit-msg` and `pre-push`.
 
 - `pre-commit`: runs the pre-commit framework's pre-commit hooks (gitleaks,
-  typos, actionlint, whitespace). Warns and skips when `pre-commit` is not installed.
+  typos, markdownlint-cli2, actionlint, whitespace, check-chars). Warns and
+  skips when `pre-commit` is not installed. `markdownlint-cli2` checks
+  Markdown structure (`.markdownlint-cli2.jsonc`, line length MD013 off) on
+  `.md`, `.MD` and `.markdown` files, excluding generated or vendored
+  directories at the repository root; the framework also runs it in the gate
+  and CI.
 - `commit-msg`: runs the conventional-commit check. Same warn-and-skip fallback.
 - `pre-push`: requires every commit being pushed to be signed (only commits not
   already on the remote are checked), then runs the full local gate. There is no
   skip switch; `PUSH_GATE` accepts only empty or `full`.
 
-The gate mirrors `.github/workflows/ci.yml` (ruff, pre-commit, fetcher pytest,
-bandit, pip-audit, zizmor, mypy, actionlint, CI lock freshness). Run it by hand with:
+The gate mirrors `.github/workflows/ci.yml` (ruff, pre-commit including typos
+and markdownlint-cli2, fetcher pytest, bandit, pip-audit, zizmor, mypy,
+actionlint, CI lock freshness). Run it by hand with:
 
 ```bash
 bash scripts/pre-push-gate.sh
@@ -348,7 +388,7 @@ python packagemanager_tui.py
 
 ## Project Structure
 
-```
+```text
 python/
 ├── packagemanager-tui/          # TUI application
 │   ├── packagemanager_tui.py    # Main application
@@ -364,6 +404,7 @@ python/
 ## Continuous Integration
 
 All CI pipelines should run:
+
 1. Ruff linting and formatting checks
 2. mypy type checking
 3. pytest with coverage reporting
@@ -373,12 +414,15 @@ All CI pipelines should run:
 ## Troubleshooting
 
 ### Import errors
+
 Make sure your virtual environment is activated and dependencies are installed.
 
 ### Type checking failures
+
 Ensure all third-party dependencies have type stubs installed (packages starting with `types-`).
 
 ### Coverage too low
+
 Run `pytest --cov=. --cov-report=html` to generate an HTML coverage report and identify untested code.
 
 ## Additional Resources

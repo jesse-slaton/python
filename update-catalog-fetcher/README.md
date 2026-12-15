@@ -83,7 +83,7 @@ update-catalog-fetcher --kb KB5034441 --os "Windows 10" --arch x64 --select 1
 
 ## Command-Line Options
 
-```
+```text
   --kb KB                  KB number to fetch (required)
   --os OS                  Operating system filter
   --arch {x64,x86,ARM64}   Architecture filter (default: x64)
@@ -101,7 +101,7 @@ update-catalog-fetcher --kb KB5034441 --os "Windows 10" --arch x64 --select 1
 
 When you run the tool, it creates a package directory with the following structure:
 
-```
+```text
 KB5034441/
 ├── windows10-kb5034441-x64.msu    # Update file
 ├── Install-KB5034441.ps1           # Install wrapper script
@@ -115,12 +115,14 @@ KB5034441/
 1. **Upload the package**: Upload the entire package directory to Tanium Deploy
 
 2. **Configure install operation**:
-   ```
+
+   ```powershell
    powershell.exe -ExecutionPolicy Bypass -File ".\Install-KB5034441.ps1"
    ```
 
 3. **Configure remove operation**:
-   ```
+
+   ```powershell
    powershell.exe -ExecutionPolicy Bypass -File ".\Remove-KB5034441.ps1"
    ```
 
