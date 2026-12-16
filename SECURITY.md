@@ -4,11 +4,11 @@
 
 We release security updates for the following versions:
 
-| Project | Version | Supported          |
+| Project | Version | Supported |
 | ------- | ------- | ------------------ |
 | Package Manager TUI | latest (main) | :white_check_mark: |
 | Update Catalog Fetcher | latest (main) | :white_check_mark: |
-| Earlier commits | - | :x:                |
+| Earlier commits | - | :x: |
 
 **Note**: This repository contains multiple Python projects. Security fixes are applied to the main branch only.
 
@@ -209,6 +209,7 @@ Be especially cautious of:
 When contributing to these projects:
 
 1. **Input Validation**
+
    ```python
    # Good: Validate and sanitize
    if not re.match(r"^KB\d{7}$", kb_number):
@@ -219,6 +220,7 @@ When contributing to these projects:
    ```
 
 2. **Subprocess Safety**
+
    ```python
    # Good: Use list form, no shell
    subprocess.run(["winget", "install", package_name], check=True)
@@ -228,6 +230,7 @@ When contributing to these projects:
    ```
 
 3. **Path Handling**
+
    ```python
    # Good: Validate paths
    base_dir = Path("/safe/directory")
@@ -241,6 +244,7 @@ When contributing to these projects:
    ```
 
 4. **Secrets Management**
+
    ```python
    # Good: Use environment variables
    api_key = os.getenv("API_KEY")

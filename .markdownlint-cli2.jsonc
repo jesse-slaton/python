@@ -1,0 +1,35 @@
+// Markdown structure check (markdownlint-cli2), run by pre-commit in the
+// local hooks, the local pre-push gate, and CI.
+//
+// MD013 (line length) is off: this repository writes long prose and table
+// rows, and wrapping them adds no structural value. Spelling is checked by
+// typos.
+{
+  "config": {
+    "default": true,
+    "MD013": false,
+    // SECURITY.md repeats a subsection heading under different parents.
+    "MD024": { "siblings_only": true }
+  },
+  // Skip files listed in .gitignore (build output, local scratch).
+  "gitignore": true,
+  // Generated and vendored directories at the repository root are never
+  // linted, even if passed explicitly to the hook. Anchored at the root so a
+  // tracked docs/env/ folder is still checked.
+  "ignores": [
+    ".venv/**",
+    "venv/**",
+    "env/**",
+    "htmlcov/**",
+    ".pytest_cache/**",
+    ".mypy_cache/**",
+    ".ruff_cache/**",
+    ".tox/**",
+    ".nox/**",
+    ".cache/**",
+    ".eggs/**",
+    "node_modules/**",
+    "__pycache__/**",
+    "*.egg-info/**"
+  ]
+}

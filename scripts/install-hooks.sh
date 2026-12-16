@@ -54,7 +54,14 @@ if [ "$legacy" -eq 1 ]; then
     trap 'git config --local core.hooksPath .githooks; echo "install-hooks: failed; restored core.hooksPath=.githooks" >&2' ERR
 fi
 mkdir -p "$hooks_dir"
-chmod +x .githooks/* scripts/*.sh
+# Make only the files git or users execute executable; sourced libraries such
+# as scripts/lib-hookspath.sh stay 100644 (so install leaves git status clean).
+hook_paths=()
+for h in $HOOKS; do
+    hook_paths+=(".githooks/$h")
+done
+chmod +x "${hook_paths[@]}" scripts/install-hooks.sh scripts/check-hooks.sh \
+    scripts/check-ci-locks-fresh.sh scripts/pre-push-gate.sh
 for h in $HOOKS; do
     cat >"$hooks_dir/$h" <<EOF
 #!/usr/bin/env bash
