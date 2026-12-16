@@ -314,11 +314,29 @@ hooks directory or a global one, because the installer owns only `pre-commit`,
 
 - `pre-commit`: runs the pre-commit framework's pre-commit hooks (gitleaks,
   typos, markdownlint-cli2, actionlint, whitespace, check-chars). Warns and
-  skips when `pre-commit` is not installed. `markdownlint-cli2` checks
-  Markdown structure (`.markdownlint-cli2.jsonc`, line length MD013 off) on
-  `.md`, `.MD` and `.markdown` files, excluding generated or vendored
-  directories at the repository root; the framework also runs it in the gate
-  and CI.
+  skips the framework when `pre-commit` is not installed, but still runs the
+  local grammar check below. `markdownlint-cli2` checks Markdown structure
+  (`.markdownlint-cli2.jsonc`, line length MD013 off) on `.md`, `.MD` and
+  `.markdown` files, excluding generated or vendored directories at the
+  repository root; the framework also runs it in the gate and CI.
+- Local grammar check (in `.githooks/pre-commit` only, not in
+  `.pre-commit-config.yaml` or CI): on staged Markdown, runs the
+  `prose-tooling` LanguageTool client (`bin/prose_check.py --lang en-US
+  --server <url> -- <files>`) from `PROSE_TOOLING_DIR` (default
+  `~/Developer/prose-tooling`, using its `.venv` Python or
+  `PROSE_TOOLING_PYTHON`) on a temporary tree exported from the index, with
+  its configs (`.prose-lint.toml`, `.gitignore`) taken from the index too. A
+  relative `PROSE_TOOLING_DIR` or `PROSE_TOOLING_PYTHON` resolves against the
+  repository root. A missing default checkout prints a skip notice.
+  Blocking findings (exit 1) stop the commit; warn-level findings print but
+  do not block. These also block: a set-but-wrong override, an unsafe staged
+  path (newline, carriage return or backslash), a staged config that is not a
+  regular file, a failure to list the staged files, and a client error (exit
+  2: the server is unreachable or cannot start, or `PROSE_LINT_BACKEND` is
+  invalid). Only a local server is accepted: `PROSE_LINT_SERVER` (default
+  `http://localhost:8081`) must be an http(s) URL for `localhost`,
+  `127.0.0.1` or `::1`, and every `*_proxy` variable (in any case) is cleared
+  for that call.
 - `commit-msg`: runs the conventional-commit check. Same warn-and-skip fallback.
 - `pre-push`: requires every commit being pushed to be signed (only commits not
   already on the remote are checked), then runs the full local gate. There is no

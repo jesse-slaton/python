@@ -1,15 +1,307 @@
 #!/usr/bin/env bash
 #
-# pre-commit hook: run the pre-commit framework's pre-commit stage.
-# When pre-commit is not installed this WARNS and exits 0 (CI's Lint job runs
-# pre-commit --all-files anyway). Do not run `pre-commit install`: it would
-# replace the shim scripts/install-hooks.sh writes; this wrapper is the wiring.
+# pre-commit hook:
+#   1. Run the pre-commit framework's pre-commit stage when pre-commit is
+#      installed. When it is missing, warn and continue (CI's Lint job still
+#      runs the framework).
+#   2. Independently run the local prose-tooling LanguageTool grammar client on
+#      STAGED Markdown content. This stays out of .pre-commit-config.yaml
+#      because CI runs every hook there and the grammar check needs a local
+#      LanguageTool server.
+#
+# Do not run `pre-commit install`: it would replace the shim
+# scripts/install-hooks.sh writes; this wrapper is the wiring.
+#
+# The grammar check reads the index (not the working copy) through a private
+# temporary tree. A missing default prose-tooling checkout prints a skip
+# notice; a set-but-wrong override, a non-local server, an unsafe staged path,
+# a staged config that is not a regular file, or a client failure blocks.
 
 set -euo pipefail
 
-if ! command -v pre-commit >/dev/null 2>&1; then
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+work=""
+
+# cleanup_work
+#   Remove the grammar check's temporary directory, if one was created.
+cleanup_work() {
+    if [ -n "$work" ] && [ -d "$work" ]; then
+        rm -r -- "$work" 2>/dev/null || true
+    fi
+    work=""
+}
+trap cleanup_work EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# abs_path PATH
+#   Print PATH as an absolute path: ~ and ~/ expand to $HOME; a relative path
+#   resolves against the repository root (where git runs hooks), before any
+#   subshell changes directory.
+abs_path() {
+    local p="$1"
+    case "$p" in
+        \~) p="$HOME" ;;
+        \~/*) p="$HOME/${p#\~/}" ;;
+    esac
+    case "$p" in
+        /*) printf '%s\n' "$p" ;;
+        *) printf '%s\n' "$REPO_ROOT/$p" ;;
+    esac
+}
+
+server_error=""
+# check_local_server SERVER
+#   Return 0 only for an http(s) URL whose host is localhost, 127.0.0.1 or
+#   [::1]. Sets server_error to the reason on refusal.
+check_local_server() {
+    local server="$1" lower rest authority port host part
+    case "$server" in
+        "" | *[[:space:]]*)
+            server_error="PROSE_LINT_SERVER ('$server') is not a valid http(s) URL"
+            return 1
+            ;;
+    esac
+    lower="$(printf '%s' "$server" | tr '[:upper:]' '[:lower:]')"
+    case "$lower" in
+        http://*) rest="${lower#http://}" ;;
+        https://*) rest="${lower#https://}" ;;
+        *)
+            server_error="PROSE_LINT_SERVER ('$server') is not a valid http(s) URL"
+            return 1
+            ;;
+    esac
+    authority="${rest%%[/?#]*}"
+    part="$authority"
+    port=""
+    case "$authority" in
+        \[::1\]:* | localhost:* | 127.0.0.1:*)
+            port="${authority##*:}"
+            part="${authority%:*}"
+            ;;
+    esac
+    case "$part" in
+        \[::1\]) host="::1" ;;
+        localhost | 127.0.0.1) host="$part" ;;
+        *)
+            server_error="PROSE_LINT_SERVER host '$part' is not a local server, and staged content must not leave this machine"
+            return 1
+            ;;
+    esac
+    if [ "$port" != "" ] || [ "$part" != "$authority" ]; then
+        case "$port" in
+            "" | *[!0-9]*)
+                server_error="PROSE_LINT_SERVER ('$server') is not a valid http(s) URL"
+                return 1
+                ;;
+        esac
+        if [ "${#port}" -gt 5 ] || [ "$port" -gt 65535 ]; then
+            server_error="PROSE_LINT_SERVER ('$server') is not a valid http(s) URL"
+            return 1
+        fi
+    fi
+    return 0
+}
+
+# export_index_config TREE NAME
+#   Copy NAME from the index into TREE. A config that is in the index must be a
+#   regular file: a symbolic link, submodule or directory would make the client
+#   read something other than the staged tree, so it is refused. A config with
+#   no index entry (never added, or staged for deletion) is left out: the
+#   working copy never stands in for the staged tree.
+export_index_config() {
+    local tree="$1" name="$2" entries first mode sha
+    entries="$(git --literal-pathspecs ls-files --stage -- "$name")" || return 1
+    [ -n "$entries" ] || return 0
+    # A pathspec also matches a directory's descendants, so the entry must be NAME itself.
+    first="${entries%%$'\n'*}"
+    if [ "${first#*$'\t'}" != "$name" ]; then
+        echo "grammar check cannot run: staged config '$name' is a directory in the index, not a regular file." >&2
+        return 1
+    fi
+    case "$entries" in
+        *$'\n'*)
+            echo "grammar check cannot run: staged config '$name' has more than one index entry (unmerged?)." >&2
+            return 1
+            ;;
+    esac
+    read -r mode sha _ <<<"${first%%$'\t'*}"
+    case "$mode" in
+        100644 | 100755) ;;
+        *)
+            echo "grammar check cannot run: staged config '$name' is not a regular file (mode $mode). Stage a regular file, not a symbolic link or submodule." >&2
+            return 1
+            ;;
+    esac
+    git cat-file blob "$sha" >"$tree/$name" || return 1
+    return 0
+}
+
+# grammar_step
+#   Run the grammar client on the staged Markdown. Return 0 when the commit may
+#   proceed (clean, nothing to check, or a skip notice) and 1 when it must be
+#   blocked. Runs under `||`, where set -e is off, so every command that can
+#   fail is checked explicitly.
+grammar_step() {
+    local blocked=0 tree list header path newmode newsha shown cfg
+    local explicit_dir=0 prose_dir client explicit_python=0 python server rc
+    local -a markdown=()
+
+    work="$(mktemp -d "${TMPDIR:-/tmp}/python-hook-prose.XXXXXX")" || {
+        work=""
+        echo "grammar check cannot run: cannot create a temporary directory." >&2
+        return 1
+    }
+    tree="$work/tree"
+    list="$work/staged.list"
+    if ! mkdir -m 700 "$tree"; then
+        echo "grammar check cannot run: cannot create a temporary directory." >&2
+        return 1
+    fi
+
+    # Judge the staged Markdown as the commit will see it. --no-renames means a
+    # renamed file appears as a new path, so its whole content is checked. The
+    # list goes to a file first so a git failure blocks instead of silently
+    # skipping the check.
+    if ! git diff --cached --no-renames --no-abbrev --raw -z --diff-filter=ACMRT -- >"$list"; then
+        echo "grammar check cannot run: cannot list the staged files." >&2
+        return 1
+    fi
+
+    while IFS= read -r -d '' header && IFS= read -r -d '' path; do
+        # ":oldmode newmode oldsha newsha status"
+        read -r _ newmode _ newsha _ <<<"$header" || true
+        case "$newmode" in
+            120000 | 160000) continue ;; # symlink or submodule, not Markdown text
+        esac
+        case "$path" in
+            *.[mM][dD] | *.[mM][aA][rR][kK][dD][oO][wW][nN]) ;;
+            *) continue ;;
+        esac
+        case "$path" in
+            *$'\n'* | *$'\r'*)
+                shown="${path//$'\n'/\\n}"
+                shown="${shown//$'\r'/\\r}"
+                echo "pre-commit: staged path contains a newline or carriage return and cannot be checked: '$shown'. Rename it." >&2
+                blocked=1
+                continue
+                ;;
+            *\\*)
+                echo "pre-commit: staged path contains a backslash, which is ambiguous on this platform and cannot be checked: '$path'. Rename it." >&2
+                blocked=1
+                continue
+                ;;
+        esac
+        if ! mkdir -p -- "$(dirname -- "$tree/$path")"; then
+            echo "grammar check cannot run: cannot export staged path '$path'." >&2
+            blocked=1
+            continue
+        fi
+        # Read by blob id from the diff header, so a name such as "0:a.md" is
+        # never parsed as a revision.
+        if ! git cat-file blob "$newsha" >"$tree/$path"; then
+            echo "grammar check cannot run: cannot read staged content for '$path'." >&2
+            blocked=1
+            continue
+        fi
+        markdown+=("$path")
+    done <"$list"
+
+    if [ "${#markdown[@]}" -eq 0 ]; then
+        return "$blocked"
+    fi
+
+    # Configs the client reads also come from the index/staged state.
+    for cfg in .prose-lint.toml .gitignore; do
+        if ! export_index_config "$tree" "$cfg"; then
+            echo "grammar check cannot run: cannot export staged config '$cfg'." >&2
+            return 1
+        fi
+    done
+
+    if [ -n "${PROSE_TOOLING_DIR:-}" ]; then
+        explicit_dir=1
+        prose_dir="$(abs_path "$PROSE_TOOLING_DIR")"
+    else
+        prose_dir="$HOME/Developer/prose-tooling"
+    fi
+    client="$prose_dir/bin/prose_check.py"
+
+    python="${PROSE_TOOLING_PYTHON:-}"
+    if [ -n "$python" ]; then
+        explicit_python=1
+        python="$(abs_path "$python")"
+    fi
+    if [ -z "$python" ]; then
+        if [ -f "$prose_dir/.venv/bin/python" ]; then
+            python="$prose_dir/.venv/bin/python"
+        elif [ -f "$prose_dir/.venv/Scripts/python.exe" ]; then
+            python="$prose_dir/.venv/Scripts/python.exe"
+        fi
+    fi
+    server="${PROSE_LINT_SERVER:-http://localhost:8081}"
+
+    if [ "$explicit_python" -eq 1 ] && [ ! -f "$python" ]; then
+        echo "grammar check cannot run: PROSE_TOOLING_PYTHON is set to '$python', which is not a file." >&2
+        blocked=1
+    elif [ "$explicit_dir" -eq 1 ] && [ ! -f "$client" ]; then
+        echo "grammar check cannot run: PROSE_TOOLING_DIR is set to '$prose_dir', which has no bin/prose_check.py." >&2
+        blocked=1
+    elif [ "$explicit_dir" -eq 1 ] && [ -z "$python" ]; then
+        echo "grammar check cannot run: PROSE_TOOLING_DIR is set to '$prose_dir', which has no .venv Python (set PROSE_TOOLING_PYTHON or create the venv)." >&2
+        blocked=1
+    elif [ ! -f "$client" ] || [ -z "$python" ]; then
+        echo "prose-tooling not found at $prose_dir (needs bin/prose_check.py and its .venv); grammar check skipped. Set PROSE_TOOLING_DIR to use another checkout." >&2
+    elif ! check_local_server "$server"; then
+        echo "grammar check refused: $server_error." >&2
+        blocked=1
+    else
+        rc=0
+        # Clear proxy variables for this call only (urllib honours them) and
+        # exempt loopback, so staged content cannot leave this machine.
+        (
+            # urllib reads every variable whose name ends in _proxy, in any case.
+            for name in $(compgen -e); do
+                case "$name" in
+                    *_[Pp][Rr][Oo][Xx][Yy]) unset "$name" ;;
+                esac
+            done
+            export NO_PROXY='localhost,127.0.0.1,::1,[::1]' no_proxy='localhost,127.0.0.1,::1,[::1]'
+            cd "$tree" || exit 1
+            "$python" "$client" --lang en-US --server "$server" -- "${markdown[@]}"
+        ) || rc=$?
+        # Exit 1 means blocking findings (printed above). Warn-level findings
+        # are printed too but exit 0, so they do not block.
+        case "$rc" in
+            0) ;;
+            2)
+                echo "prose-lint: the client could not run (exit 2): the LanguageTool server may be unreachable or not startable, or PROSE_LINT_BACKEND may be invalid (see the client message above). To start the server: $prose_dir/bin/prose-lint-server.sh start" >&2
+                blocked=1
+                ;;
+            *)
+                echo "prose-lint blocked the commit (exit $rc)." >&2
+                blocked=1
+                ;;
+        esac
+    fi
+    return "$blocked"
+}
+
+pre_status=0
+if command -v pre-commit >/dev/null 2>&1; then
+    pre-commit run --hook-stage pre-commit || pre_status=$?
+else
     echo "WARN: pre-commit is not installed; skipping local pre-commit hooks (CI Lint still runs them)" >&2
-    exit 0
 fi
 
-exec pre-commit run --hook-stage pre-commit
+grammar_blocked=0
+grammar_step || grammar_blocked=1
+cleanup_work
+
+if [ "$pre_status" -ne 0 ]; then
+    exit "$pre_status"
+fi
+if [ "$grammar_blocked" -ne 0 ]; then
+    exit 1
+fi
+exit 0
