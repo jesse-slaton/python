@@ -128,7 +128,7 @@ class Sandbox:
             for system_dir in (Path("/usr/bin"), Path("/bin")):
                 for tool in system_dir.iterdir():
                     link = sysbin / tool.name
-                    if tool.name != "pre-commit" and not link.exists():
+                    if tool.name != "pre-commit" and not link.is_symlink():
                         link.symlink_to(tool)
             self.env["PATH"] = f"{bin_dir}{os.pathsep}{sysbin}"
         self.pre_commit_log = tmp_path / "pre-commit.log"
