@@ -4,6 +4,25 @@ from pathlib import Path
 
 from .models import WindowsUpdate, validate_kb
 
+_LOG_SETUP_TEMPLATE = """# Set up logging: SUPPORT_LOGS_PATH (machine scope), else TEMP
+$LogDir = [Environment]::GetEnvironmentVariable('SUPPORT_LOGS_PATH', 'Machine')
+if ([string]::IsNullOrWhiteSpace($LogDir)) {
+    $LogDir = $env:TEMP
+    if ([Security.Principal.WindowsIdentity]::GetCurrent().IsSystem) {
+        $MachineTemp = [Environment]::GetEnvironmentVariable('TEMP', 'Machine')
+        if (-not [string]::IsNullOrWhiteSpace($MachineTemp)) { $LogDir = $MachineTemp }
+    }
+}
+if (-not (Test-Path -LiteralPath $LogDir)) {
+    New-Item -ItemType Directory -Path $LogDir -Force | Out-Null
+}
+$LogPath = Join-Path $LogDir "__LOG_NAME__.log"
+Start-Transcript -Path $LogPath -Append"""
+
+
+def _log_setup(name: str) -> str:
+    return _LOG_SETUP_TEMPLATE.replace("__LOG_NAME__", name)
+
 
 class PowerShellScriptGenerator:
     """Generates PowerShell wrapper scripts for Tanium Deploy."""
@@ -49,9 +68,7 @@ param()
 
 $ErrorActionPreference = 'Stop'
 
-# Set up logging
-$LogPath = Join-Path $env:TEMP "Install-{update.kb or "Update"}.log"
-Start-Transcript -Path $LogPath -Append
+{_log_setup(f"Install-{update.kb or 'Update'}")}
 
 try {{
     Write-Host "Installing {update.kb or "update"}..."
@@ -75,7 +92,7 @@ try {{
             Write-Host "Installing MSU package..."
             $Arguments = @(
                 $UpdateFile
-"""  # noqa: S608  # nosec B608  PowerShell script text, not SQL; kb validated by validate_kb() (optional KB prefix + digits)
+"""  # nosec B608  PowerShell script text, not SQL; kb validated by validate_kb() (optional KB prefix + digits)
 
         if quiet:
             script += """
@@ -219,9 +236,7 @@ param()
 
 $ErrorActionPreference = 'Stop'
 
-# Set up logging
-$LogPath = Join-Path $env:TEMP "Remove-{update.kb or "Update"}.log"
-Start-Transcript -Path $LogPath -Append
+{_log_setup(f"Remove-{update.kb or 'Update'}")}
 
 try {{
     Write-Host "Removing {update.kb or "update"}..."
@@ -241,7 +256,7 @@ try {{
         $Arguments = @(
             '/uninstall'
             "/kb:$KBNumber"
-"""  # noqa: S608  # nosec B608  PowerShell script text, not SQL; kb validated by validate_kb() (optional KB prefix + digits)
+"""  # nosec B608  PowerShell script text, not SQL; kb validated by validate_kb() (optional KB prefix + digits)
 
         if quiet:
             script += """
