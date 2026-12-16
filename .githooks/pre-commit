@@ -260,8 +260,13 @@ grammar_step() {
         # Clear proxy variables for this call only (urllib honours them) and
         # exempt loopback, so staged content cannot leave this machine.
         (
-            unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy
-            export NO_PROXY='localhost,127.0.0.1,::1' no_proxy='localhost,127.0.0.1,::1'
+            # urllib reads every variable whose name ends in _proxy, in any case.
+            for name in $(compgen -e); do
+                case "$name" in
+                    *_[Pp][Rr][Oo][Xx][Yy]) unset "$name" ;;
+                esac
+            done
+            export NO_PROXY='localhost,127.0.0.1,::1,[::1]' no_proxy='localhost,127.0.0.1,::1,[::1]'
             cd "$tree" || exit 1
             "$python" "$client" --lang en-US --server "$server" -- "${markdown[@]}"
         ) || rc=$?

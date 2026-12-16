@@ -21,6 +21,7 @@ import pytest
 REPO = Path(__file__).resolve().parents[1]
 HOOK = REPO / ".githooks" / "pre-commit"
 PROXY_VARS = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy")
+MIXED_CASE_PROXY_VARS = ("Http_Proxy", "Ftp_Proxy", "No_Proxy")
 HOOK_VARS = (
     "BASH_ENV",
     "PROSE_TOOLING_DIR",
@@ -30,6 +31,7 @@ HOOK_VARS = (
     "NO_PROXY",
     "no_proxy",
     *PROXY_VARS,
+    *MIXED_CASE_PROXY_VARS,
 )
 DOC = "# Doc\n\nSome text.\n"
 
@@ -59,11 +61,12 @@ if argv[4] != "--":
 files = argv[5:]
 if sorted(files) != sorted(spec["files"]) or len(files) != len(spec["files"]):
     fail(f"files mismatch: {files!r} != {spec['files']!r}")
-for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
-    if name in os.environ:
+# urllib reads every variable whose name ends in _proxy, in any case.
+for name in os.environ:
+    if name.lower().endswith("_proxy") and name not in ("NO_PROXY", "no_proxy"):
         fail(f"proxy variable {name} was not cleared")
 for name in ("NO_PROXY", "no_proxy"):
-    if os.environ.get(name) != "localhost,127.0.0.1,::1":
+    if os.environ.get(name) != "localhost,127.0.0.1,::1,[::1]":
         fail(f"NO_PROXY {name} not set to loopback: {os.environ.get(name)!r}")
 cwd = Path.cwd().resolve()
 if cwd == Path(spec["repo"]).resolve():
@@ -300,6 +303,13 @@ def test_checks_staged_content_on_a_local_server(box: Sandbox) -> None:
         relative_dir=True,  # resolved against the repository root
     )
     box.env.update(dict.fromkeys(PROXY_VARS, "http://proxy.invalid:1"))
+    box.passes()
+
+
+def test_mixed_case_proxy_variables_are_cleared_for_an_ipv6_server(box: Sandbox) -> None:
+    box.stage("doc.md")
+    box.tooling(["doc.md"], server="http://[::1]:8081")
+    box.env.update(dict.fromkeys(MIXED_CASE_PROXY_VARS, "http://proxy.invalid:1"))
     box.passes()
 
 

@@ -335,7 +335,8 @@ hooks directory or a global one, because the installer owns only `pre-commit`,
   2: the server is unreachable or cannot start, or `PROSE_LINT_BACKEND` is
   invalid). Only a local server is accepted: `PROSE_LINT_SERVER` (default
   `http://localhost:8081`) must be an http(s) URL for `localhost`,
-  `127.0.0.1` or `::1`, and proxy variables are cleared for that call.
+  `127.0.0.1` or `::1`, and every `*_proxy` variable (in any case) is cleared
+  for that call.
 - `commit-msg`: runs the conventional-commit check. Same warn-and-skip fallback.
 - `pre-push`: requires every commit being pushed to be signed (only commits not
   already on the remote are checked), then runs the full local gate. There is no
