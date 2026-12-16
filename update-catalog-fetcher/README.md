@@ -92,7 +92,8 @@ update-catalog-fetcher --kb KB5034441 --os "Windows 10" --arch x64 --select 1
   --os-product-name NAME   Windows Product Name (e.g., 'Windows 10 Pro')
   --os-build BUILD         Windows Build number (e.g., 19045)
   --allow-restart          Allow automatic restart (default: disabled)
-  --verbose                Use verbose installation (default: quiet)
+  --verbose-install        Use verbose installation (default: quiet)
+                           (--verbose is accepted as an alias)
   --list-only              Only list matching updates
   --select INDEX           Select update by index (default: 0)
 ```

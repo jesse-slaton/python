@@ -67,7 +67,7 @@ python packagemanager_tui.py
 ### Command Line Options
 
 - `-U`, `--update` - Check for and install application updates
-- `-v`, `--version` - Show version information
+- `-v`, `-V`, `--version` - Show version information
 - `-h`, `--help` - Show help message
 
 ### Self-Updating

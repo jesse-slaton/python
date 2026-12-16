@@ -164,7 +164,7 @@ class PackageManagerTUI(App):
                 "  Q - Quit application\n\n"
                 "Command Line Options:\n"
                 "  -U, --update - Check for and install updates\n"
-                "  -v, --version - Show version information",
+                "  -v, -V, --version - Show version information",
                 classes="info_panel",
             )
 
@@ -359,17 +359,21 @@ class PackageManagerTUI(App):
             await self.load_installed()
 
 
-def main() -> None:
-    """Main entry point with argument parsing."""
+def build_parser() -> argparse.ArgumentParser:
+    """Build the command line argument parser."""
     parser = argparse.ArgumentParser(
         description="Package Manager TUI - Modern terminal interface for managing packages"
     )
     parser.add_argument("-U", "--update", action="store_true", help="Check for and install updates")
     parser.add_argument(
-        "-v", "--version", action="version", version=f"Package Manager TUI v{VERSION}"
+        "-v", "-V", "--version", action="version", version=f"Package Manager TUI v{VERSION}"
     )
+    return parser
 
-    args = parser.parse_args()
+
+def main() -> None:
+    """Main entry point with argument parsing."""
+    args = build_parser().parse_args()
 
     if args.update:
         # Run updater
