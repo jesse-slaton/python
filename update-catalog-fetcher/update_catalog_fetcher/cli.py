@@ -18,8 +18,8 @@ def progress_callback(downloaded: int, total: int) -> None:
         print(f"\rDownloading: {downloaded} bytes", end="")
 
 
-def main() -> int:  # noqa: PLR0911, PLR0912, PLR0915  CLI entry point; splitting main() is a refactor deferred to burn-down
-    """Main CLI entry point."""
+def build_parser() -> argparse.ArgumentParser:
+    """Build the command line argument parser."""
     parser = argparse.ArgumentParser(
         description="Fetch Windows updates from Microsoft Update Catalog and generate Tanium Deploy packages",
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -90,9 +90,12 @@ Examples:
     )
 
     parser.add_argument(
+        "--verbose-install",
         "--verbose",
+        dest="verbose",
         action="store_true",
-        help="Use verbose installation instead of quiet (default: quiet)",
+        help="Use verbose installation instead of quiet (default: quiet; --verbose is a "
+        "backward-compatible alias)",
     )
 
     parser.add_argument(
@@ -108,6 +111,12 @@ Examples:
         help="Select specific update by index if multiple matches (default: first match)",
     )
 
+    return parser
+
+
+def main() -> int:  # noqa: PLR0911, PLR0912, PLR0915  CLI entry point; splitting main() is a refactor deferred to burn-down
+    """Main CLI entry point."""
+    parser = build_parser()
     args = parser.parse_args()
 
     try:
