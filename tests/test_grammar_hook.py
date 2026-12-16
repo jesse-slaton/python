@@ -121,6 +121,16 @@ class Sandbox:
             TMPDIR=str(self.tempdir),
             PATH=f"{bin_dir}{os.pathsep}/usr/bin{os.pathsep}/bin",
         )
+        if pre_commit_rc is None:
+            # A system-wide pre-commit in /usr/bin or /bin must not count as installed.
+            sysbin = tmp_path / "sysbin"
+            sysbin.mkdir()
+            for system_dir in (Path("/usr/bin"), Path("/bin")):
+                for tool in system_dir.iterdir():
+                    link = sysbin / tool.name
+                    if tool.name != "pre-commit" and not link.exists():
+                        link.symlink_to(tool)
+            self.env["PATH"] = f"{bin_dir}{os.pathsep}{sysbin}"
         self.pre_commit_log = tmp_path / "pre-commit.log"
         if pre_commit_rc is not None:
             self._pre_commit_stub(bin_dir / "pre-commit", pre_commit_rc)
@@ -303,18 +313,30 @@ def test_staged_config_deletion_has_no_working_copy_fallback(box: Sandbox) -> No
     box.passes()
 
 
-@pytest.mark.parametrize(
-    ("staged", "message"), [(True, "not a regular file"), (False, "symbolic link")]
-)
-def test_config_symlink_blocks(box: Sandbox, staged: bool, message: str) -> None:
+def test_staged_config_symlink_blocks(box: Sandbox) -> None:
     box.stage("doc.md")
     box.stage("real.toml", "x = 1\n")
-    if staged:
-        box.stage_symlink(".prose-lint.toml", "real.toml")
-    else:
-        (box.repo / ".prose-lint.toml").symlink_to("real.toml")
+    box.stage_symlink(".prose-lint.toml", "real.toml")
     box.tooling(["doc.md"])
-    box.blocks(message)
+    box.blocks("not a regular file")
+
+
+@pytest.mark.parametrize("children", [["settings.toml"], ["a.toml", "b.toml"]])
+def test_staged_config_directory_blocks(box: Sandbox, children: list[str]) -> None:
+    box.stage("doc.md")
+    for child in children:
+        box.stage(f".prose-lint.toml/{child}", "x = 1\n")
+    box.tooling(["doc.md"])
+    box.blocks("is a directory in the index")
+
+
+def test_untracked_working_copy_configs_are_not_used(box: Sandbox) -> None:
+    box.stage("doc.md")
+    (box.repo / ".prose-lint.toml").write_text('note = "local"\n', encoding="utf-8")
+    (box.repo / "real.txt").write_text("*.md\n", encoding="utf-8")
+    (box.repo / ".gitignore").symlink_to("real.txt")
+    box.tooling(["doc.md"], configs={".prose-lint.toml": None, ".gitignore": None})
+    box.passes()
 
 
 @pytest.mark.parametrize(

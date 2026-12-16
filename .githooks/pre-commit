@@ -105,39 +105,35 @@ check_local_server() {
 
 # export_index_config TREE NAME
 #   Copy NAME from the index into TREE. A config that is in the index must be a
-#   regular file: a symbolic link or submodule would make the client read
-#   something other than the staged tree, so it is refused. When NAME is not
-#   in the index but is tracked in HEAD (staged for deletion), leave it out:
-#   the working copy must not stand in for a config deleted in the index. A
-#   never-tracked working copy (a regular file) is the best available for a
-#   brand-new local config.
+#   regular file: a symbolic link, submodule or directory would make the client
+#   read something other than the staged tree, so it is refused. A config with
+#   no index entry (never added, or staged for deletion) is left out: the
+#   working copy never stands in for the staged tree.
 export_index_config() {
-    local tree="$1" name="$2" entries mode sha
+    local tree="$1" name="$2" entries first mode sha
     entries="$(git --literal-pathspecs ls-files --stage -- "$name")" || return 1
-    if [ -n "$entries" ]; then
-        case "$entries" in
-            *$'\n'*)
-                echo "grammar check cannot run: staged config '$name' has more than one index entry (unmerged?)." >&2
-                return 1
-                ;;
-        esac
-        read -r mode sha _ <<<"$entries"
-        case "$mode" in
-            100644 | 100755) ;;
-            *)
-                echo "grammar check cannot run: staged config '$name' is not a regular file (mode $mode). Stage a regular file, not a symbolic link or submodule." >&2
-                return 1
-                ;;
-        esac
-        git cat-file blob "$sha" >"$tree/$name" || return 1
-    elif ! git cat-file -e "HEAD:$name" 2>/dev/null; then
-        if [ -L "$REPO_ROOT/$name" ]; then
-            echo "grammar check cannot run: config '$name' is a symbolic link, not a regular file." >&2
-            return 1
-        elif [ -f "$REPO_ROOT/$name" ]; then
-            cp -- "$REPO_ROOT/$name" "$tree/$name" || return 1
-        fi
+    [ -n "$entries" ] || return 0
+    # A pathspec also matches a directory's descendants, so the entry must be NAME itself.
+    first="${entries%%$'\n'*}"
+    if [ "${first#*$'\t'}" != "$name" ]; then
+        echo "grammar check cannot run: staged config '$name' is a directory in the index, not a regular file." >&2
+        return 1
     fi
+    case "$entries" in
+        *$'\n'*)
+            echo "grammar check cannot run: staged config '$name' has more than one index entry (unmerged?)." >&2
+            return 1
+            ;;
+    esac
+    read -r mode sha _ <<<"${first%%$'\t'*}"
+    case "$mode" in
+        100644 | 100755) ;;
+        *)
+            echo "grammar check cannot run: staged config '$name' is not a regular file (mode $mode). Stage a regular file, not a symbolic link or submodule." >&2
+            return 1
+            ;;
+    esac
+    git cat-file blob "$sha" >"$tree/$name" || return 1
     return 0
 }
 
