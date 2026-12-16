@@ -43,3 +43,29 @@ class TestLogPath:
         assert f'Join-Path $LogDir "{prefix}-KB5034441.log"' in script
         assert "Join-Path $env:TEMP" not in script
         assert script.index("$LogPath = ") < script.index("Start-Transcript")
+
+    @pytest.mark.parametrize(
+        "generate",
+        [
+            lambda u: PowerShellScriptGenerator.generate_install_script(u, "u.msu"),
+            PowerShellScriptGenerator.generate_remove_script,
+        ],
+    )
+    def test_system_never_uses_profile_temp(self, update, generate):
+        script = generate(update)
+
+        start = script.index("if ([Security.Principal.WindowsIdentity]::GetCurrent().IsSystem) {")
+        end = script.index("\n    }\n", start)
+        branch = script[start:end]
+        lines = [line.strip() for line in branch.splitlines()]
+
+        assert "$LogDir = Join-Path $env:SystemRoot 'Temp'" in lines
+        machine_temp = "$MachineTemp = [Environment]::GetEnvironmentVariable('TEMP', 'Machine')"
+        assert machine_temp in lines
+        assert (
+            "if (-not [string]::IsNullOrWhiteSpace($MachineTemp)) { $LogDir = $MachineTemp }"
+            in lines
+        )
+        assert lines.index("$LogDir = Join-Path $env:SystemRoot 'Temp'") < lines.index(machine_temp)
+        assert "$env:TEMP" not in branch
+        assert script.index("$LogDir = $env:TEMP") < start

@@ -4,11 +4,13 @@ from pathlib import Path
 
 from .models import WindowsUpdate, validate_kb
 
-_LOG_SETUP_TEMPLATE = """# Set up logging: SUPPORT_LOGS_PATH (machine scope), else TEMP
+_LOG_SETUP_TEMPLATE = r"""# Set up logging: SUPPORT_LOGS_PATH (machine scope), else TEMP (machine TEMP as SYSTEM)
 $LogDir = [Environment]::GetEnvironmentVariable('SUPPORT_LOGS_PATH', 'Machine')
 if ([string]::IsNullOrWhiteSpace($LogDir)) {
     $LogDir = $env:TEMP
     if ([Security.Principal.WindowsIdentity]::GetCurrent().IsSystem) {
+        # Never the SYSTEM profile's temp: machine TEMP, else %SystemRoot%\Temp
+        $LogDir = Join-Path $env:SystemRoot 'Temp'
         $MachineTemp = [Environment]::GetEnvironmentVariable('TEMP', 'Machine')
         if (-not [string]::IsNullOrWhiteSpace($MachineTemp)) { $LogDir = $MachineTemp }
     }
