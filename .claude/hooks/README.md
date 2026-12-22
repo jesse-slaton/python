@@ -4,12 +4,11 @@ Wired up in `.claude/settings.json` (project scope, committed). That file holds
 hooks only; permission grants stay in each user's own settings. Every script
 is Python 3 stdlib, reads the hook input JSON on stdin, and FAILS OPEN: a
 malformed input or an internal error never blocks a tool call, it just means
-the hook did nothing. The one deliberate exception is a well-formed Gortex
-write whose target cannot be determined, which the lock guard denies (below).
+the hook did nothing.
 
 | Script | Event / matcher | What it does |
 | --- | --- | --- |
-| `guard_ci_locks.py` | PreToolUse `Edit\|Write\|MultiEdit\|NotebookEdit` plus the Gortex write tools `edit`, `refactor`, `edit_file`, `write_file`, `edit_symbol`, `batch_edit`, `apply_code_action`, `export_graph`, `generate_docs`, `generate_wiki`, `generate_skill`, `move_symbol`, `scaffold`, `inline_symbol`, `safe_delete_symbol` under both prefixes (`mcp__gortex__`, `mcp__plugin_gortex_gortex__`), spelled out in the matcher | Denies edits of the generated hash locks (`.github/ci-requirements/*.lock`, `.github/ci-tools/*.lock`) and points at `bash scripts/check-ci-locks-fresh.sh --write` for the `ci-requirements` locks (edit the `.in` first) and at the regeneration recipe in the file's header comment for `ci-tools/lock-tools.lock` (it has no `.in`). Paths are normalized (`..` collapsed, relative paths resolved against the hook input `cwd`), then matched a second time with every symlink resolved (`os.path.realpath`; a relative path without a `cwd` is taken against `$CLAUDE_PROJECT_DIR`), so `alias/lint.lock` where `alias` links to `.github/ci-requirements`, or a link whose target is a lock file, is denied, and a symlinked checkout still matches on its lexical path. A path that does not exist yet resolves through its existing parents. A file path that exists is also compared by `(st_dev, st_ino)` with every current lock file (both lock directories are listed at hook time, under the checkout the hook lives in, `$CLAUDE_PROJECT_DIR`, and every ancestor of the hook input `cwd` and of the target), so a hard link to a lock (`ln .github/ci-tools/lock-tools.lock alias.lock`, then an edit of `alias.lock`) is denied whatever its name or directory; the message names the lock it links to. Only a positive match denies: a target that does not exist yet cannot be a hard link, and a stat failure leaves the other checks to decide. A hard link between two non-lock files stays allowed. Every path field a tool input carries is checked (`file_path`, `notebook_path`, `path`, `file`, `source`, `destination`, `output_path`, `target_file`, and `output_dir` as a directory), never only the first one set: a `NotebookEdit` with a harmless `file_path` and a lock in `notebook_path` is denied, whichever comes first. A Gortex input is scanned the same way (the input, its `target` and `options`, and each `changes[]` / `edits[]` item) on top of the per-operation fields below. The message family comes from the first path that matches, and the directory names match case-insensitively. Directory-shaped targets (below) get the same two checks. The Gortex MCP edit tools are covered too (Gortex section below). `MultiEdit` is kept in the matchers: Context7 was not reachable during this round, so its removal from current Claude Code was not confirmed (a stale matcher alternative is harmless). |
+| `guard_ci_locks.py` | PreToolUse `Edit\|Write\|MultiEdit\|NotebookEdit` | Denies edits of the generated hash locks (`.github/ci-requirements/*.lock`, `.github/ci-tools/*.lock`) and points at `bash scripts/check-ci-locks-fresh.sh --write` for the `ci-requirements` locks (edit the `.in` first) and at the regeneration recipe in the file's header comment for `ci-tools/lock-tools.lock` (it has no `.in`). Paths are normalized (`..` collapsed, relative paths resolved against the hook input `cwd`), then matched a second time with every symlink resolved (`os.path.realpath`; a relative path without a `cwd` is taken against `$CLAUDE_PROJECT_DIR`), so `alias/lint.lock` where `alias` links to `.github/ci-requirements`, or a link whose target is a lock file, is denied, and a symlinked checkout still matches on its lexical path. A path that does not exist yet resolves through its existing parents. A file path that exists is also compared by `(st_dev, st_ino)` with every current lock file (both lock directories are listed at hook time, under the checkout the hook lives in, `$CLAUDE_PROJECT_DIR`, and every ancestor of the hook input `cwd` and of the target), so a hard link to a lock (`ln .github/ci-tools/lock-tools.lock alias.lock`, then an edit of `alias.lock`) is denied whatever its name or directory; the message names the lock it links to. Only a positive match denies: a target that does not exist yet cannot be a hard link, and a stat failure leaves the other checks to decide. A hard link between two non-lock files stays allowed. Every path field a tool input carries is checked (`file_path`, `notebook_path`, `path`, `file`, `source`, `destination`, `output_path`, `target_file`, and `output_dir` as a directory), never only the first one set: a `NotebookEdit` with a harmless `file_path` and a lock in `notebook_path` is denied, whichever comes first. The message family comes from the first path that matches, and the directory names match case-insensitively. A `destination`, `output_path` or `target_file` may name a directory, so it is checked as a file AND as a directory; a directory (including `output_dir`) is denied when it is or is inside a lock directory, matched both lexically and with symlinks resolved. `MultiEdit` is kept in the matchers: Context7 was not reachable during this round, so its removal from current Claude Code was not confirmed (a stale matcher alternative is harmless). |
 | `guard_git_bypass.py` | PreToolUse `Bash` | Denies commands that skip or rewire the repo's git hooks (the local gate): hook-skipping `git commit` / `git push` / `git merge` / `git pull` flags, and anything that can change `core.hooksPath`. Rules below. |
 | `_hookio.py` | (shared) | stdin parsing and the PreToolUse deny output. |
 
@@ -17,48 +16,9 @@ A deny is exit 0 with `{"hookSpecificOutput": {"hookEventName": "PreToolUse",
 "permissionDecision": "deny", "permissionDecisionReason": ...}}` on stdout; the
 reason is shown to Claude.
 
-## `guard_ci_locks.py` and the Gortex tools
-
-In this environment most edits go through the Gortex MCP tools, not the native
-ones, so the lock guard also matches `edit` and `refactor` under both tool-name
-prefixes (`mcp__gortex__` and the plugin form `mcp__plugin_gortex_gortex__`),
-plus the legacy write tools (the same set the user's global Gortex hook
-matches, and `apply_code_action` / `export_graph`), plus the catalog tools
-that write to disk: `generate_docs`, `generate_wiki`, `generate_skill`,
-`move_symbol`, and `scaffold` / `inline_symbol` / `safe_delete_symbol` (which
-write the file named in their symbol `id`). Their schemas are not all
-confirmed (`gortex tools describe` does not list the preset-gated ones), so
-they fail closed when no path field is recognized. Gortex tools that write
-nothing to the repo are not matched. Per `operation` (facade tools) or tool name (legacy):
-
-| Operation | Paths checked | When the target is unknown |
-| --- | --- | --- |
-| any, with `dry_run: true` | none (nothing is written) | allowed |
-| edit `file`, `write`; refactor `apply_code_action`, `fix_all` | `target.file` | deny (fail closed) |
-| edit with the `operation` key absent, `target.file` (a string) as the only selector, and only the fields of the verified `file` shape (`target`, `match`, `replacement`, `content`, `dry_run`, `guard`, `options`, `view`) | `target.file`, as for edit `file` (Gortex infers `file` from that selector) | deny for an empty `target.file`; any other field (`changes`, `edits`, `destination`, ...), a second selector, or an empty or null `operation` fails closed |
-| edit `batch` | each `changes[]` item: `edit_file` / `delete_file` `path`, `move_file` `source` and `destination`, `edit_symbol` the file in `id` | deny for a missing path, an `edit_symbol` `id` that names no file (missing, empty, not a string, no `::`, or nothing before it), a non-object item or an unknown `op`; no `changes` is a status query and is allowed |
-| edit `symbol`, `scaffold`; refactor `rename`, `delete`, `inline` | the file part of `target.symbol` (`<repo>/<repo-relative path>::<name>`) | allowed: a lock file holds no symbols, so these cannot write one (a rename's edits to other files touch only symbol references); a missing `target.symbol` is allowed (Gortex rejects it), but one that names no file (empty, not a string, no `::`, or nothing before it) is denied |
-| refactor `move` | the symbol's file and `destination` | deny when `destination` is missing |
-| edit `docs`, `export_graph` | `options.output_path` as a file; `options.output_dir` as a directory | inline output when unset: allowed |
-| edit `wiki`, `skill` | `options.output_dir` as a directory (`wiki` defaults to `wiki`) | allowed: the defaults are outside the lock dirs |
-| edit `apply_overlay`, any unknown operation, a missing operation on refactor or with no string `target.file` (for example only `target.symbol` or `target.query`) | none can be read from the input | deny (fail closed) |
-| legacy `edit_file`, `write_file`, `edit_symbol`, `batch_edit`, `apply_code_action`, `export_graph`, `generate_docs`, `generate_wiki`, `generate_skill`, `move_symbol`, `scaffold`, `inline_symbol`, `safe_delete_symbol` | every likely path field: `path`, `file_path`, `file`, `source`, `destination`, `output_path`, `target_file` (files), `output_dir` (directory), `id` (the symbol's file, the part before `::`), and the same in each `edits[]` / `changes[]` item; `dry_run` is not honored | deny when no field is recognized, a field is not a string, an `id` has no file part (no `::`, or nothing before it), or an item has no path (an `edits` / `changes` given as a JSON-encoded string is decoded first; a decode failure is denied; a `batch_edit` with only a `transaction_id` is a status query: allowed); `move_symbol` without `id` or `target_file` and `scaffold` / `inline_symbol` / `safe_delete_symbol` without `id` are denied too (`export_graph` and the `generate_*` tools with no output field return inline: allowed) |
-
-A directory is denied when it is a lock directory or inside one. A
-`move_file` / refactor `move` destination, an `output_path` (both tool
-families) and a `move_symbol` `target_file` may name a directory, so each is checked as a file AND as a
-directory: `.github/ci-tools/` (with or without the slash) is denied. Symbol ids
-carry the repo name first (`python/.github/...`); the check matches the last
-three path parts, so the prefix does not matter. The schemas come from the
-Gortex `capabilities` tool (facade-v1). Coexisting with Gortex's own hooks
-(`gortex hook` on PreToolUse `*` and the other events, from the user's global
-settings): this hook never modifies `tool_input`, prints nothing unless it
-denies, and runs in about 25 ms. Do not run `gortex init` here: it would merge
-permissions into this tracked settings file, which must hold hooks only.
-
 ## `guard_git_bypass.py` rules
 
-It does not try to parse every git, env and config syntax (two review rounds
+It does not try to parse every git, env, and config syntax (two review rounds
 found bypasses in that approach). It uses a few simple rules that fail toward
 DENY. It catches honest mistakes, not deliberate evasion; the server-side
 ruleset on main is the enforcement.

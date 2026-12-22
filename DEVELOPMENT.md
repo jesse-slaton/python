@@ -307,9 +307,9 @@ probe RUNS your global hooks, just as git does on every commit; keep them free
 of side effects outside the repository they run in. Each probe run is limited to
 `HOOKS_PROBE_TIMEOUT` seconds (default 60, at most 3600); a hook that runs longer is stopped
 and the directory is refused. The scripts never change
-your global configuration. Gortex's post-* githooks (`gortex githook install
-post-commit|post-merge|post-checkout`) coexist with this setup, in the shared
-hooks directory or a global one, because the installer owns only `pre-commit`,
+your global configuration. Other tools' post-* githooks (`post-commit`,
+`post-merge`, `post-checkout`) coexist with this setup, in the shared hooks
+directory or a global one, because the installer owns only `pre-commit`,
 `commit-msg` and `pre-push`.
 
 - `pre-commit`: runs the pre-commit framework's pre-commit hooks (gitleaks,

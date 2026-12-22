@@ -24,27 +24,6 @@ from unittest import mock
 REPO = Path(__file__).resolve().parents[1]
 HOOKS = REPO / ".claude" / "hooks"
 NATIVE_EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
-GORTEX_PREFIXES = ("mcp__gortex__", "mcp__plugin_gortex_gortex__")
-# The facade-v1 tools plus the legacy write tools the user's global settings match.
-GORTEX_LEGACY_TOOLS = (
-    "edit_file",
-    "write_file",
-    "edit_symbol",
-    "batch_edit",
-    "apply_code_action",
-    "export_graph",
-    # CG4-4: more disk-writing tools in the Gortex catalog.
-    "generate_docs",
-    "generate_wiki",
-    "generate_skill",
-    "move_symbol",
-    "scaffold",
-    "inline_symbol",
-    "safe_delete_symbol",
-)
-GORTEX_WRITE_TOOLS = tuple(
-    f"{p}{t}" for p in GORTEX_PREFIXES for t in ("edit", "refactor", *GORTEX_LEGACY_TOOLS)
-)
 
 
 def run_hook(
@@ -122,7 +101,7 @@ class SettingsTest(unittest.TestCase):
         self.assertEqual(set(data["hooks"]), {"PreToolUse"})
         matchers = {
             "guard_git_bypass.py": ["Bash"],
-            "guard_ci_locks.py": sorted((*NATIVE_EDIT_TOOLS, *GORTEX_WRITE_TOOLS)),
+            "guard_ci_locks.py": sorted(NATIVE_EDIT_TOOLS),
         }
         entries = data["hooks"]["PreToolUse"]
         self.assertEqual(len(entries), len(matchers))
@@ -146,7 +125,7 @@ class SettingsTest(unittest.TestCase):
                 )
         self.assertEqual(seen, set(matchers))
 
-    def test_lock_guard_matcher_covers_native_and_gortex_edit_tools(self) -> None:
+    def test_lock_guard_matcher_covers_native_edit_tools(self) -> None:
         data = json.loads((REPO / ".claude" / "settings.json").read_text())
         entries = data["hooks"]["PreToolUse"]
         lock = [e for e in entries if "guard_ci_locks.py" in json.dumps(e["hooks"])]
@@ -155,19 +134,17 @@ class SettingsTest(unittest.TestCase):
         self.assertEqual([e["matcher"] for e in git], ["Bash"])
         alternatives = lock[0]["matcher"].split("|")
         self.assertEqual(len(alternatives), len(set(alternatives)), "duplicate alternative")
-        self.assertEqual(sorted(alternatives), sorted((*NATIVE_EDIT_TOOLS, *GORTEX_WRITE_TOOLS)))
+        self.assertEqual(sorted(alternatives), sorted(NATIVE_EDIT_TOOLS))
         matcher = re.compile(lock[0]["matcher"])
-        for tool in (*NATIVE_EDIT_TOOLS, *GORTEX_WRITE_TOOLS):
+        for tool in NATIVE_EDIT_TOOLS:
             with self.subTest(tool):
                 self.assertTrue(matcher.fullmatch(tool), tool)
         for tool in (
             "Bash",
             "Read",
-            "mcp__gortex__read",
-            "mcp__gortex__search",
-            "mcp__gortex__edit_memory",
-            "mcp__gortex__generate_docsx",
-            "mcp__gortex__get_symbol",
+            "Grep",
+            "NotebookRead",
+            "mcp__other__edit",
         ):
             with self.subTest(tool):
                 self.assertIsNone(matcher.fullmatch(tool), tool)
@@ -291,8 +268,8 @@ class GuardCiLocksTest(HookTestCase):
             for out_dir in ("req-alias", "tools-alias", "gh-alias/ci-tools", "req-alias/sub"):
                 with self.subTest(output_dir=out_dir):
                     payload = {
-                        "tool_name": "mcp__gortex__edit",
-                        "tool_input": {"operation": "skill", "options": {"output_dir": out_dir}},
+                        "tool_name": "Write",
+                        "tool_input": {"output_dir": out_dir},
                         "cwd": str(repo),
                     }
                     self.assertEqual(self.decision(run_hook("guard_ci_locks.py", payload)), "deny")
@@ -325,25 +302,14 @@ class GuardCiLocksTest(HookTestCase):
                 ("Edit", "sub/notes.txt", str(repo), "Edit the matching .in"),
                 ("Edit", "notes.txt", str(repo / "sub"), "Edit the matching .in"),
                 ("Edit", f"{tmp}/outside.txt", str(repo), "header comment"),
-                ("mcp__gortex__edit_file", "alias.lock", str(repo), "header comment"),
+                ("Write", "alias.lock", str(repo), "header comment"),
             )
             for tool, path, cwd, expected in cases:
                 with self.subTest(tool=tool, path=path, cwd=cwd):
-                    key = "path" if tool.startswith("mcp__") else "file_path"
-                    payload = {"tool_name": tool, "tool_input": {key: path}, "cwd": cwd}
+                    payload = {"tool_name": tool, "tool_input": {"file_path": path}, "cwd": cwd}
                     result = run_hook("guard_ci_locks.py", payload)
                     self.assertEqual(self.decision(result), "deny")
                     self.assertIn(expected, result.stdout)
-                    self.assertIn("hard link", result.stdout)
-            # CR-75-R7c: a Gortex edit with no `operation` but a target.file
-            # is a file edit, so a hard link to a lock is denied there too.
-            for prefix in GORTEX_PREFIXES:
-                with self.subTest(prefix=prefix, no_operation="alias.lock"):
-                    args = {"target": {"file": "alias.lock"}, "match": "x", "replacement": "y"}
-                    payload = {"tool_name": prefix + "edit", "tool_input": args}
-                    payload["cwd"] = str(repo)
-                    result = run_hook("guard_ci_locks.py", payload)
-                    self.assertEqual(self.decision(result), "deny")
                     self.assertIn("hard link", result.stdout)
             # A hard link between two non-lock files, and a target that does
             # not exist yet, stay allowed.
@@ -385,6 +351,39 @@ class GuardCiLocksTest(HookTestCase):
         for tool, args in allowed:
             with self.subTest(allowed=args):
                 payload = {"tool_name": tool, "tool_input": args, "cwd": "/r"}
+                result = run_hook("guard_ci_locks.py", payload)
+                self.assertIsNone(self.decision(result))
+                self.assertEqual(result.stdout + result.stderr, "")
+
+    def test_other_path_fields_and_directories(self) -> None:
+        # Each path field on its own, and the directory-shaped ones naming a
+        # lock directory or something inside it.
+        directories = (".github/ci-tools", ".github/ci-requirements/", "/r/.GitHub/CI-Tools/s")
+        denied = (
+            *({key: LOCK} for key in ("path", "file", "source", "destination")),
+            *({key: REQ_LOCK} for key in ("output_path", "target_file")),
+            *(
+                {key: directory}
+                for key in ("destination", "output_path", "target_file", "output_dir")
+                for directory in directories
+            ),
+        )
+        for args in denied:
+            with self.subTest(args=args):
+                payload = {"tool_name": "Write", "tool_input": args, "cwd": "/r"}
+                self.assertEqual(self.decision(run_hook("guard_ci_locks.py", payload)), "deny")
+        payload = {"tool_name": "Write", "tool_input": {"output_dir": ".github/ci-tools"}}
+        result = run_hook("guard_ci_locks.py", payload)
+        self.assertIn("lock directory", result.stdout)
+        allowed = (
+            {"destination": ".github/"},
+            {"output_path": ".github/graph.txt"},
+            {"output_dir": "docs"},
+            {"source": ".github/ci-tools"},
+        )
+        for args in allowed:
+            with self.subTest(allowed=args):
+                payload = {"tool_name": "Write", "tool_input": args, "cwd": "/r"}
                 result = run_hook("guard_ci_locks.py", payload)
                 self.assertIsNone(self.decision(result))
                 self.assertEqual(result.stdout + result.stderr, "")
@@ -432,336 +431,6 @@ class GuardCiLocksTest(HookTestCase):
 LOCK = ".github/ci-tools/lock-tools.lock"
 REQ_LOCK = ".github/ci-requirements/lint.lock"
 SRC = "scripts/run.py"
-# (tool, tool_input) rows for the Gortex edit/refactor MCP tools; each runs
-# under both tool-name prefixes. Shapes follow the Gortex facade-v1 schemas.
-GORTEX_DENIED: list[tuple[str, dict[str, Any]]] = [
-    ("edit", {"operation": "file", "target": {"file": LOCK}, "match": "a", "replacement": "b"}),
-    ("edit", {"operation": "file", "target": {"file": f"/abs/r/{REQ_LOCK}"}}),
-    ("edit", {"operation": "file", "target": {"file": REQ_LOCK}, "dry_run": False}),
-    ("edit", {"operation": "file", "target": {"file": "scripts/../.GitHub/CI-Tools/x.LOCK"}}),
-    ("edit", {"operation": "write", "target": {"file": LOCK}, "content": "x"}),
-    ("edit", {"operation": "write", "target": {"file": f"python/{LOCK}"}, "content": "x"}),
-    ("edit", {"operation": "symbol", "target": {"symbol": f"python/{LOCK}::x"}}),
-    ("edit", {"operation": "batch", "changes": [{"op": "edit_file", "path": LOCK}]}),
-    ("edit", {"operation": "batch", "changes": [{"op": "delete_file", "path": REQ_LOCK}]}),
-    (
-        "edit",
-        {
-            "operation": "batch",
-            "changes": [{"op": "move_file", "source": LOCK, "destination": "x"}],
-        },
-    ),
-    (
-        "edit",
-        {
-            "operation": "batch",
-            "changes": [
-                {"op": "edit_file", "path": SRC},
-                {"op": "move_file", "source": "/abs/x", "destination": REQ_LOCK},
-            ],
-        },
-    ),
-    ("edit", {"operation": "batch", "changes": [{"op": "edit_symbol", "id": f"python/{LOCK}::x"}]}),
-    ("edit", {"operation": "scaffold", "target": {"symbol": f"python/{LOCK}::x"}}),
-    ("edit", {"operation": "docs", "options": {"output_path": REQ_LOCK}}),
-    ("edit", {"operation": "export_graph", "options": {"output_path": f"/r/{LOCK}"}}),
-    ("edit", {"operation": "export_graph", "options": {"output_dir": "/r/.github/ci-tools"}}),
-    ("edit", {"operation": "wiki", "options": {"output_dir": ".github/ci-requirements"}}),
-    ("edit", {"operation": "skill", "options": {"output_dir": ".github/ci-tools/"}}),
-    ("refactor", {"operation": "rename", "target": {"symbol": f"python/{LOCK}::x"}}),
-    ("refactor", {"operation": "delete", "target": {"symbol": f"python/{REQ_LOCK}::x"}}),
-    ("refactor", {"operation": "inline", "target": {"symbol": f"python/{LOCK}::x"}}),
-    (
-        "refactor",
-        {"operation": "move", "target": {"symbol": f"python/{SRC}::f"}, "destination": LOCK},
-    ),
-    ("refactor", {"operation": "apply_code_action", "target": {"file": LOCK}}),
-    ("refactor", {"operation": "fix_all", "target": {"file": REQ_LOCK}}),
-    # Fail closed: the write target cannot be determined but could be a lock.
-    ("edit", {"operation": "file", "target": {}}),
-    ("edit", {"operation": "write", "target": "oops"}),
-    ("edit", {"operation": "batch", "changes": [{"op": "edit_file"}]}),
-    ("edit", {"operation": "batch", "changes": [{"op": "move_file", "source": SRC}]}),
-    ("edit", {"operation": "batch", "changes": [{"op": "future_op", "path": SRC}]}),
-    ("edit", {"operation": "batch", "changes": ["oops"]}),
-    ("edit", {"operation": "batch", "changes": {"op": "edit_file"}}),
-    ("edit", {"operation": "apply_overlay", "options": {"from": "feature"}}),
-    ("edit", {"operation": "future_write_op", "target": {"file": SRC}}),
-    # CR-75-R7c: Gortex infers operation `file` from a target.file selector
-    # when `operation` is omitted, so such an edit is checked as a file edit
-    # (a lock is denied); any other selector without `operation` fails closed.
-    ("edit", {"target": {"file": LOCK}, "match": "a", "replacement": "b"}),
-    ("edit", {"target": {"file": REQ_LOCK}, "match": "a", "replacement": "b"}),
-    ("edit", {"target": {"file": f"/abs/r/{LOCK}"}, "content": "x"}),
-    ("edit", {"match": "a", "replacement": "b"}),
-    ("edit", {"target": {"file": None}, "match": "a", "replacement": "b"}),
-    ("edit", {"target": {"file": ""}, "match": "a", "replacement": "b"}),
-    ("edit", {"target": {"file": 3}, "match": "a", "replacement": "b"}),
-    ("edit", {"target": {"symbol": f"python/{SRC}::f"}, "match": "a", "replacement": "b"}),
-    ("edit", {"target": {"query": "f"}, "match": "a", "replacement": "b"}),
-    # The file inference must not hide another operation field: a changes/edits
-    # (list or JSON string) or destination beside target.file fails closed.
-    (
-        "edit",
-        {"target": {"file": SRC}, "changes": json.dumps([{"op": "edit_file", "path": REQ_LOCK}])},
-    ),
-    ("edit", {"target": {"file": SRC}, "edits": json.dumps([{"path": LOCK}])}),
-    ("edit", {"target": {"file": SRC}, "changes": [{"op": "edit_file", "path": SRC}]}),
-    ("edit", {"target": {"file": SRC}, "content": "x", "destination": SRC}),
-    # Allowlist, not blocklist: an unverified field or a second target selector beside
-    # target.file also fails closed.
-    ("edit", {"target": {"file": SRC}, "files": [REQ_LOCK]}),
-    ("edit", {"target": {"file": SRC}, "targets": [{"file": LOCK}]}),
-    ("edit", {"target": {"file": SRC, "files": [LOCK]}}),
-    ("edit", {"target": {"file": SRC, "symbol": f"python/{LOCK}::f"}, "content": "x"}),
-    # Only an ABSENT operation key was verified to infer `file`; a present empty or
-    # null operation fails closed.
-    ("edit", {"operation": "", "target": {"file": SRC}, "match": "a", "replacement": "b"}),
-    ("edit", {"operation": None, "target": {"file": SRC}, "match": "a", "replacement": "b"}),
-    ("refactor", {"target": {"file": SRC}}),
-    ("refactor", {"operation": "move", "target": {"symbol": f"python/{SRC}::f"}}),
-    ("refactor", {"operation": "fix_all"}),
-    ("refactor", {"operation": "apply_code_action", "target": {"file": 3}}),
-    ("refactor", {"operation": "future_op", "target": {"symbol": "python/x.py::f"}}),
-    # FZ-1 (fuzz): a non-string operation or batch op fails closed, not open.
-    ("edit", {"operation": ["write"], "target": {"file": LOCK}}),
-    ("edit", {"operation": {"op": "file"}, "target": {"file": REQ_LOCK}}),
-    ("refactor", {"operation": ["move"], "destination": LOCK}),
-    ("edit", {"operation": "batch", "changes": [{"op": ["edit_file"], "path": LOCK}]}),
-    # CG3-7: legacy Gortex write tools (path fields: path, file_path, file, id,
-    # edits[] / changes[] items, output_path / output_dir).
-    ("edit_file", {"path": LOCK, "old_string": "a", "new_string": "b"}),
-    ("edit_file", {"file_path": f"/abs/r/{REQ_LOCK}", "old_string": "a", "new_string": "b"}),
-    ("edit_file", {"file": REQ_LOCK}),
-    ("edit_file", {"path": SRC, "file_path": LOCK}),
-    ("write_file", {"path": REQ_LOCK, "content": "x"}),
-    ("write_file", {"file_path": LOCK, "content": "x"}),
-    ("edit_symbol", {"id": f"python/{LOCK}::x", "new_source": "y"}),
-    ("batch_edit", {"edits": [{"op": "edit_file", "path": LOCK}]}),
-    ("batch_edit", {"edits": [{"op": "edit_file", "path": SRC}, {"path": REQ_LOCK}]}),
-    ("batch_edit", {"changes": [{"op": "move_file", "source": SRC, "destination": LOCK}]}),
-    ("batch_edit", {"edits": [{"op": "edit_symbol", "id": f"python/{REQ_LOCK}::x"}]}),
-    ("apply_code_action", {"path": LOCK, "index": 0, "start_line": 1}),
-    ("export_graph", {"output_path": f"/r/{REQ_LOCK}"}),
-    ("export_graph", {"output_dir": "/r/.github/ci-tools"}),
-    # Fail closed: no recognized path field, or a non-string one.
-    ("edit_file", {"old_string": "a", "new_string": "b"}),
-    ("edit_file", {"path": 3}),
-    ("write_file", {"content": "x"}),
-    ("edit_symbol", {"new_source": "y"}),
-    ("edit_symbol", {"id": "no-file-part"}),
-    ("batch_edit", {}),
-    ("batch_edit", {"edits": []}),
-    ("batch_edit", {"edits": [{"old_string": "a"}]}),
-    ("batch_edit", {"edits": "oops"}),
-    ("apply_code_action", {"index": 0}),
-    ("export_graph", {"output_path": 7}),
-    # The legacy tools do not honor dry_run here (their schema is not confirmed).
-    ("edit_file", {"path": LOCK, "dry_run": True}),
-    # CG3-8: a destination or output path that names a lock directory.
-    (
-        "edit",
-        {
-            "operation": "batch",
-            "changes": [
-                {"op": "move_file", "source": "tmp/lint.lock", "destination": ".github/ci-tools/"}
-            ],
-        },
-    ),
-    (
-        "edit",
-        {
-            "operation": "batch",
-            "changes": [
-                {
-                    "op": "move_file",
-                    "source": "tmp/lint.lock",
-                    "destination": ".github/ci-requirements",
-                }
-            ],
-        },
-    ),
-    (
-        "refactor",
-        {
-            "operation": "move",
-            "target": {"symbol": f"python/{SRC}::f"},
-            "destination": ".github/ci-tools/",
-        },
-    ),
-    ("edit", {"operation": "export_graph", "options": {"output_path": ".github/ci-tools/"}}),
-    ("edit", {"operation": "docs", "options": {"output_path": "/r/.github/ci-requirements"}}),
-    ("export_graph", {"output_path": "/r/.github/ci-requirements/"}),
-    (
-        "batch_edit",
-        {"edits": [{"op": "move_file", "source": SRC, "destination": ".github/ci-tools"}]},
-    ),
-    # CG4-4: generate_* output fields, move_symbol target_file (also a directory),
-    # and the symbol-id tools (the file before `::` in `id`).
-    ("generate_docs", {"output_path": REQ_LOCK}),
-    ("generate_docs", {"format": "json", "output_path": "/r/.github/ci-tools/"}),
-    ("generate_wiki", {"output_dir": ".github/ci-requirements"}),
-    ("generate_skill", {"directory": "scripts", "output_dir": ".github/ci-tools/sub"}),
-    ("move_symbol", {"id": f"python/{SRC}::f", "target_file": LOCK}),
-    ("move_symbol", {"id": f"python/{SRC}::f", "target_file": ".github/ci-requirements"}),
-    ("move_symbol", {"id": f"python/{LOCK}::f", "target_file": "pkg/b.go"}),
-    ("scaffold", {"id": f"python/{LOCK}::x", "new_name": "y"}),
-    ("inline_symbol", {"id": f"python/{REQ_LOCK}::x"}),
-    ("safe_delete_symbol", {"id": f"python/{LOCK}::x", "dry_run": False}),
-    # Fail closed: a required target missing, an id with no file part, a non-string.
-    ("move_symbol", {"id": f"python/{SRC}::f"}),
-    ("move_symbol", {"target_file": "pkg/b.go"}),
-    ("scaffold", {"new_name": "y"}),
-    ("inline_symbol", {"id": "no-file-part"}),
-    ("safe_delete_symbol", {}),
-    ("generate_docs", {"output_path": 3}),
-    ("generate_skill", {"output_dir": ["x"]}),
-    # CG4-5: `edits` as a JSON-encoded string is decoded; a bad one fails closed.
-    ("batch_edit", {"edits": json.dumps([{"op": "edit_file", "path": LOCK}])}),
-    ("batch_edit", {"edits": json.dumps([{"path": SRC}, {"path": REQ_LOCK}])}),
-    ("batch_edit", {"edits": "[{"}),
-    # Deep nesting: json.loads raises RecursionError on Python <= 3.12 (CI runs
-    # 3.12); it must fail closed, not reach the fail-open top-level handler.
-    ("batch_edit", {"edits": "[" * 100_000 + "]" * 100_000}),
-    ("batch_edit", {"edits": json.dumps({"path": SRC})}),
-    ("batch_edit", {"edits": "[]"}),
-    ("batch_edit", {"transaction_id": "t1", "edits": json.dumps([{"path": LOCK}])}),
-    ("edit_file", {"transaction_id": "t1"}),
-    # CP-75-R4b: a batch edit_symbol whose id names no file fails closed, as
-    # legacy batch_edit does; so does a symbol id with an empty file part, and
-    # a present but malformed target.symbol on the facade symbol operations.
-    ("edit", {"operation": "batch", "changes": [{"op": "edit_symbol"}]}),
-    ("edit", {"operation": "batch", "changes": [{"op": "edit_symbol", "id": ""}]}),
-    ("edit", {"operation": "batch", "changes": [{"op": "edit_symbol", "id": 3}]}),
-    ("edit", {"operation": "batch", "changes": [{"op": "edit_symbol", "id": None}]}),
-    ("edit", {"operation": "batch", "changes": [{"op": "edit_symbol", "id": ["a::b"]}]}),
-    ("edit", {"operation": "batch", "changes": [{"op": "edit_symbol", "id": "no-file-part"}]}),
-    ("edit", {"operation": "batch", "changes": [{"op": "edit_symbol", "id": "::x"}]}),
-    (
-        "edit",
-        {
-            "operation": "batch",
-            "changes": [
-                {"op": "edit_file", "path": SRC},
-                {"op": "edit_symbol", "id": "no-file-part"},
-            ],
-        },
-    ),
-    ("edit_symbol", {"id": "::x", "new_source": "y"}),
-    ("batch_edit", {"edits": [{"op": "edit_symbol", "id": "::x"}]}),
-    ("edit", {"operation": "symbol", "target": {"symbol": "no-file-part"}}),
-    ("edit", {"operation": "symbol", "target": {"symbol": ""}}),
-    ("edit", {"operation": "symbol", "target": {"symbol": 3}}),
-    ("edit", {"operation": "scaffold", "target": {"symbol": "::x"}}),
-    ("refactor", {"operation": "rename", "target": {"symbol": "no-file-part"}}),
-    ("refactor", {"operation": "delete", "target": {"symbol": ["x"]}}),
-    ("refactor", {"operation": "inline", "target": {"symbol": ""}}),
-    ("refactor", {"operation": "move", "target": {"symbol": "f"}, "destination": "b.py"}),
-    # CP-75-R6a: every path field present is checked, not only the one the
-    # operation names (a stray field naming a lock denies in either order).
-    ("edit", {"operation": "file", "target": {"file": SRC, "path": LOCK}}),
-    ("edit", {"operation": "write", "target": {"path": REQ_LOCK, "file": SRC}}),
-    ("edit", {"operation": "file", "target": {"file": SRC, "file_path": REQ_LOCK}}),
-    ("edit", {"operation": "file", "target": {"file": SRC}, "file_path": LOCK}),
-    ("edit", {"operation": "file", "target": {"file": SRC}, "notebook_path": LOCK}),
-    ("edit", {"operation": "batch", "changes": [{"op": "edit_file", "path": SRC, "file": LOCK}]}),
-    (
-        "edit",
-        {"operation": "batch", "changes": [{"op": "delete_file", "file_path": LOCK, "path": SRC}]},
-    ),
-    (
-        "edit",
-        {
-            "operation": "batch",
-            "changes": [{"op": "edit_symbol", "id": f"python/{SRC}::f", "path": REQ_LOCK}],
-        },
-    ),
-    ("refactor", {"operation": "fix_all", "target": {"file": SRC, "path": LOCK}}),
-    ("refactor", {"operation": "rename", "target": {"symbol": f"python/{SRC}::f", "file": LOCK}}),
-    ("edit_file", {"path": SRC, "notebook_path": REQ_LOCK}),
-    # A legacy tool whose only path field is notebook_path (not a legacy
-    # field) still fails closed.
-    ("write_file", {"notebook_path": SRC}),
-]
-GORTEX_ALLOWED: list[tuple[str, dict[str, Any]]] = [
-    # CR-75-R7c: no `operation` with a target.file is a file edit (inferred).
-    ("edit", {"target": {"file": SRC}, "match": "a", "replacement": "b"}),
-    ("edit", {"target": {"file": SRC}}),
-    ("edit", {"target": {"file": ".github/ci-requirements/lint.in"}, "content": "x"}),
-    ("edit", {"operation": "file", "target": {"file": SRC}, "match": "a", "replacement": "b"}),
-    ("edit", {"operation": "file", "target": {"file": ".github/ci-requirements/lint.in"}}),
-    ("edit", {"operation": "write", "target": {"file": "uv.lock"}, "content": "x"}),
-    ("edit", {"operation": "file", "target": {"file": LOCK}, "dry_run": True}),
-    ("edit", {"operation": "write", "target": {"file": REQ_LOCK}, "dry_run": True}),
-    ("edit", {"operation": "symbol", "target": {"symbol": f"python/{SRC}::main"}}),
-    ("edit", {"operation": "symbol", "target": {}}),
-    ("edit", {"operation": "batch", "changes": [{"op": "edit_file", "path": SRC}]}),
-    ("edit", {"operation": "batch", "changes": [{"op": "delete_file", "path": "old.py"}]}),
-    (
-        "edit",
-        {"operation": "batch", "changes": [{"op": "move_file", "source": SRC, "destination": "b"}]},
-    ),
-    ("edit", {"operation": "batch", "changes": [{"op": "edit_symbol", "id": f"python/{SRC}::f"}]}),
-    (
-        "edit",
-        {"operation": "batch", "changes": [{"op": "edit_file", "path": LOCK}], "dry_run": True},
-    ),
-    ("edit", {"operation": "batch", "options": {"transaction_id": "t1", "status_only": True}}),
-    ("edit", {"operation": "scaffold", "target": {"symbol": f"python/{SRC}::f"}}),
-    ("edit", {"operation": "docs"}),
-    ("edit", {"operation": "docs", "options": {"output_path": "docs/api.md"}}),
-    ("edit", {"operation": "export_graph", "options": {"output_dir": "/abs/graph"}}),
-    ("edit", {"operation": "wiki"}),
-    ("edit", {"operation": "skill", "options": {"directory": ".github/ci-tools"}}),
-    (
-        "refactor",
-        {"operation": "rename", "target": {"symbol": f"python/{SRC}::f"}, "new_name": "g"},
-    ),
-    ("refactor", {"operation": "delete", "target": {"symbol": f"python/{SRC}::f"}}),
-    ("refactor", {"operation": "inline", "target": {"symbol": "python/x.go::f"}}),
-    (
-        "refactor",
-        {"operation": "move", "target": {"symbol": f"python/{SRC}::f"}, "destination": "b.py"},
-    ),
-    ("refactor", {"operation": "apply_code_action", "target": {"file": SRC}}),
-    ("refactor", {"operation": "fix_all", "target": {"file": SRC}}),
-    ("refactor", {"operation": "move", "target": {"symbol": "x"}, "dry_run": True}),
-    # CG3-7: legacy tools on ordinary files.
-    ("edit_file", {"path": SRC, "old_string": "a", "new_string": "b"}),
-    ("edit_file", {"file_path": ".github/ci-requirements/lint.in"}),
-    ("write_file", {"path": "uv.lock", "content": "x"}),
-    ("edit_symbol", {"id": f"python/{SRC}::main", "new_source": "y"}),
-    ("batch_edit", {"edits": [{"op": "edit_file", "path": SRC}, {"path": "docs/a.md"}]}),
-    ("batch_edit", {"changes": [{"op": "move_file", "source": SRC, "destination": "b.py"}]}),
-    ("apply_code_action", {"path": SRC, "index": 0, "start_line": 1}),
-    ("export_graph", {}),
-    ("export_graph", {"format": "mermaid", "output_path": "/abs/graph.mmd"}),
-    # CG3-8: a destination next to, not in, a lock directory stays allowed.
-    ("edit", {"operation": "export_graph", "options": {"output_path": ".github/graph.cypher"}}),
-    (
-        "refactor",
-        {"operation": "move", "target": {"symbol": f"python/{SRC}::f"}, "destination": ".github/"},
-    ),
-    # CG4-4: the generate tools return inline with no output field.
-    ("generate_docs", {}),
-    ("generate_docs", {"format": "json", "output_path": "docs/living.md"}),
-    ("generate_wiki", {}),
-    ("generate_wiki", {"output_dir": "wiki"}),
-    ("generate_skill", {"directory": ".github/ci-tools"}),
-    ("generate_skill", {"directory": "scripts", "output_dir": ".gortex/generated-skills/s"}),
-    ("move_symbol", {"id": "python/a.go::F", "target_file": "pkg/b.go"}),
-    ("scaffold", {"id": f"python/{SRC}::f", "new_name": "g"}),
-    ("inline_symbol", {"id": "python/x.go::f"}),
-    ("safe_delete_symbol", {"id": f"python/{SRC}::f", "dry_run": False}),
-    # CG4-5: a JSON-string `edits` on ordinary files, and a status query.
-    ("batch_edit", {"edits": json.dumps([{"op": "edit_file", "path": "x.md"}])}),
-    ("batch_edit", {"transaction_id": "t1"}),
-    # CP-75-R4b: a well-formed edit_symbol id on a non-lock file stays allowed.
-    ("edit", {"operation": "batch", "changes": [{"op": "edit_symbol", "id": "python/a.go::T.m"}]}),
-    ("edit", {"operation": "symbol", "target": {"symbol": "python/pkg/b.py::C.f"}}),
-    ("refactor", {"operation": "rename", "target": {}, "new_name": "g"}),
-]
-
 DENIED = [
     "git commit --no-verify -m x",
     "git commit -n -m x",
@@ -1491,70 +1160,6 @@ ALLOWED = [
     "git -c core.fsmonitor=true status",
     "EDITOR=vim git commit",
 ]
-
-
-class GuardCiLocksGortexTest(HookTestCase):
-    """guard_ci_locks.py on the Gortex edit/refactor MCP tools (both prefixes)."""
-
-    def run_gortex(
-        self, tool: str, prefix: str, args: dict[str, Any]
-    ) -> subprocess.CompletedProcess[str]:
-        payload = {"tool_name": prefix + tool, "tool_input": args, "cwd": "/r"}
-        return run_hook("guard_ci_locks.py", payload)
-
-    def test_gortex_lock_writes_denied(self) -> None:
-        for prefix in GORTEX_PREFIXES:
-            for tool, args in GORTEX_DENIED:
-                with self.subTest(prefix=prefix, tool=tool, args=args):
-                    result = self.run_gortex(tool, prefix, args)
-                    self.assertEqual(self.decision(result), "deny")
-
-    def test_gortex_other_writes_allowed(self) -> None:
-        for prefix in GORTEX_PREFIXES:
-            for tool, args in GORTEX_ALLOWED:
-                with self.subTest(prefix=prefix, tool=tool, args=args):
-                    result = self.run_gortex(tool, prefix, args)
-                    self.assertIsNone(self.decision(result))
-                    self.assertEqual(result.stdout, "")
-
-    def test_gortex_family_message(self) -> None:
-        for prefix in GORTEX_PREFIXES:
-            with self.subTest(prefix):
-                tools = self.run_gortex("edit", prefix, GORTEX_DENIED[0][1])
-                self.assertIn("header comment", tools.stdout)
-                req = self.run_gortex(
-                    "edit", prefix, {"operation": "write", "target": {"file": REQ_LOCK}}
-                )
-                self.assertIn("Edit the matching .in", req.stdout)
-                blind = self.run_gortex("edit", prefix, {"operation": "apply_overlay"})
-                self.assertIn("cannot tell", blind.stdout)
-
-    def test_legacy_denial_names_the_missing_field(self) -> None:
-        # CR-75-R7d: a legacy tool never honors dry_run, so its fail-closed
-        # denial names the missing field instead of suggesting a preview; a
-        # facade tool keeps the dry_run advice.
-        for prefix in GORTEX_PREFIXES:
-            for tool, args in (
-                ("move_symbol", {"id": f"python/{SRC}::f"}),
-                ("move_symbol", {"target_file": "pkg/b.go"}),
-                ("edit_file", {"old_string": "a"}),
-                ("scaffold", {"new_name": "y"}),
-            ):
-                with self.subTest(prefix=prefix, tool=tool, args=args):
-                    result = self.run_gortex(tool, prefix, args)
-                    self.assertEqual(self.decision(result), "deny")
-                    self.assertNotIn("pass dry_run: true", result.stdout)
-                    self.assertIn("missing or malformed field", result.stdout)
-            moved = self.run_gortex("move_symbol", prefix, {"id": f"python/{SRC}::f"})
-            self.assertIn("move_symbol without target_file", moved.stdout)
-            facade = self.run_gortex("edit", prefix, {"operation": "file", "target": {}})
-            self.assertIn("pass dry_run: true", facade.stdout)
-
-    def test_non_write_gortex_tools_ignored(self) -> None:
-        for name in ("mcp__gortex__read", "mcp__plugin_gortex_gortex__search", "mcp__other__edit"):
-            with self.subTest(name):
-                payload = {"tool_name": name, "tool_input": {"target": {"file": LOCK}}}
-                self.assertIsNone(self.decision(run_hook("guard_ci_locks.py", payload)))
 
 
 class GuardGitBypassTest(HookTestCase):
