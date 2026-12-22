@@ -234,18 +234,17 @@ exec "$repo_hooks/{name}" "$@"
 """
 
 
-# A gortex-managed post-* hook, shaped like what `gortex githook install`
-# writes: a marked block inside an ordinary hook file, which gortex keeps
-# alongside any other content. Its `gortex` is a stub on PATH that records the
-# call, so no real gortex daemon is ever contacted.
-GORTEX_POST_HOOKS = ("post-commit", "post-merge", "post-checkout")
-GORTEX_BLOCK = """# >>> gortex githook (managed block) >>>
-gortex_hook_run() {{ gortex "$@" >/dev/null 2>&1 || true; }}
-gortex_hook_run index --changed
-# <<< gortex githook (managed block) <<<
+# Another tool's managed post-* hook: a marked block inside an ordinary hook
+# file, kept alongside any other content. Its `othertool` is a stub on PATH
+# that records the call.
+TOOL_POST_HOOKS = ("post-commit", "post-merge", "post-checkout")
+TOOL_BLOCK = """# >>> othertool githook (managed block) >>>
+othertool_hook_run() {{ othertool "$@" >/dev/null 2>&1 || true; }}
+othertool_hook_run index --changed
+# <<< othertool githook (managed block) <<<
 """
-GORTEX_STUB = """#!/bin/sh
-printf '%s\\n' "$*" >>"$GORTEX_STUB_LOG"
+TOOL_STUB = """#!/bin/sh
+printf '%s\\n' "$*" >>"$TOOL_STUB_LOG"
 exit 0
 """
 # Modeled on a common dotfiles global hooks directory: each hook sources one
@@ -806,24 +805,24 @@ class InstallHooksTest(unittest.TestCase):
         self.assertEqual(self.git("config", "--local", "core.hooksPath", ".githooks").returncode, 0)
         self.assertNotEqual(self.check().returncode, 0)
 
-    def install_gortex_stub(self) -> Path:
-        """Put a recording `gortex` stub first on PATH; return its call log."""
+    def install_tool_stub(self) -> Path:
+        """Put a recording `othertool` stub first on PATH; return its call log."""
         bin_dir = self.tmp / "bin"
         bin_dir.mkdir()
-        stub = bin_dir / "gortex"
-        stub.write_text(GORTEX_STUB)
+        stub = bin_dir / "othertool"
+        stub.write_text(TOOL_STUB)
         stub.chmod(0o755)
-        log = self.tmp / "gortex-calls.log"
+        log = self.tmp / "othertool-calls.log"
         self.env["PATH"] = f"{bin_dir}{os.pathsep}{self.env['PATH']}"
-        self.env["GORTEX_STUB_LOG"] = str(log)
+        self.env["TOOL_STUB_LOG"] = str(log)
         return log
 
-    def test_gortex_post_hooks_in_the_shared_dir_survive_install(self) -> None:
+    def test_other_tool_post_hooks_in_the_shared_dir_survive_install(self) -> None:
         hooks = self.repo / ".git" / "hooks"
         hooks.mkdir(exist_ok=True)
         seeded: dict[str, bytes] = {}
-        for name in GORTEX_POST_HOOKS:
-            body = f"#!/bin/sh\n# the user's own {name} work\n" + GORTEX_BLOCK.format()
+        for name in TOOL_POST_HOOKS:
+            body = f"#!/bin/sh\n# the user's own {name} work\n" + TOOL_BLOCK.format()
             (hooks / name).write_text(body)
             (hooks / name).chmod(0o755)
             seeded[name] = body.encode()
@@ -835,8 +834,8 @@ class InstallHooksTest(unittest.TestCase):
                 self.assertEqual((hooks / name).read_bytes(), want, name)
         self.assertEqual(self.check().returncode, 0)
 
-    def test_chaining_global_dir_with_gortex_post_hooks_is_accepted(self) -> None:
-        calls = self.install_gortex_stub()
+    def test_chaining_global_dir_with_other_tool_post_hooks_is_accepted(self) -> None:
+        calls = self.install_tool_stub()
         directory = Path(self.env["HOME"]) / ".config" / "git" / "hooks"
         directory.mkdir(parents=True)
         bodies = {
@@ -844,10 +843,10 @@ class InstallHooksTest(unittest.TestCase):
             "pre-commit": SOURCES_TAIL,
             "commit-msg": SOURCES_TAIL,
             "pre-push": REPLAYS_PRE_PUSH,
-            # gortex added its block to the global post-* hooks, above the tail.
+            # the tool added its block to the global post-* hooks, above the tail.
             **{
-                name: SOURCES_TAIL.replace("\n.", "\n" + GORTEX_BLOCK.format() + ".", 1)
-                for name in GORTEX_POST_HOOKS
+                name: SOURCES_TAIL.replace("\n.", "\n" + TOOL_BLOCK.format() + ".", 1)
+                for name in TOOL_POST_HOOKS
             },
         }
         for name, body in bodies.items():
@@ -859,9 +858,9 @@ class InstallHooksTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("delegates every repo hook", result.stdout)
         self.assert_shims_installed()
-        # The probe exercises only the three repo hooks, never gortex's.
-        self.assertFalse(calls.exists(), "the probe ran a gortex post-* hook")
-        # End to end: a commit runs the repo hooks AND gortex's post-commit.
+        # The probe exercises only the three repo hooks, never the tool's.
+        self.assertFalse(calls.exists(), "the probe ran another tool's post-* hook")
+        # End to end: a commit runs the repo hooks AND the tool's post-commit.
         for name in ("pre-commit", "commit-msg"):
             hook = self.repo / ".githooks" / name
             hook.write_text(f"#!/bin/sh\necho 'repo {name} ran' >&2\n")
