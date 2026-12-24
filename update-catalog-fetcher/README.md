@@ -91,10 +91,19 @@ file is deleted and the run stops.
 
 ## Updates With Several Files
 
-Some updates, such as those for Windows 11 24H2, need another update first, and
-the catalog lists both files. The package gets the file named after the requested
-KB, and the tool prints a warning with the others. Deploy those separately first
-([#112](https://github.com/jesse-slaton/python/issues/112)).
+The catalog lists several files for some updates. The package holds all of them:
+
+- **Updates it depends on**, such as the checkpoint update for Windows 11 24H2. The
+  catalog lists them before the requested one, and the install script installs them
+  in that order, always quietly and without a restart. It goes on when one is
+  already installed or does not apply to the computer.
+- **Files for different computers**, such as one for each .NET Framework version. The
+  install script tries each, and at least one must apply.
+
+The remove script removes only the requested update. Any other file is left out,
+with a warning. Copy the package to the computer before you install it: on some
+versions of Windows 11 24H2, `wusa.exe` fails on a network share that holds more
+than one `.msu` file.
 
 ## Generated Package Structure
 
@@ -108,6 +117,8 @@ KB5034123/
 ├── tanium-deploy-metadata.json    # Tanium Deploy metadata
 └── README.md                       # Package documentation
 ```
+
+An update with several files has those `.msu` files next to its own.
 
 ## Tanium Deploy Integration
 
@@ -217,7 +228,6 @@ mypy update_catalog_fetcher
 ## Future Enhancements
 
 - [ ] Tanium REST/GraphQL API integration to create packages automatically
-- [ ] Support for dependency handling
 - [ ] Integration with Microsoft Graph Windows Updates API
 - [ ] Batch processing of multiple KBs
 - [ ] Supersedence checking

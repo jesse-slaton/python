@@ -63,7 +63,7 @@ class PowerShellScriptGenerator:
         """
         if update.kb:
             validate_kb(update.kb)
-        script = f"""<#
+        return f"""<#
 .SYNOPSIS
     Install {update.kb or "Windows Update"} via Tanium Deploy
 
@@ -86,12 +86,11 @@ $ErrorActionPreference = 'Stop'
 
 {_log_setup(f"Install-{update.kb or 'Update'}")}
 
-try {{
-    Write-Host "Installing {update.kb or "update"}..."
+# Run the right installer for one file of this package and return its exit code
+function Install-UpdateFile {{
+    param([string]$FileName, [bool]$Quiet, [bool]$NoRestart)
 
-    # Get the update file path
-    $UpdateFile = Join-Path $PSScriptRoot {_literal(update_file_name)}
-
+    $UpdateFile = Join-Path $PSScriptRoot $FileName
     if (-not (Test-Path -LiteralPath $UpdateFile)) {{
         throw "Update file not found: $UpdateFile"
     }}
@@ -99,122 +98,90 @@ try {{
     Write-Host "Update file: $UpdateFile"
     Write-Host "File size: $((Get-Item -LiteralPath $UpdateFile).Length / 1MB) MB"
 
-    # Determine file type and install method
-    $Extension = [System.IO.Path]::GetExtension($UpdateFile).ToLower()
+    $Options = @()
+    if ($Quiet) {{ $Options += '/quiet' }}
+    if ($NoRestart) {{ $Options += '/norestart' }}
 
+    # Start-Process does not quote arguments, and the folder may have spaces
+    $Extension = [System.IO.Path]::GetExtension($UpdateFile).ToLower()
     switch ($Extension) {{
         '.msu' {{
-            # Windows Update Standalone Installer
-            Write-Host "Installing MSU package..."
-            # Start-Process does not quote arguments, and the folder may have spaces
-            $Arguments = @(
-                "`"$UpdateFile`""
-"""  # nosec B608  PowerShell script text, not SQL; kb validated, other values quoted or kept in a comment
-
-        if quiet:
-            script += """
-                '/quiet'
-"""
-
-        if no_restart:
-            script += """
-                '/norestart'
-"""
-
-        script += """
-            )
-
-            $Process = Start-Process -FilePath 'wusa.exe' -ArgumentList $Arguments -Wait -PassThru -NoNewWindow
-            $ExitCode = $Process.ExitCode
-        }
-
-        '.cab' {
-            # Cabinet file - use DISM
-            Write-Host "Installing CAB package..."
-            $Arguments = @(
-                '/Online'
-                '/Add-Package'
-                "/PackagePath:`"$UpdateFile`""
-"""
-
-        if quiet:
-            script += """
-                '/Quiet'
-"""
-
-        if no_restart:
-            script += """
-                '/NoRestart'
-"""
-
-        script += """
-            )
-
-            $Process = Start-Process -FilePath 'dism.exe' -ArgumentList $Arguments -Wait -PassThru -NoNewWindow
-            $ExitCode = $Process.ExitCode
-        }
-
-        '.exe' {
-            # Executable installer
-            Write-Host "Installing EXE package..."
-            $Arguments = @(
-"""
-
-        if quiet:
-            script += """
-                '/quiet'
-"""
-
-        if no_restart:
-            script += """
-                '/norestart'
-"""
-
-        script += """
-            )
-
-            # Windows PowerShell rejects an empty -ArgumentList
-            $Options = @{}
-            if ($Arguments.Count -gt 0) { $Options.ArgumentList = $Arguments }
-            $Process = Start-Process -FilePath $UpdateFile @Options -Wait -PassThru -NoNewWindow
-            $ExitCode = $Process.ExitCode
-        }
-
-        default {
+            $Installer = 'wusa.exe'
+            $Arguments = @("`"$UpdateFile`"") + $Options
+        }}
+        '.cab' {{
+            $Installer = 'dism.exe'
+            $Arguments = @('/Online', '/Add-Package', "/PackagePath:`"$UpdateFile`"") + $Options
+        }}
+        '.exe' {{
+            $Installer = $UpdateFile
+            $Arguments = $Options
+        }}
+        default {{
             throw "Unsupported file type: $Extension"
-        }
-    }
+        }}
+    }}
 
-    Write-Host "Installation completed with exit code: $ExitCode"
+    # Windows PowerShell rejects an empty -ArgumentList
+    $Extra = @{{}}
+    if ($Arguments.Count -gt 0) {{ $Extra.ArgumentList = $Arguments }}
+    $Process = Start-Process -FilePath $Installer @Extra -Wait -PassThru -NoNewWindow
+    Write-Host "Exit code: $($Process.ExitCode)"
+    return $Process.ExitCode
+}}
 
-    # Common success codes for Windows updates
-    # 0 = Success
-    # 3010 = Success, reboot required
-    # 2359302 = Already installed
+try {{
+    Write-Host "Installing {update.kb or "update"}..."
+
+    # 0 = success, 3010 = success, restart required, 2359302 = already installed
     $SuccessCodes = @(0, 3010, 2359302)
+    # The file is for another version of Windows or of the updated product
+    $NotApplicable = -2145124329
+    $RestartNeeded = $false
 
-    if ($ExitCode -in $SuccessCodes) {
-        Write-Host "Installation successful!"
+    # Updates this one depends on, in the catalog's order. Always quiet and without a
+    # restart: a restart here would end this script before the update itself.
+    $Required = @({", ".join(map(_literal, update.required_files))})
+    foreach ($Name in $Required) {{
+        $ExitCode = Install-UpdateFile $Name $true $true
+        if ($ExitCode -eq 3010) {{ $RestartNeeded = $true }}
+        if ($ExitCode -ne $NotApplicable -and $ExitCode -notin $SuccessCodes) {{
+            throw "The required update $Name failed with exit code: $ExitCode"
+        }}
+    }}
 
-        if ($ExitCode -eq 3010) {
-            Write-Warning "A restart is required to complete the installation."
-        }
+    # The update itself. With several files, each is for different computers, and at
+    # least one of them must apply to this one.
+    $Files = @({", ".join(map(_literal, [update_file_name, *update.alternative_files]))})
+    $Applied = $false
+    foreach ($Name in $Files) {{
+        $ExitCode = Install-UpdateFile $Name ${str(quiet).lower()} ${str(no_restart).lower()}
+        if ($ExitCode -eq 3010) {{ $RestartNeeded = $true }}
+        if ($ExitCode -in $SuccessCodes) {{
+            $Applied = $true
+        }}
+        elseif ($ExitCode -ne $NotApplicable) {{
+            throw "Installation failed with exit code: $ExitCode"
+        }}
+    }}
+    if (-not $Applied) {{
+        throw "The update does not apply to this computer"
+    }}
 
-        Stop-Transcript
-        exit 0
-    }
-    else {
-        throw "Installation failed with exit code: $ExitCode"
-    }
-}
-catch {
+    Write-Host "Installation successful!"
+    if ($RestartNeeded) {{
+        Write-Warning "A restart is required to complete the installation."
+    }}
+    Stop-Transcript
+    exit 0
+}}
+catch {{
     # Continue: with Stop, Write-Error would end the script before the cleanup
     Write-Error "Installation failed: $_" -ErrorAction Continue
     Stop-Transcript
     exit 1
-}
-"""
-        return script
+}}
+"""  # nosec B608  PowerShell script text, not SQL; kb validated, other values quoted or kept in a comment
 
     @staticmethod
     def generate_remove_script(

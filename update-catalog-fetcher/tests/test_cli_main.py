@@ -88,7 +88,7 @@ def test_builds_a_complete_package(session, monkeypatch, tmp_path, capsys):
     assert update_file.encode() in install
     metadata = json.loads((package / "tanium-deploy-metadata.json").read_text(encoding="utf-8"))
     assert metadata["osRequirements"]["build"] == "19045"
-    assert metadata["diskSpaceMB"] == 608
+    assert metadata["diskSpaceMB"] == 100  # the minimum: the file is small
     assert "KB5034441" in (package / "README.md").read_text(encoding="utf-8")
     out = capsys.readouterr().out
     assert "Found 2 update(s)" in out
@@ -160,19 +160,52 @@ def test_the_file_confirms_the_kb_when_the_title_has_none(session, monkeypatch, 
     assert '$KBNumber = "5034441"' in remove
 
 
-def test_other_files_are_named_in_a_warning(session, monkeypatch, tmp_path, capsys):
+def test_every_file_of_the_update_is_packaged(session, monkeypatch, tmp_path, capsys):
+    package = tmp_path / "KB5034441"
+    package.mkdir()
+    (package / "old.msu").write_bytes(b"from an earlier run")
     first = URL.replace("5034441", "5043080").format(ext=".msu")
-    session.post.return_value.text = dialog(first, URL.format(ext=".msu"))
+    second = URL.replace("5034441", "5043081").format(ext=".msu")
+    notes = URL.replace("kb5034441", "notes").format(ext=".txt")
+    big = b"x" * (3 * 1024**2)
+    session.post.return_value.text = dialog(
+        first, notes, second, URL.format(ext=".msu"), payload=big
+    )
+    session.download.iter_content.return_value = [big]
     assert run(monkeypatch, tmp_path) == 0
-    assert session.get.call_args.args[0] == URL.format(ext=".msu")
+
+    names = [url.rsplit("/", 1)[1] for url in (first, second)]
+    for name in (*names, "windows-10-kb5034441-x64.msu"):
+        assert (package / name).read_bytes() == big
+    install = (package / "Install-KB5034441.ps1").read_text(encoding="utf-8-sig")
+    assert f"$Required = @('{names[0]}', '{names[1]}')" in install
+    assert "$Files = @('windows-10-kb5034441-x64.msu')" in install
+    readme = (package / "README.md").read_text(encoding="utf-8")
+    assert f"- `{names[0]}` - Required update, installed first\n- `{names[1]}` - Req" in readme
+    metadata = json.loads((package / "tanium-deploy-metadata.json").read_text(encoding="utf-8"))
+    assert metadata["diskSpaceMB"] == max(3 * 3 * 2, 100)
+    assert metadata["installOperation"]["timeout"] == 3 * 1800
     out = capsys.readouterr().out
-    assert "Warning: the catalog lists more files" in out
-    assert f"  {first}\n" in out
+    assert f"not in the package: {notes}" in out
+    assert "Warning: old.msu is not part of this package" in out
+
+
+def test_files_for_different_computers_are_packaged(session, monkeypatch, tmp_path):
+    urls = [URL.replace("5034441", kb).format(ext=".msu") for kb in ("5033918", "5033909")]
+    session.post.return_value.text = dialog(*urls)
+    assert run(monkeypatch, tmp_path) == 0
+    package = tmp_path / "KB5034441"
+    other = urls[1].rsplit("/", 1)[1]
+    install = (package / "Install-KB5034441.ps1").read_text(encoding="utf-8-sig")
+    assert f"$Files = @('windows-10-kb5034441-x64.msu', '{other}')" in install
+    assert "$Required = @()" in install
+    readme = (package / "README.md").read_text(encoding="utf-8")
+    assert f"- `{other}` - The same update for other computers" in readme
 
 
 def test_several_files_that_do_not_name_the_kb_are_refused(session, monkeypatch, tmp_path, capsys):
     # The KB in a folder of the URL does not count.
-    urls = [URL.format(ext=".msu").replace("kb5034441", f"kb{n}") for n in (5033918, 5033909)]
+    urls = [URL.format(ext=".exe").replace("kb5034441", f"kb{n}") for n in (5033918, 5033909)]
     urls[1] = urls[1].replace("/d/", "/kb5034441/")
     session.post.return_value.text = dialog(*urls)
     assert run(monkeypatch, tmp_path) == 1
@@ -235,13 +268,21 @@ def test_options_reach_the_generated_files(session, monkeypatch, tmp_path):
     assert run(monkeypatch, tmp_path / "default", *os_options) == 0
     assert run(monkeypatch, tmp_path / "loud", "--verbose-install", "--allow-restart") == 0
 
-    for script in ("Install-KB5034441.ps1", "Remove-KB5034441.ps1"):
-        default = (tmp_path / "default" / "KB5034441" / script).read_text(encoding="utf-8-sig")
-        loud = (tmp_path / "loud" / "KB5034441" / script).read_text(encoding="utf-8-sig")
-        assert "/quiet" in default
-        assert "/norestart" in default
-        assert "/quiet" not in loud
-        assert "/norestart" not in loud
+    default, loud = (
+        [
+            (tmp_path / run_name / "KB5034441" / f"{script}-KB5034441.ps1").read_text(
+                encoding="utf-8-sig"
+            )
+            for script in ("Install", "Remove")
+        ]
+        for run_name in ("default", "loud")
+    )
+    assert "Install-UpdateFile $Name $true $true\n        if ($ExitCode -eq 3010)" in default[0]
+    assert "Install-UpdateFile $Name $false $false" in loud[0]
+    assert "/quiet" in default[1]
+    assert "/norestart" in default[1]
+    assert "/quiet" not in loud[1]
+    assert "/norestart" not in loud[1]
     metadata = tmp_path / "default" / "KB5034441" / "tanium-deploy-metadata.json"
     requirements = json.loads(metadata.read_text(encoding="utf-8"))["osRequirements"]
     assert requirements == {"editionId": "Pro", "productName": "Windows 10 Pro", "build": None}

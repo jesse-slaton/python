@@ -1,6 +1,7 @@
 """Command-line interface for update-catalog-fetcher."""
 
 import argparse
+import math
 import re
 import sys
 import traceback
@@ -160,50 +161,53 @@ def _download(
     package_dir: Path,
     kb_safe: str,
 ) -> str | None:
-    """Download the update into package_dir.
+    """Download the update and the files that belong to it into package_dir.
 
     Returns:
-        The file name, or None when the catalog gives no download URL or the
-        update cannot be tied to the requested KB
+        The name of the update's own file, or None when the catalog gives no
+        download URL or the update cannot be tied to the requested KB
     """
     print("\nRetrieving download URL...")
-    files = client.get_files(update.update_id)
-    file = client.choose_file(files, kb_safe)
-    if file is None:
+    files = client.sort_files(client.get_files(update.update_id), kb_safe)
+    if files is None:
         print("Error: Could not retrieve download URL")
         return None
 
-    # The install check and the remove script look for this KB, so the file must be the
-    # KB's own. The search does not promise that, but the file's name or, for the only
-    # file, the update's title shows it.
-    if re.search(rf"kb{kb_safe}(?!\d)", file.name) is None:
+    # The install check and the remove script look for this KB, so the files must be the
+    # KB's own. The search does not promise that, but the file's name or the update's
+    # title shows it.
+    main = files.main
+    if re.search(rf"kb{kb_safe}(?!\d)", main.name) is None:
         if update.kb is None:
-            print(f"Error: neither the title nor the file names KB{kb_safe}: {file.name}")
+            print(f"Error: neither the title nor the file names KB{kb_safe}: {main.name}")
             return None
-        if len(files) > 1:
+        if files.unknown:
             print(f"Error: the catalog lists several files, and none names KB{kb_safe}:")
-            for listed in files:
-                print(f"  {listed.url}")
+            for file in (main, *files.alternatives, *files.unknown):
+                print(f"  {file.url}")
             return None
     update.kb = update.kb or f"KB{kb_safe}"
 
-    update.download_url = file.url
-    print(f"Download URL: {file.url}")
-    others = [other.url for other in files if other != file]
-    if others:
-        print("Warning: the catalog lists more files, which this update may need first.")
-        print("They are not part of the package:")
-        for url in others:
-            print(f"  {url}")
+    update.download_url = main.url
+    print(f"Download URL: {main.url}")
+    for file in files.unknown:
+        print(f"Warning: the catalog also lists a file that is not in the package: {file.url}")
 
-    file_ext = _file_extension(file.url)
-    file_name = f"{args.os or 'windows'}-KB{kb_safe}-{args.arch}{file_ext}"
-    file_name = file_name.replace(" ", "-").lower()
+    main_name = f"{args.os or 'windows'}-KB{kb_safe}-{args.arch}{_file_extension(main.url)}"
+    main_name = main_name.replace(" ", "-").lower()
+    update.required_files = [file.name for file in files.required]
+    update.alternative_files = [file.name for file in files.alternatives]
 
-    print(f"\nDownloading to: {file_name}")
-    client.download_update(file, str(package_dir / file_name), progress_callback=progress_callback)
-    print(f"\nDownload complete, {file.digest[0].upper()} digest matches")
-    return file_name
+    size = 0
+    names = [*update.required_files, main_name, *update.alternative_files]
+    for name, file in zip(names, [*files.required, main, *files.alternatives], strict=True):
+        print(f"\nDownloading to: {name}")
+        path = package_dir / name
+        client.download_update(file, str(path), progress_callback=progress_callback)
+        print(f"\nDownload complete, {file.digest[0].upper()} digest matches")
+        size += path.stat().st_size
+    update.package_mb = math.ceil(size / 1024**2)
+    return main_name
 
 
 def _write_package_files(
@@ -254,6 +258,14 @@ def _write_package_files(
     with (package_dir / "README.md").open("w", encoding="utf-8") as f:
         f.write(readme_content)
     print("Created: README.md")
+
+    expected = {
+        *(update_file_name, install_script_name, remove_script_name, metadata_file_name),
+        *("README.md", *update.required_files, *update.alternative_files),
+    }
+    for item in sorted(package_dir.iterdir()):
+        if item.name not in expected:
+            print(f"Warning: {item.name} is not part of this package; remove it before the upload")
 
 
 def _print_summary(package_dir: Path) -> None:

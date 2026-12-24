@@ -32,8 +32,8 @@ foreach ($file in Get-ChildItem -LiteralPath $env:SCRIPT_DIR -Filter *.ps1 | Sor
 """
 
 
-def scripts() -> dict[str, str]:
-    update = WindowsUpdate(
+def make_update() -> WindowsUpdate:
+    return WindowsUpdate(
         title=HOSTILE,
         kb="KB5034441",
         products=HOSTILE,
@@ -44,6 +44,26 @@ def scripts() -> dict[str, str]:
         update_id=HOSTILE,
         architecture="x64",
     )
+
+
+def run_with_stubs(script: str, path: Path, stubs: str) -> subprocess.CompletedProcess[str]:
+    """Run a generated script after defining stubs for the Windows commands it calls."""
+    script = script.replace("[Security.Principal.WindowsIdentity]::GetCurrent().IsSystem", "$false")
+    PowerShellScriptGenerator.save_script(script, path)
+    assert PWSH is not None
+    return subprocess.run(  # noqa: S603  fixed command; every Windows command is a stub
+        [PWSH, "-NoProfile", "-NonInteractive", "-Command", f"{stubs}; & '{path}'"],
+        env={**os.environ, "TEMP": str(path.parent), "DOTNET_SYSTEM_GLOBALIZATION_INVARIANT": "1"},
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+
+
+def scripts() -> dict[str, str]:
+    update = make_update()
+    update.required_files = update.alternative_files = [HOSTILE_FILE]
     generator = PowerShellScriptGenerator
     found = {}
     for quiet, no_restart in product((True, False), repeat=2):
@@ -93,23 +113,11 @@ def test_a_failed_dism_listing_is_not_success(
     tmp_path: Path, dism_exit: int, script_exit: int
 ) -> None:
     """Run the remove script with every Windows command replaced by a stub."""
-    script = scripts()["remove-True-True"]
-    script = script.replace("[Security.Principal.WindowsIdentity]::GetCurrent().IsSystem", "$false")
-    remove = tmp_path / "remove.ps1"
-    PowerShellScriptGenerator.save_script(script, remove)
     stubs = (
         "function Get-HotFix { }; function Start-Process { throw 'must not run' }; "
-        f"function dism {{ $global:LASTEXITCODE = {dism_exit} }}; & '{remove}'"
+        f"function dism {{ $global:LASTEXITCODE = {dism_exit} }}"
     )
-    assert PWSH is not None
-    result = subprocess.run(  # noqa: S603  fixed command; every Windows command is a stub
-        [PWSH, "-NoProfile", "-NonInteractive", "-Command", stubs],
-        env={**os.environ, "TEMP": str(tmp_path), "DOTNET_SYSTEM_GLOBALIZATION_INVARIANT": "1"},
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=60,
-    )
+    result = run_with_stubs(scripts()["remove-True-True"], tmp_path / "remove.ps1", stubs)
     assert result.returncode == script_exit, result.stdout + result.stderr
 
 
@@ -124,10 +132,7 @@ def test_a_failed_dism_listing_is_not_success(
 def test_only_the_package_of_this_kb_is_removed(
     tmp_path: Path, packages: list[str], removed: str | None
 ) -> None:
-    script = scripts()["remove-True-True"]
-    script = script.replace("[Security.Principal.WindowsIdentity]::GetCurrent().IsSystem", "$false")
-    remove, log = tmp_path / "remove.ps1", tmp_path / "calls.txt"
-    PowerShellScriptGenerator.save_script(script, remove)
+    log = tmp_path / "calls.txt"
     log.touch()
     listing = "; ".join(f"'Package Identity : {name}'" for name in packages)
     stubs = (
@@ -136,20 +141,120 @@ def test_only_the_package_of_this_kb_is_removed(
         "function Start-Process { param($FilePath, $ArgumentList, [switch]$Wait, "
         "[switch]$PassThru, [switch]$NoNewWindow) "
         f"Add-Content -LiteralPath '{log}' $ArgumentList[2]; "
-        f"[pscustomobject]@{{ ExitCode = 0 }} }}; & '{remove}'"
+        "[pscustomobject]@{ ExitCode = 0 } }"
     )
-    assert PWSH is not None
-    result = subprocess.run(  # noqa: S603  fixed command; every Windows command is a stub
-        [PWSH, "-NoProfile", "-NonInteractive", "-Command", stubs],
-        env={**os.environ, "TEMP": str(tmp_path), "DOTNET_SYSTEM_GLOBALIZATION_INVARIANT": "1"},
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=60,
-    )
+    result = run_with_stubs(scripts()["remove-True-True"], tmp_path / "remove.ps1", stubs)
     assert result.returncode == 0, result.stdout + result.stderr
     expected = [f"/PackageName:{removed}"] if removed else []
     assert log.read_text().splitlines() == expected
+
+
+NOT_APPLICABLE = -2145124329
+
+
+def run_install(
+    tmp_path: Path, update: WindowsUpdate, exit_codes: dict[str, int], **options: bool
+) -> tuple[subprocess.CompletedProcess[str], list[str]]:
+    """Run an install script whose installers return the given code per file.
+
+    Returns:
+        The finished process, and each installer call with its arguments
+    """
+    main = next(name for name in exit_codes if name.startswith("main"))
+    script = PowerShellScriptGenerator.generate_install_script(update, main, **options)
+    log = tmp_path / "calls.txt"
+    for name in exit_codes:
+        (tmp_path / name).write_bytes(b"x")
+    codes = "; ".join(f"'{name}' = {code}" for name, code in exit_codes.items())
+    stubs = (
+        "function Start-Process { param($FilePath, $ArgumentList, [switch]$Wait, "
+        "[switch]$PassThru, [switch]$NoNewWindow) "
+        '$call = "$FilePath $ArgumentList"; '
+        f"Add-Content -LiteralPath '{log}' $call; $codes = @{{ {codes} }}; "
+        "foreach ($name in $codes.Keys) { if ($call.Contains($name)) { $code = $codes[$name] } } "
+        "[pscustomobject]@{ ExitCode = $code } }"
+    )
+    result = run_with_stubs(script, tmp_path / "install.ps1", stubs)
+    return result, log.read_text().replace(f"{tmp_path}{os.sep}", "").splitlines()
+
+
+needs_powershell = pytest.mark.skipif(
+    PWSH is None and "CI" not in os.environ, reason="PowerShell is not installed"
+)
+
+
+@needs_powershell
+@pytest.mark.parametrize(
+    ("codes", "script_exit", "installed"),
+    [
+        ((0, 0, 0), 0, 3),
+        ((2359302, NOT_APPLICABLE, 3010), 0, 3),
+        ((0, 5, 0), 1, 2),
+        ((0, 0, NOT_APPLICABLE), 1, 3),
+    ],
+)
+def test_required_updates_go_first(
+    tmp_path: Path, codes: tuple[int, int, int], script_exit: int, installed: int
+) -> None:
+    names = ["b first kb1.msu", "a second kb2.msu", "main kb3.msu"]
+    update = make_update()
+    update.required_files = names[:2]
+    result, calls = run_install(tmp_path, update, dict(zip(names, codes, strict=True)))
+    assert result.returncode == script_exit, result.stdout + result.stderr
+    expected = [f'wusa.exe "{name}" /quiet /norestart' for name in names]
+    assert calls == expected[:installed]
+
+
+@needs_powershell
+def test_only_the_update_itself_may_restart_or_show_windows(tmp_path: Path) -> None:
+    update = make_update()
+    update.required_files = ["first kb1.msu"]
+    codes = {"first kb1.msu": 3010, "main kb2.msu": 0}
+    result, calls = run_install(tmp_path, update, codes, quiet=False, no_restart=False)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert calls == ['wusa.exe "first kb1.msu" /quiet /norestart', 'wusa.exe "main kb2.msu"']
+    assert "A restart is required" in result.stdout
+
+
+@needs_powershell
+@pytest.mark.parametrize(
+    ("main", "other", "script_exit"),
+    [
+        (NOT_APPLICABLE, 0, 0),
+        (0, NOT_APPLICABLE, 0),
+        (NOT_APPLICABLE, NOT_APPLICABLE, 1),
+        (0, 5, 1),
+    ],
+)
+def test_one_file_for_this_computer_is_enough(
+    tmp_path: Path, main: int, other: int, script_exit: int
+) -> None:
+    update = make_update()
+    update.alternative_files = ["other kb2.msu"]
+    result, calls = run_install(tmp_path, update, {"main kb1.msu": main, "other kb2.msu": other})
+    assert result.returncode == script_exit, result.stdout + result.stderr
+    assert len(calls) == 2
+
+
+@needs_powershell
+@pytest.mark.parametrize(
+    ("name", "options", "call"),
+    [
+        (
+            "main.cab",
+            True,
+            'dism.exe /Online /Add-Package /PackagePath:"main.cab" /quiet /norestart',
+        ),
+        ("main.exe", True, "main.exe /quiet /norestart"),
+        ("main.exe", False, "main.exe "),
+    ],
+)
+def test_other_installers(tmp_path: Path, name: str, options: bool, call: str) -> None:
+    result, calls = run_install(
+        tmp_path, make_update(), {name: 0}, quiet=options, no_restart=options
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert calls == [call]
 
 
 def test_the_update_path_is_quoted_for_the_installers() -> None:
