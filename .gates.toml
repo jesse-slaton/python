@@ -11,6 +11,7 @@ gate = "bash scripts/pre-push-gate.sh"
 weight = 6
 
 [merge_pr]
-# No coverage service on this repo (no codecov.yml): patch coverage is N/A, not a
-# failure. Stated explicitly so the consuming command self-skips.
+# CI uploads coverage to Codecov for information only (no codecov.yml, no required
+# codecov/* check), so patch coverage is N/A here, not a failure. Stated explicitly
+# so the consuming command self-skips.
 coverage_advisory = false

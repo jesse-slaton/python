@@ -205,6 +205,8 @@ Configuration is in `sonar-project.properties`.
 
 - `update-catalog-fetcher` has an enforced floor (`fail_under` in its `pyproject.toml`): CI fails when
   coverage drops below it. Raise it as coverage grows
+- CI also uploads that report to [Codecov](https://codecov.io/gh/jesse-slaton/python), for information
+  only: no `codecov/*` check is required. It signs in with the workflow's own identity, so no token is stored
 - Maintain >80% code coverage for all modules
 - Critical modules should have >90% coverage
 - All public functions must have tests
