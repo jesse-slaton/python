@@ -1,0 +1,43 @@
+[build-system]
+requires = ["setuptools>=68.0.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "m365-apps-packager"
+version = "0.1.0"
+description = "Build Tanium Deploy packages for Microsoft 365 Apps from the file list API"
+readme = "README.md"
+requires-python = ">=3.12"
+license = {text = "MIT"}
+authors = [
+    {name = "Jesse Slaton", email = "jesse-slaton@users.noreply.github.com"}
+]
+dependencies = [
+    "requests>=2.34.2",
+]
+
+[project.scripts]
+m365-apps-packager = "m365_apps_packager.cli:main"
+
+[tool.setuptools]
+packages = ["m365_apps_packager"]
+
+[tool.ruff]
+extend = "../pyproject.toml"
+target-version = "py312"
+
+[tool.mypy]
+python_version = "3.12"
+warn_return_any = true
+warn_unused_configs = true
+disallow_untyped_defs = true
+
+[tool.coverage.run]
+# Read when pytest runs from this folder (the root pyproject.toml is not).
+omit = ["tests/*"]
+
+[tool.coverage.report]
+exclude_also = ["if __name__ == .__main__.:"]
+# Raise it as coverage grows, never lower it to pass a build. To run part of the
+# suite, add --no-cov.
+fail_under = 98

@@ -34,6 +34,7 @@ from pathlib import Path, PurePosixPath
 PROJECTS = {
     "packagemanager-tui": "Package Manager TUI",
     "update-catalog-fetcher": "Update Catalog Fetcher",
+    "m365-apps-packager": "Microsoft 365 Apps Packager",
     "tanium-common": "Shared Tanium code",
     "scripts": "Repository scripts",
 }
@@ -47,6 +48,7 @@ NOT_DOCUMENTED = re.compile(
 COMMANDS = {
     "packagemanager_tui": "packagemanager-tui",
     "update_catalog_fetcher.cli": "update-catalog-fetcher",
+    "m365_apps_packager.cli": "m365-apps-packager",
 }
 HELP_WIDTH = 90
 
