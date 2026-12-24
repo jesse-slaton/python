@@ -11,6 +11,18 @@ site_dir = "site"
 # scripts/check_docs_site.py checks this list.
 nav = [
   { "Home" = "index.md" },
+  # Written by scripts/docs_reference.py on every build; not in git.
+  { "Reference" = [
+    { "Package Manager TUI" = [
+      { "Command line" = "reference/cli/packagemanager-tui.md" },
+      { "API" = "reference/packagemanager-tui.md" },
+    ] },
+    { "Update Catalog Fetcher" = [
+      { "Command line" = "reference/cli/update-catalog-fetcher.md" },
+      { "API" = "reference/update-catalog-fetcher.md" },
+    ] },
+    { "Repository scripts" = "reference/scripts.md" },
+  ] },
   { "Contributing" = "contributing.md" },
 ]
 # The theme loads mermaid@12 (any 12.x) from unpkg unless the page already has
@@ -19,6 +31,20 @@ extra_javascript = ["https://unpkg.com/mermaid@12.4.1/dist/mermaid.min.js"]
 
 # Leave markdown_extensions unset: setting it replaces Zensical's whole default
 # set, which already includes the Mermaid fence.
+
+# API reference: read the source, never import it.
+[project.plugins.mkdocstrings.handlers.python]
+paths = ["packagemanager-tui", "update-catalog-fetcher", "scripts"]
+
+[project.plugins.mkdocstrings.handlers.python.options]
+allow_inspection = false
+docstring_style = "google"
+members_order = "source"
+merge_init_into_class = true
+separate_signature = true
+show_root_heading = true
+show_signature_annotations = true
+show_source = false
 
 # Color scheme: follow the system by default; the header button cycles
 # system -> light -> dark.

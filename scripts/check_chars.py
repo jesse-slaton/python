@@ -109,6 +109,7 @@ class Hit:
     rule: str
 
     def format(self) -> str:
+        """Return the hit as `path:line:col U+XXXX <NAME>  [<rule>]`."""
         name = unicodedata.name(chr(self.codepoint), "<unnamed>")
         return f"{self.path}:{self.line}:{self.col} U+{self.codepoint:04X} {name}  [{self.rule}]"
 
@@ -396,6 +397,7 @@ def tracked_files(root: Path) -> list[str]:
 
 
 def repo_root() -> Path:
+    """Return the top folder of the repository that holds the current directory."""
     proc = subprocess.run(  # fixed argv, no shell
         ["git", "rev-parse", "--show-toplevel"],  # noqa: S607  # git on PATH is the contract
         capture_output=True,
@@ -469,6 +471,7 @@ def scan_message(msg: Path) -> list[Hit]:
 
 
 def report(hits: list[Hit]) -> int:
+    """Print every hit and a fix hint; return the exit code, 1 with hits and 0 without."""
     if not hits:
         return 0
     for hit in hits:
@@ -479,6 +482,7 @@ def report(hits: list[Hit]) -> int:
 
 
 def main(argv: list[str]) -> int:
+    """Scan what the arguments name, print the hits and return the exit code."""
     if argv and argv[0] == "--message":
         if len(argv) != MESSAGE_ARGC:
             print("usage: check_chars.py --message FILE", file=sys.stderr)

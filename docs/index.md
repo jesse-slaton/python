@@ -3,9 +3,15 @@
 Two tools for managing Windows software, and the tooling they share:
 
 - **Package Manager TUI**: a terminal interface to search, install, update and
-  remove packages with winget.
+  remove packages with winget. See its
+  [command line](https://jesse-slaton.github.io/python/reference/cli/packagemanager-tui/)
+  and [API](https://jesse-slaton.github.io/python/reference/packagemanager-tui/).
 - **Update Catalog Fetcher**: a command-line tool that downloads a Windows update
   from the Microsoft Update Catalog and builds a Tanium Deploy package around it.
+  See its [command line](https://jesse-slaton.github.io/python/reference/cli/update-catalog-fetcher/) and
+  [API](https://jesse-slaton.github.io/python/reference/update-catalog-fetcher/).
+- **Repository scripts**: the
+  [checks and generators](https://jesse-slaton.github.io/python/reference/scripts/) under `scripts/`.
 
 ## In the repository
 
