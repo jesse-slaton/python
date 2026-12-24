@@ -7,7 +7,7 @@ from textual.widgets import TabbedContent
 
 from package_manager import Package, WingetManager
 from packagemanager_tui import PackageManagerTUI
-from widgets import PackageTable, StatusBar
+from widgets import PackageTable, SearchBox, StatusBar
 
 INSTALLED = """\
 Name  Id        Version Available Source
@@ -19,6 +19,8 @@ Long  ARP\\Long… 1.0
 Long  ARP\\Long… 1.0
 """
 
+ACCEPT = ["--accept-source-agreements"]
+
 
 @pytest.fixture
 def commands(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
@@ -26,7 +28,7 @@ def commands(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
     seen: list[list[str]] = []
 
     async def fake(args: list[str]) -> tuple[str, str, int]:
-        if args not in (["list"], ["upgrade"]):
+        if args[1:] != ["--accept-source-agreements"]:
             seen.append(args)
         return INSTALLED, "", 0
 
@@ -56,8 +58,8 @@ def test_uninstall_names_the_version_only_when_needed(commands: list[list[str]])
 
     asyncio.run(scenario())
     assert commands == [
-        ["uninstall", "--id", "A.Tool", "--exact", "--version", "1.0"],
-        ["uninstall", "--id", "Git.Git", "--exact"],
+        ["uninstall", "--id", "A.Tool", "--exact", *ACCEPT, "--version", "1.0"],
+        ["uninstall", "--id", "Git.Git", "--exact", *ACCEPT],
     ]
 
 
@@ -114,8 +116,8 @@ def test_update_selected(
 
 COPY = Package("7zip.7zip", "7-Zip 23.01", "23.01")
 GIT = Package("Git.Git", "Git", "2.0")
-UNINSTALL_COPY = ["uninstall", "--id", "7zip.7zip", "--exact", "--version", "23.01"]
-UNINSTALL_GIT = ["uninstall", "--id", "Git.Git", "--exact"]
+UNINSTALL_COPY = ["uninstall", "--id", "7zip.7zip", "--exact", *ACCEPT, "--version", "23.01"]
+UNINSTALL_GIT = ["uninstall", "--id", "Git.Git", "--exact", *ACCEPT]
 
 
 @pytest.mark.parametrize(
@@ -152,3 +154,76 @@ def test_install_uses_the_listed_source(
     asyncio.run(WingetManager.install("A.Tool", source))
     common = ["install", "--id", "A.Tool", "--exact", "--silent", "--accept-source-agreements"]
     assert commands == [common + extra]
+
+
+@pytest.mark.parametrize(
+    ("tab", "action", "prefix"),
+    [
+        ("updates", "load_updates", "Failed to load updates"),
+        ("installed", "load_installed", "Failed to load installed packages"),
+        ("installed", "uninstall_selected", "Nothing uninstalled, could not list the packages"),
+    ],
+)
+def test_a_winget_failure_is_shown(
+    monkeypatch: pytest.MonkeyPatch, tab: str, action: str, prefix: str
+) -> None:
+    async def fail(args: list[str]) -> tuple[str, str, int]:
+        return "0x8a150042 : Error reading input in prompt\n", "", 0x8A150042
+
+    monkeypatch.setattr(WingetManager, "run_command", staticmethod(fail))
+    shown = run_action(tab, action, [0], [GIT])
+    assert shown.endswith(f"{prefix}: 0x8a150042 : Error reading input in prompt")
+
+
+@pytest.mark.parametrize(
+    ("tab", "action", "result"),
+    [
+        ("updates", "update_selected", "Updated 1 package(s); the list could not be refreshed"),
+        ("updates", "update_all", "Updated 1 package(s); the list could not be refreshed"),
+        ("installed", "uninstall_selected", "Uninstalled 1 package(s); the list could not be"),
+    ],
+)
+def test_a_failed_refresh_shows_with_the_result(
+    monkeypatch: pytest.MonkeyPatch, tab: str, action: str, result: str
+) -> None:
+    changed = False
+
+    async def fake(args: list[str]) -> tuple[str, str, int]:
+        nonlocal changed
+        if args[1:] != ACCEPT:
+            changed = True
+            return "", "", 0
+        if changed:
+            return "source is broken\n", "", 1
+        return "Name Id      Version Source\n-----\nGit  Git.Git 2.0     winget\n", "", 0
+
+    monkeypatch.setattr(WingetManager, "run_command", staticmethod(fake))
+    shown = run_action(tab, action, [0], [GIT])
+    assert result in shown
+    assert "source is broken" in shown
+
+
+@pytest.mark.parametrize(
+    ("table_id", "action"), [("discover", "search"), ("updates", "load"), ("installed", "load")]
+)
+def test_a_failed_listing_leaves_nothing_to_act_on(
+    monkeypatch: pytest.MonkeyPatch, table_id: str, action: str
+) -> None:
+    async def fail(args: list[str]) -> tuple[str, str, int]:
+        return "", "", 1
+
+    monkeypatch.setattr(WingetManager, "run_command", staticmethod(fail))
+
+    async def scenario() -> tuple[int, int]:
+        app = PackageManagerTUI()
+        async with app.run_test():
+            table = app.query_one(f"#{table_id}_table", PackageTable)
+            table.load_packages([GIT])
+            table.action_select_all()
+            if action == "search":
+                await app.on_search_box_search_submitted(SearchBox.SearchSubmitted("git"))
+            else:
+                await getattr(app, f"load_{table_id}")()
+            return table.row_count, len(table.get_selected_packages())
+
+    assert asyncio.run(scenario()) == (0, 0)

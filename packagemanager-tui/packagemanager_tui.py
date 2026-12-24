@@ -8,6 +8,7 @@ Built with Textual framework for async operations and rich UI.
 import argparse
 import asyncio
 import sys
+from collections.abc import Awaitable
 from typing import Any, ClassVar
 
 from textual.app import App, ComposeResult
@@ -15,10 +16,17 @@ from textual.binding import Binding, BindingType
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.widgets import Button, Footer, Header, Label, Static, TabbedContent, TabPane
 
-from package_manager import WingetManager
+from package_manager import Package, WingetManager
 from updater import Updater
 from version import VERSION
 from widgets import PackageTable, SearchBox, StatusBar
+
+REFRESH_FAILED = "; the list could not be refreshed: "
+
+
+def _refresh_note(error: str) -> str:
+    """Turn an error from refreshing a list into an addition to an action's result."""
+    return f"{REFRESH_FAILED}{error}" if error else ""
 
 
 class PackageManagerTUI(App):
@@ -181,16 +189,44 @@ class PackageManagerTUI(App):
         if not message.query:
             return
 
-        status_bar = self.query_one("#discover_status", StatusBar)
-        status_bar.show_loading(f"Searching for '{message.query}'...")
+        await self._load(
+            self.discover_table,
+            "#discover_status",
+            f"Searching for '{message.query}'...",
+            self.winget.search(message.query),
+            "Search failed",
+        )
 
+    async def _load(
+        self,
+        table: PackageTable | None,
+        status_id: str,
+        loading: str,
+        listing: Awaitable[list[Package]],
+        failed: str,
+    ) -> str:
+        """Fill a table with the packages winget lists and show how that went.
+
+        A failure empties the table: actions must not use rows from an older list.
+
+        Returns:
+            The error shown to the user, or an empty string
+        """
+        status_bar = self.query_one(status_id, StatusBar)
+        status_bar.show_loading(loading)
+        error = ""
         try:
-            packages = await self.winget.search(message.query)
-            if self.discover_table:
-                self.discover_table.load_packages(packages)
-                status_bar.set_ready(len(packages))
+            packages = await listing
         except Exception as e:
-            status_bar.set_error(f"Search failed: {e!s}")
+            packages = []
+            error = f"{failed}: {e!s}"
+        if table:
+            table.load_packages(packages)
+        if error:
+            status_bar.set_error(error)
+        else:
+            status_bar.set_ready(len(packages))
+        return error
 
     async def on_button_pressed(self, event: Button.Pressed) -> None:
         """Handle button press events.
@@ -238,16 +274,24 @@ class PackageManagerTUI(App):
             )
 
     @staticmethod
-    def _show_result(
-        status_bar: StatusBar, action: str, done: int, total: int, note: str = ""
-    ) -> None:
-        """Show how an action ended. Call it after refreshing the list, which has its own status."""
-        if done == total:
-            status_bar.set_success(f"Successfully {action} {done} package(s){note}")
-        else:
+    def _show_result(status_bar: StatusBar, action: str, done: int, total: int, note: str) -> None:
+        """Show how an action ended. Call it after refreshing the list, which has its own status.
+
+        Args:
+            status_bar: The status bar of the action's tab
+            action: What was done, as in "updated"
+            done: How many packages it worked for
+            total: How many packages it was tried for
+            note: More to tell; an error from the refresh makes the whole result an error
+        """
+        if done < total:
             status_bar.set_error(
                 f"{action.capitalize()} {done}/{total} package(s), some failed{note}"
             )
+        elif REFRESH_FAILED in note:
+            status_bar.set_error(f"{action.capitalize()} {done} package(s){note}")
+        else:
+            status_bar.set_success(f"Successfully {action} {done} package(s){note}")
 
     async def update_selected(self) -> None:
         """Update selected packages from updates tab."""
@@ -274,8 +318,8 @@ class PackageManagerTUI(App):
         for pkg in selected:
             done += await self.winget.upgrade(pkg.id, pkg.source)
 
-        await self.load_updates()
-        self._show_result(status_bar, "updated", done, len(selected))
+        note = _refresh_note(await self.load_updates())
+        self._show_result(status_bar, "updated", done, len(selected), note)
 
     async def update_all(self) -> None:
         """Update all packages with available updates."""
@@ -299,7 +343,7 @@ class PackageManagerTUI(App):
         for pkg in all_packages:
             done += await self.winget.upgrade(pkg.id, pkg.source)
 
-        await self.load_updates()
+        note += _refresh_note(await self.load_updates())
         self._show_result(status_bar, "updated", done, len(all_packages), note)
 
     async def uninstall_selected(self) -> None:
@@ -317,7 +361,11 @@ class PackageManagerTUI(App):
         # Ask winget again: the list on screen can be old. winget can only be told an
         # ID and a version, so copies that share both (an x86 and an x64 one, say) can
         # be removed together but not one of them.
-        current = await self.winget.get_installed()
+        try:
+            current = await self.winget.get_installed()
+        except Exception as e:
+            status_bar.set_error(f"Nothing uninstalled, could not list the packages: {e!s}")
+            return
         installed = [(pkg.id, pkg.version) for pkg in current]
         chosen = [(pkg.id, pkg.version) for pkg in selected]
         for key in chosen:
@@ -336,38 +384,28 @@ class PackageManagerTUI(App):
             version = pkg.version if ids.count(pkg.id) > 1 else None
             done += await self.winget.uninstall(pkg.id, version)
 
-        await self.load_installed()
-        self._show_result(status_bar, "uninstalled", done, len(selected))
+        note = _refresh_note(await self.load_installed())
+        self._show_result(status_bar, "uninstalled", done, len(selected), note)
 
-    async def load_updates(self) -> None:
-        """Load packages with available updates."""
-        if not self.updates_table:
-            return
+    async def load_updates(self) -> str:
+        """Load packages with available updates; return the error shown, if any."""
+        return await self._load(
+            self.updates_table,
+            "#updates_status",
+            "Scanning for updates...",
+            self.winget.get_updates(),
+            "Failed to load updates",
+        )
 
-        status_bar = self.query_one("#updates_status", StatusBar)
-        status_bar.show_loading("Scanning for updates...")
-
-        try:
-            packages = await self.winget.get_updates()
-            self.updates_table.load_packages(packages)
-            status_bar.set_ready(len(packages))
-        except Exception as e:
-            status_bar.set_error(f"Failed to load updates: {e!s}")
-
-    async def load_installed(self) -> None:
-        """Load installed packages."""
-        if not self.installed_table:
-            return
-
-        status_bar = self.query_one("#installed_status", StatusBar)
-        status_bar.show_loading("Loading installed packages...")
-
-        try:
-            packages = await self.winget.get_installed()
-            self.installed_table.load_packages(packages)
-            status_bar.set_ready(len(packages))
-        except Exception as e:
-            status_bar.set_error(f"Failed to load installed packages: {e!s}")
+    async def load_installed(self) -> str:
+        """Load installed packages; return the error shown, if any."""
+        return await self._load(
+            self.installed_table,
+            "#installed_status",
+            "Loading installed packages...",
+            self.winget.get_installed(),
+            "Failed to load installed packages",
+        )
 
     async def action_refresh(self) -> None:
         """Refresh the current tab."""
