@@ -1,5 +1,7 @@
 """Tests for the file list API client, with the network replaced by a fake session."""
 
+import hashlib
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -51,7 +53,7 @@ def make_answer(**changes: Any) -> dict[str, Any]:
 
 class FakeResponse:
     def __init__(self, answer: Any = None, status_code: int = 200) -> None:
-        self.answer = answer
+        self.answer = self.content = answer
         self.status_code = status_code
         self.headers = {"Content-Length": "10"}
 
@@ -72,7 +74,9 @@ class FakeSession:
         self.headers: dict[str, str] = {}
         self.requests: list[tuple[str, Any]] = []
 
-    def get(self, url: str, params: Any, timeout: int, allow_redirects: bool) -> FakeResponse:
+    def get(
+        self, url: str, timeout: int, allow_redirects: bool, params: Any = None
+    ) -> FakeResponse:
         assert not allow_redirects
         self.requests.append((url, params))
         return FakeResponse(self.answer, 302 if self.missing in url else 200)
@@ -284,3 +288,25 @@ def test_versions_of_a_channel() -> None:
     assert session.requests[0][0].endswith("/filelist/channels")
     with pytest.raises(ValueError, match="does not list the channel SemiAnnual"):
         client.get_versions("SemiAnnual")
+
+
+def test_setup_is_saved_with_its_hash(tmp_path: Path) -> None:
+    client, session = make_client(b"MZ program")
+    path = tmp_path / "setup.exe"
+    assert client.download_setup(path) == hashlib.sha256(b"MZ program").hexdigest()
+    assert path.read_bytes() == b"MZ program"
+    assert session.requests[0][0].startswith("https://officecdn.microsoft.com/")
+
+
+def test_a_redirect_is_not_saved_as_setup(tmp_path: Path) -> None:
+    client, _ = make_client(b"MZ program", missing="setup.exe")
+    with pytest.raises(ValueError, match=r"setup\.exe answered with HTTP 302"):
+        client.download_setup(tmp_path / "setup.exe")
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_an_error_page_is_not_saved_as_setup(tmp_path: Path) -> None:
+    client, _ = make_client(b"<html>")
+    with pytest.raises(ValueError, match="Not a Windows program"):
+        client.download_setup(tmp_path / "setup.exe")
+    assert list(tmp_path.iterdir()) == []

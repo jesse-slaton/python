@@ -1,6 +1,6 @@
 # Getting started
 
-Both tools need Python 3.12 or later. Get the code first:
+Every tool needs Python 3.12 or later. Get the code first:
 
 ```bash
 git clone https://github.com/jesse-slaton/python.git
@@ -83,3 +83,33 @@ holds both, and the install script installs them in the right order.
 
 The [command line page](https://jesse-slaton.github.io/python/reference/cli/update-catalog-fetcher/)
 lists every option, for example to pick an architecture or allow a restart.
+
+## Microsoft 365 Apps Packager
+
+It also runs on any system with Python. Start in the repository's root folder, in a new
+terminal or after `deactivate` and `cd ..`.
+
+```bash
+cd m365-apps-packager
+python -m venv .venv
+source .venv/bin/activate    # in PowerShell: .\.venv\Scripts\Activate.ps1
+pip install ../tanium-common -e .
+```
+
+First list the files of the latest version. This builds nothing:
+
+```bash
+m365-apps-packager --list-only
+```
+
+Then build a package. This example has English and leaves out Access:
+
+```bash
+m365-apps-packager --exclude-app Access --output packages
+```
+
+The result is a folder with the scripts to install, update and remove Office, the Tanium
+Deploy metadata and a README with the next steps. The package is small: each computer
+downloads the Office files, about 4 GB, from Microsoft and checks every one. The
+[command line page](https://jesse-slaton.github.io/python/reference/cli/m365-apps-packager/)
+lists every option.

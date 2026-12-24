@@ -4,10 +4,12 @@ Microsoft documents the API and the published hashes here:
 https://learn.microsoft.com/en-us/office/client-developer/shared/manageability-applications-with-the-office-365-click-to-run-installer
 """
 
+import hashlib
 import re
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import requests
@@ -79,6 +81,8 @@ class FileListClient:
     """Reads the file list API and the content delivery network (CDN)."""
 
     API_URL = "https://clients.config.office.net/releases/v1.0/filelist"
+    # The newest Office Deployment Tool, without the self-extracting file around it
+    SETUP_URL = "https://officecdn.microsoft.com/pr/wsus/setup.exe"
 
     def __init__(self, session: requests.Session | None = None) -> None:
         """Initialize the client, with an optional session for connection pooling."""
@@ -152,13 +156,32 @@ class FileListClient:
         files.sort(key=lambda file: bool(file.hash_cab))
         return FileList(channel, answer["version"], architecture, tuple(languages), tuple(files))
 
-    def _get_json(self, url: str, params: dict[str, Any]) -> Any:
+    def download_setup(self, path: Path) -> str:
+        """Download setup.exe of the Office Deployment Tool.
+
+        Microsoft publishes no hash for it, and its signature can only be checked on
+        Windows. The generated scripts check both the signature and the hash below.
+
+        Returns:
+            The SHA-256 of the file
+        """
+        response = self._get(self.SETUP_URL)
+        if not response.content.startswith(b"MZ"):
+            raise ValueError(f"Not a Windows program: {self.SETUP_URL}")
+        path.write_bytes(response.content)
+        return hashlib.sha256(response.content).hexdigest()
+
+    def _get(self, url: str, params: dict[str, Any] | None = None) -> requests.Response:
+        """Request a file or an answer from Microsoft, and follow no redirect to elsewhere."""
         response = self.session.get(url, params=params, timeout=_TIMEOUT, allow_redirects=False)
         response.raise_for_status()
         # That accepts a redirect
         if response.status_code != requests.codes.ok:
-            raise ValueError(f"The API answered with HTTP {response.status_code}")
-        return response.json()
+            raise ValueError(f"{url} answered with HTTP {response.status_code}")
+        return response
+
+    def _get_json(self, url: str, params: dict[str, Any]) -> Any:
+        return self._get(url, params).json()
 
     def _read_file(self, raw: dict[str, str], version: str, base: str) -> OfficeFile:
         """Check one entry of the list and look the file up on the CDN."""

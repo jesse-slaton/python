@@ -4,8 +4,11 @@ import argparse
 import re
 import sys
 import traceback
+from pathlib import Path
 
 from .filelist_client import ARCHITECTURES, CHANNELS, LANGUAGE, VERSION, FileList, FileListClient
+from .package_builder import EXCLUDABLE_APPS, PRODUCTS, PackageOptions, write_package
+from .script_generator import SETUP_FILE
 
 
 def _version_argument(value: str) -> str | None:
@@ -28,16 +31,16 @@ def _language_argument(value: str) -> str:
 def build_parser() -> argparse.ArgumentParser:
     """Build the command line argument parser."""
     parser = argparse.ArgumentParser(
-        description="List the files of a Microsoft 365 Apps version",
+        description="Build a Tanium Deploy package that installs Microsoft 365 Apps",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
-  # The latest version of the Current channel, 64-bit, English
-  %(prog)s
+  # Show the latest version of the Current channel and its files, and build nothing
+  %(prog)s --list-only
 
-  # A chosen version with two languages
+  # A chosen version with two languages and without Access
   %(prog)s --channel MonthlyEnterprise --version 16.0.20625.20204 \\
-           --language en-us --language fr-fr
+           --language en-us --language fr-fr --exclude-app Access --output ./packages
         """,
     )
     parser.add_argument(
@@ -58,6 +61,50 @@ Examples:
         type=_language_argument,
         metavar="TAG",
         help="Language such as en-us; repeat it for more, the main one first (default: en-us)",
+    )
+    parser.add_argument(
+        "--product",
+        choices=PRODUCTS,
+        default="O365ProPlusRetail",
+        help="Product ID (default: O365ProPlusRetail, Microsoft 365 Apps for enterprise)",
+    )
+    parser.add_argument(
+        "--exclude-app",
+        action="append",
+        choices=EXCLUDABLE_APPS,
+        default=[],
+        metavar="APP",
+        help=f"App to leave out; repeat it for more ({', '.join(EXCLUDABLE_APPS)})",
+    )
+    parser.add_argument(
+        "--force-app-shutdown",
+        action="store_true",
+        help="Close running Office apps, which can lose unsaved work (default: the script fails)",
+    )
+    parser.add_argument(
+        "--switch-channel",
+        action="store_true",
+        help="Also move an older Office from another channel to this one (default: leave it)",
+    )
+    parser.add_argument(
+        "--disable-updates",
+        action="store_true",
+        help="Stop Office from updating itself (default: it does, from Microsoft)",
+    )
+    parser.add_argument(
+        "--allow-cdn-fallback",
+        action="store_true",
+        help="Let setup.exe download languages that are installed but not in the package",
+    )
+    parser.add_argument(
+        "--output",
+        "-o",
+        type=Path,
+        default=Path.cwd(),
+        help="Folder in which to create the package (default: current directory)",
+    )
+    parser.add_argument(
+        "--list-only", action="store_true", help="Only list the files, and build nothing"
     )
     return parser
 
@@ -86,12 +133,33 @@ def _print_versions(client: FileListClient, channel: str) -> None:
 
 
 def _run(args: argparse.Namespace) -> int:
-    """List the files of the chosen version; return the exit code."""
+    """List the files of the chosen version and build its package; return the exit code."""
     client = FileListClient()
     languages = list(dict.fromkeys(args.language or ["en-us"]))
     file_list = client.get_file_list(args.channel, args.arch, languages, args.version)
     _print_file_list(file_list)
     _print_versions(client, args.channel)
+    if args.list_only:
+        return 0
+
+    options = PackageOptions(
+        product=args.product,
+        excluded_apps=tuple(dict.fromkeys(args.exclude_app)),
+        force_app_shutdown=args.force_app_shutdown,
+        disable_updates=args.disable_updates,
+        allow_cdn_fallback=args.allow_cdn_fallback,
+        switch_channel=args.switch_channel,
+    )
+    name = f"M365Apps-{file_list.channel}-{file_list.version}-{file_list.architecture}"
+    package_dir = args.output / name
+    package_dir.mkdir(parents=True, exist_ok=True)
+    print("\nDownloading setup.exe (its signature is checked on each computer)...")
+    setup_sha256 = client.download_setup(package_dir / SETUP_FILE)
+    write_package(package_dir, file_list, options, setup_sha256)
+    print(f"Package created: {package_dir}")
+    for item in sorted(package_dir.iterdir()):
+        print(f"  {item.stat().st_size:>13,}  {item.name}")
+    print("Next: read its README.md, then upload the files to Tanium Deploy")
     return 0
 
 
