@@ -30,6 +30,7 @@ MANIFEST
 # PyInstaller
 *.manifest
 *.spec
+!packagemanager-tui/build.spec
 
 # Installer logs
 pip-log.txt
