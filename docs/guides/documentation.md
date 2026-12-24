@@ -1,4 +1,4 @@
-# Contributing to this site
+# Editing this site
 
 The guides are Markdown files under `docs/`, the reference pages are generated from
 the code, and `zensical.toml` holds the configuration and the navigation.

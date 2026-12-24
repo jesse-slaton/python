@@ -13,6 +13,9 @@ Two tools for managing Windows software, and the tooling they share:
 - **Repository scripts**: the
   [checks and generators](https://jesse-slaton.github.io/python/reference/scripts/) under `scripts/`.
 
+New here? [Get started](guides/getting-started.md) with either tool, or read how to
+[contribute](guides/contributing.md).
+
 ## In the repository
 
 - [README](https://github.com/jesse-slaton/python/blob/main/README.md): what the

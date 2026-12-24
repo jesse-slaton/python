@@ -17,9 +17,11 @@ Classes:
              Extended_Pictographic, Emoji_Modifier; ranges vendored from emoji-data.txt
              in scripts/emoji_ranges.py), U+FE0F, regional indicators, tag characters,
              zero-width characters, a byte-order mark anywhere but the start of a file,
-             the no-break space, and bidirectional controls (U+202A-202E, U+2066-2069,
+             the no-break space, bidirectional controls (U+202A-202E, U+2066-2069,
              plus U+200E, U+200F and U+061C: beyond #57's listed ranges, but the same
-             class of invisible direction control).
+             class of invisible direction control), and literal check marks, ballot
+             boxes and ballot X marks (U+2610-2612, U+2713-2718), which reach a console
+             only through the shared glyph helper.
     strict   rejected in code, config and generated output, allowed in Markdown prose
              (extensions in PROSE_EXTENSIONS): typographic quotes and dashes.
 
