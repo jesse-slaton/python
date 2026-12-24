@@ -191,10 +191,5 @@ class Updater:
         return False
 
 
-async def main() -> None:
-    """Run the updater standalone."""
-    await Updater.perform_update()
-
-
 if __name__ == "__main__":
-    asyncio.run(main())
+    sys.exit(0 if asyncio.run(Updater.perform_update()) else 1)
