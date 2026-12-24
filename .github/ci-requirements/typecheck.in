@@ -2,8 +2,10 @@
 # Regenerate with `bash scripts/check-ci-locks-fresh.sh --write` (the one
 # recipe, incl. its --exclude-newer timestamp); never compile by hand.
 # Keep both files in one commit; never edit the .lock by hand.
-# Typecheck job: mypy, stubs, and both projects' runtime requirements.
+# Typecheck job: mypy, stubs, both projects' runtime requirements, and nox
+# (noxfile.py is type-checked; -r keeps its pin in one place).
 mypy==2.4.1
 types-requests==2.33.0.20261030
+-r nox.in
 -r ../../update-catalog-fetcher/requirements.txt
 -r ../../packagemanager-tui/requirements.txt
