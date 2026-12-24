@@ -48,6 +48,43 @@ python --version
    pip install -r requirements.txt
    ```
 
+## Task runner (nox)
+
+`noxfile.py` is the one entry point for installing dependencies, linting and
+testing, and `ci.yml` calls the same sessions. Each session builds its own
+environment under `.nox/` and installs only from the hash locks, with
+`--require-hashes`. With [uv](https://docs.astral.sh/uv/) installed, nox needs no
+install of its own:
+
+```bash
+uv run --no-project --python 3.12 \
+  --with-requirements .github/ci-requirements/nox.lock -- nox -s full
+```
+
+Without uv, install the lock into a virtual environment
+(`python -m pip install --require-hashes -r .github/ci-requirements/nox.lock`)
+and run `nox -s full`. The examples below shorten either form to `nox`.
+
+| Session | What it runs | CI job |
+| --- | --- | --- |
+| `deps` | Installs the test, typecheck, security, nox, precommit and lint locks into `.nox/deps` for editors | none |
+| `lint` | `ruff check`, `ruff format --check`, `pre-commit run --all-files` (actionlint included) | `Lint` |
+| `locks` | CI lock freshness (needs bash) | `Lint` |
+| `characters` | `scripts/check_chars.py` | `Characters` |
+| `typecheck` | `mypy .` | `Typecheck` |
+| `tests` | Both pytest suites, on Python 3.12 and 3.14 (`tests-3.12`, `tests-3.14`) | `Test leg` |
+| `security` | bandit, pip-audit of the requirements files and CI locks | `Security` |
+| `zizmor` | zizmor on the workflows | `Security` |
+| `audit-locks` | pip-audit of the CI locks only | `Security (Windows locks)` |
+| `full` | Every session above except `deps` and `audit-locks` (the default) | all of them |
+
+`full` fails when any session fails, and a missing interpreter is a failure, not
+a skip (uv downloads one when it can). It does not run CodeQL, and pip-audit
+evaluates lock markers for the host, so win32-only entries are audited only on
+Windows. zizmor runs its online audits only when `GH_TOKEN` is set, as in CI. On
+macOS, `security` needs a system Python (for example Homebrew's): add
+`--python-preference only-system` to the `uv run` command.
+
 ## Development Tools
 
 ### Testing with pytest
@@ -339,21 +376,25 @@ directory or a global one, because the installer owns only `pre-commit`,
   for that call.
 - `commit-msg`: runs the conventional-commit check. Same warn-and-skip fallback.
 - `pre-push`: requires every commit being pushed to be signed (only commits not
-  already on the remote are checked), then runs the full local gate. There is no
+  already on the remote are checked), then runs the local gate. There is no
   skip switch; `PUSH_GATE` accepts only empty or `full`.
 
-The gate mirrors `.github/workflows/ci.yml` (ruff, pre-commit including typos
-and markdownlint-cli2, fetcher pytest, bandit, pip-audit, zizmor, mypy,
-actionlint, CI lock freshness). Run it by hand with:
+The gate runs the static checks of `.github/workflows/ci.yml`: ruff check and
+format, pre-commit (including typos, markdownlint-cli2, check-chars and
+actionlint), bandit, pip-audit, zizmor, mypy and CI lock freshness. It does NOT
+run the tests: CI runs them on every pull request, and `nox -s tests` runs them
+locally. The steps run concurrently and print in a fixed order. Run it by hand
+with:
 
 ```bash
 bash scripts/pre-push-gate.sh
 ```
 
-With [uv](https://docs.astral.sh/uv/) installed it needs nothing else; tools
-run from the same hash locks CI installs (`.github/ci-requirements/`). Without uv, tools found on `PATH` are used and a
-missing tool is skipped with a loud `WARN` line. Change the gate and `ci.yml`
-together. `bash scripts/check-hooks.sh` verifies the wiring.
+With uv installed it needs nothing else; tools run from the same hash locks CI
+installs (`.github/ci-requirements/`). Without uv, tools found on `PATH` are used
+and a missing tool is skipped with a loud `WARN` line. When a static check
+changes, change `noxfile.py` and the gate together.
+`bash scripts/check-hooks.sh` verifies the wiring.
 
 ### Updating CI tool pins
 
@@ -378,13 +419,17 @@ file uploaded after it, so the resolution is reproducible. To change a pin:
 3. Commit the `.in`, the script (if the timestamp moved) and the `.lock` files
    together. Never edit a `.lock` by hand.
 
-`bash scripts/check-ci-locks-fresh.sh` (run in the Lint job and by the local
-gate) fails when a lock no longer matches a fresh resolution of its `.in`, and
+`bash scripts/check-ci-locks-fresh.sh` (run by `nox -s locks` in the Lint job,
+and by the local gate) fails when a lock no longer matches a fresh resolution of its `.in`, and
 refuses to run with a uv other than the pinned one. It resolves with
 `--prerelease disallow`, so a requirement that only a release newer than
 `EXCLUDE_NEWER` satisfies fails to resolve (advance `EXCLUDE_NEWER`) instead of
 silently locking a pre-release. Pre-release pins are not allowed in CI locks;
 pin a stable release instead.
+
+`nox.in` pins only nox, which CI installs on the runner itself; `typecheck.in`
+includes it so mypy can check `noxfile.py`. pre-commit is pinned in
+`precommit.in`, and zizmor in `security.in`.
 
 The Lint job's ruff comes from `lint.in`, while the test legs get the ruff that
 `test.lock` resolves, which comes from `update-catalog-fetcher/requirements-dev.txt`

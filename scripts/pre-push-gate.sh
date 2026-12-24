@@ -1,24 +1,24 @@
 #!/usr/bin/env bash
 #
-# pre-push-gate.sh -- full local gate before push.
+# pre-push-gate.sh -- static checks before a push. It runs NO tests: CI runs
+# them on every pull request, and `nox -s tests` runs them locally.
 #
-# Steps (in order, every step runs; the gate exits non-zero if any failed):
+# Steps (all run concurrently, their output printed in this order; the gate
+# exits non-zero if any failed):
 #   1. ruff check          -- lint (ruff version from .github/ci-requirements/lint.lock)
 #   2. ruff format --check -- formatting
 #   3. pre-commit          -- pre-commit run --all-files (gitleaks, typos, markdownlint-cli2, check-chars, ...)
-#   4. pytest              -- update-catalog-fetcher suite + repo-level tests/, as the Test legs run
-#                             them; FAILS when 0 tests are collected (pytest exit 5)
-#   5. bandit              -- same args as CI (-c pyproject.toml -r . -ll)
-#   6. pip-audit           -- all four requirements files, then every CI hash
+#   4. bandit              -- same args as CI (-c pyproject.toml -r . -ll)
+#   5. pip-audit           -- all four requirements files, then every CI hash
 #                             lock (--disable-pip: exactly the pinned versions),
 #                             as CI does
-#   7. zizmor              -- .github/workflows; any finding fails, as CI does
-#   8. mypy                -- `mypy .`; any error fails, as CI does
-#   9. actionlint          -- .github/workflows (only when installed)
-#  10. CI lock freshness   -- scripts/check-ci-locks-fresh.sh, run with the
+#   6. zizmor              -- the whole repository; any finding fails, as CI does
+#   7. mypy                -- `mypy .`; any error fails, as CI does
+#   8. actionlint          -- .github/workflows (only when installed)
+#   9. CI lock freshness   -- scripts/check-ci-locks-fresh.sh, run with the
 #                             hash-pinned uv from .github/ci-tools/lock-tools.lock
 #
-# This script mirrors .github/workflows/ci.yml; change both together.
+# CI runs these checks through noxfile.py; change both together.
 #
 # Tool strategy: with uv installed every tool runs through
 # `uv run --no-project --python 3.12 --with-requirements <lock>`, where <lock>
@@ -37,12 +37,10 @@ cd "$REPO_ROOT"
 LOCKS=".github/ci-requirements"
 LINT_LOCK="$LOCKS/lint.lock"
 TYPECHECK_LOCK="$LOCKS/typecheck.lock"
-TEST_LOCK="$LOCKS/test.lock"
+PRECOMMIT_LOCK="$LOCKS/precommit.lock"
 SECURITY_LOCK="$LOCKS/security.lock"
 LOCK_TOOLS=".github/ci-tools/lock-tools.lock"
 PY=3.12
-# zizmor is not pinned in ci.yml (the action picks its own); pinned here.
-ZIZMOR_VERSION="1.32.0"
 
 # Keep tool caches/artifacts out of the tree where we can.
 export PYTHONDONTWRITEBYTECODE=1
@@ -74,51 +72,80 @@ pin() {
     printf '%s' "$line"
 }
 
-# step_ok
-#   Print the OK line for a step that passed.
-# Arguments: none. Globals set: none.
-# Returns: 0.
-step_ok() { echo "OK"; }
+TMP="$(mktemp -d)"
+# Tools put their own temporary files here too, so an interrupted gate leaves
+# nothing behind (pip-audit alone builds a virtual environment per audit).
+export TMPDIR="$TMP"
+names=()
+titles=()
+pids=()
+trap 'rm -rf "$TMP"' EXIT
+# Background jobs ignore SIGINT, so stop them when the gate is interrupted.
+stop_steps() {
+    local p
+    for p in ${pids[@]+"${pids[@]}"}; do
+        if [ -n "$p" ]; then kill -- "-$p" 2>/dev/null || true; fi
+    done
+}
+trap 'stop_steps; exit 130' INT
+trap 'stop_steps; exit 143' TERM
 
-# step_fail LABEL
-#   Print a FAIL line and record the step as failed.
-# Arguments: $1 - step label (may include the exit code).
-# Globals set: appends LABEL to failed.
+# start_step NAME TITLE COMMAND...
+#   Start COMMAND in the background with its output buffered; report_steps
+#   prints it and records the outcome.
+# Arguments: $1 - step name; $2 - heading text; $3... - command and arguments.
+# Globals set: appends to names, titles and pids.
 # Returns: 0.
-step_fail() { echo "FAIL: $1"; failed+=("$1"); }
+start_step() {
+    local i="${#names[@]}"
+    names+=("$1")
+    titles+=("$2")
+    shift 2
+    # Job control gives each step its own process group, so the trap can stop
+    # the tools a step started and not only its wrapper shell.
+    set -m
+    "$@" >"$TMP/$i.log" 2>&1 </dev/null &
+    pids+=("$!")
+    set +m
+}
 
-# step_skip NAME REASON
-#   Print a loud WARN line and record the step as skipped (it did not run).
-# Arguments: $1 - step name; $2 - why it could not run.
-# Globals set: appends NAME to skipped.
+# skip_step NAME TITLE REASON
+#   Record a step that cannot run; report_steps prints a loud WARN for it.
+# Arguments: $1 - step name; $2 - heading text; $3 - why it could not run.
+# Globals set: appends to names, titles, pids (empty) and skipped.
 # Returns: 0.
-step_skip() {
-    echo "WARN: SKIP $1 -- $2 (this step did NOT run; install uv or the tool)"
+skip_step() {
+    echo "WARN: SKIP $1 -- $3 (this step did NOT run; install uv or the tool)" \
+        >"$TMP/${#names[@]}.log"
+    names+=("$1")
+    titles+=("$2")
+    pids+=("")
     skipped+=("$1")
 }
 
-# run_step NAME COMMAND...
-#   Run COMMAND and record its outcome; never aborts the gate.
-# Arguments: $1 - step name; $2... - the command and its arguments.
-# Globals set: via step_fail, appends to failed when COMMAND fails.
-# Returns: 0 (the outcome is recorded, not returned).
-run_step() {
-    local name="$1"
-    shift
-    if "$@"; then step_ok; else step_fail "$name (exit $?)"; fi
-}
-
-# uvrun SPECS CMD...
-#   Run CMD via `uv run --no-project --python $PY --with <spec>... -- CMD...`.
-# Arguments: $1 - space-separated requirement specs, each passed as --with;
-#   $2... - the command and its arguments.
-# Globals set: none (reads PY).
-# Returns: the exit status of uv run (that of CMD, or uv's own on failure).
-uvrun() {
-    local specs="$1" args=() s
-    shift
-    for s in $specs; do args+=(--with "$s"); done
-    uv run --no-project --python "$PY" "${args[@]}" -- "$@"
+# report_steps
+#   Wait for each step in start order, print its heading and output, then OK or
+#   FAIL.
+# Arguments: none.
+# Globals set: appends to failed for each step that exited non-zero.
+# Returns: 0.
+report_steps() {
+    local i rc
+    for ((i = 0; i < ${#names[@]}; i++)); do
+        rc=0
+        # The heading comes first, so a step that hangs is the last one named.
+        echo ""
+        echo "=== ${titles[i]} ==="
+        if [ -n "${pids[i]}" ]; then wait "${pids[i]}" || rc=$?; fi
+        cat "$TMP/$i.log"
+        if [ -z "${pids[i]}" ]; then continue; fi
+        if [ "$rc" -eq 0 ]; then
+            echo "OK"
+        else
+            echo "FAIL: ${names[i]} (exit $rc)"
+            failed+=("${names[i]} (exit $rc)")
+        fi
+    done
 }
 
 # uvlock LOCK CMD...
@@ -161,85 +188,64 @@ tool_run() {
 available() { have uv || have "$1"; }
 
 RUFF="$(pin ruff "$LINT_LOCK")"
+PRECOMMIT="$(pin pre-commit "$PRECOMMIT_LOCK")"
 BANDIT="$(pin bandit "$SECURITY_LOCK")"
 PIPAUDIT="$(pin pip-audit "$SECURITY_LOCK")"
+ZIZMOR="$(pin zizmor "$SECURITY_LOCK")"
 MYPY="$(pin mypy "$TYPECHECK_LOCK")"
 
-echo "=== ruff check ($RUFF) ==="
-if available ruff; then
-    run_step "ruff check" tool_run ruff "$LINT_LOCK" ruff check .
-else step_skip "ruff check" "neither uv nor ruff on PATH"; fi
-
-echo ""
-echo "=== ruff format --check ==="
-if available ruff; then
-    run_step "ruff format" tool_run ruff "$LINT_LOCK" ruff format --check .
-else step_skip "ruff format" "neither uv nor ruff on PATH"; fi
-
-echo ""
-echo "=== pre-commit run --all-files ==="
-if have pre-commit; then
-    run_step "pre-commit" pre-commit run --all-files
-elif have uv; then
-    run_step "pre-commit" uvrun "pre-commit" pre-commit run --all-files
-else step_skip "pre-commit" "neither pre-commit nor uv installed"; fi
-
-echo ""
-echo "=== pytest (update-catalog-fetcher + repo-level tests) ==="
-# pytest exits 5 when it collects no tests; that must fail the gate, as in CI.
-# fetcher_tests
-#   Run the update-catalog-fetcher pytest suite as the CI Test legs do (in a
-#   subshell, from update-catalog-fetcher/).
-# Arguments: none.
-# Globals set: none.
-# Returns: pytest's exit status (5 when no tests are collected); 127 when
-#   neither uv nor a python3 with pytest is available.
-fetcher_tests() {
-    (
-        cd update-catalog-fetcher
-        if have uv; then
-            uv run --no-project --python "$PY" --with-requirements "../$TEST_LOCK" -- python -m pytest
-        elif have python3 && python3 -c 'import pytest' 2>/dev/null; then
-            python3 -m pytest
-        else
-            exit 127
-        fi
-    ) || return $?
-    # Repo-level tests (scripts/, packagemanager-tui/glyphs.py); --cov addopts cleared as in CI.
-    if have uv; then
-        uv run --no-project --python "$PY" --with-requirements "$TEST_LOCK" -- python -m pytest tests -o addopts=""
-    else
-        python3 -m pytest tests -o addopts=""
-    fi
+# step NAME TITLE BIN LOCK CMD...
+#   Start CMD through tool_run, or record a skip when BIN is unavailable.
+# Arguments: $1 - step name; $2 - heading; $3 - tool binary; $4 - lock file
+#   path; $5... - the command and its arguments.
+# Globals set: via start_step or skip_step.
+# Returns: 0.
+step() {
+    local name="$1" title="$2" bin="$3" lock="$4"
+    shift 4
+    if available "$bin"; then
+        start_step "$name" "$title" tool_run "$bin" "$lock" "$@"
+    else skip_step "$name" "$title" "neither uv nor $bin on PATH"; fi
 }
-if have uv || { have python3 && python3 -c 'import pytest' 2>/dev/null; }; then
-    run_step "pytest" fetcher_tests
-else step_skip "pytest" "neither uv nor a python3 with pytest installed"; fi
 
-echo ""
-echo "=== bandit ($BANDIT) ==="
-# -x adds .venv, which bandit's exclude_dirs does not cover (CI has no .venv).
-if available bandit; then
-    run_step "bandit" tool_run bandit "$SECURITY_LOCK" bandit -c pyproject.toml -r . -ll -x ./.venv
-else step_skip "bandit" "neither uv nor bandit on PATH"; fi
+step "ruff check" "ruff check ($RUFF)" ruff "$LINT_LOCK" ruff check .
+step "ruff format" "ruff format --check" ruff "$LINT_LOCK" ruff format --check .
+step "pre-commit" "pre-commit run --all-files ($PRECOMMIT)" pre-commit "$PRECOMMIT_LOCK" \
+    pre-commit run --all-files
+# -x adds .venv and .nox, which bandit's exclude_dirs does not cover.
+step "bandit" "bandit ($BANDIT)" bandit "$SECURITY_LOCK" \
+    bandit -c pyproject.toml -r . -ll -x ./.venv,./.nox
 
-echo ""
-echo "=== pip-audit ($PIPAUDIT) ==="
 # pip-audit builds a throwaway venv per requirements file. A uv-MANAGED CPython
 # on macOS cannot do that (the copied interpreter aborts: dyld cannot find
 # libpython, so ensurepip dies with SIGABRT), so prefer a system interpreter
 # >= 3.12 (e.g. Homebrew) and fall back to uv's managed 3.12 (fine on Linux).
 # Only the audit uses this; resolution of these pins does not depend on 3.12.
+# audit_one PYTHON ARGS...
+#   Run `pip-audit ARGS...` via uv on PYTHON, or from PATH when uv is absent.
+# Arguments: $1 - interpreter for uv; $2... - pip-audit arguments.
+# Globals set: none (reads SECURITY_LOCK).
+# Returns: pip-audit's exit status.
+audit_one() {
+    local audit_py="$1"
+    shift
+    if have uv; then
+        uv run --no-project --python "$audit_py" --with-requirements "$SECURITY_LOCK" -- pip-audit "$@"
+    else
+        pip-audit "$@"
+    fi
+}
+
 # audit_all
 #   pip-audit the four project requirements files, then every CI hash lock as
-#   pinned (--disable-pip --require-hashes). Every audit runs even after one
-#   fails.
+#   pinned (--disable-pip --require-hashes). The audits run concurrently and
+#   print in that order; every one runs even after one fails.
 # Arguments: none.
-# Globals set: none (reads PY, SECURITY_LOCK, LOCKS, LOCK_TOOLS).
+# Globals set: none (reads PY, TMP, LOCKS, LOCK_TOOLS).
 # Returns: 0 when every audit passed; otherwise the exit status of the last
-#   audit that failed.
+#   audit (in print order) that failed.
 audit_all() {
-    local req rc=0 audit_py
+    local req i rc=0 status audit_py labels=() jobs=()
     audit_py="$PY"
     if have uv; then
         audit_py="$(uv python find --python-preference only-system ">=${PY}" 2>/dev/null)" || audit_py="$PY"
@@ -248,69 +254,46 @@ audit_all() {
         packagemanager-tui/requirements.txt \
         update-catalog-fetcher/requirements.txt \
         update-catalog-fetcher/requirements-dev.txt; do
-        echo "--- pip-audit ${req}"
-        if have uv; then
-            uv run --no-project --python "$audit_py" --with-requirements "$SECURITY_LOCK" -- pip-audit -r "$req" || rc=$?
-        else
-            pip-audit -r "$req" || rc=$?
-        fi
+        audit_one "$audit_py" -r "$req" >"$TMP/audit.${#jobs[@]}" 2>&1 &
+        labels+=("$req")
+        jobs+=("$!")
     done
-    # The CI locks: audited as pinned (no resolution, no venv), as ci.yml does.
+    # The CI locks: audited as pinned (no resolution, no venv), as CI does.
     for req in "$LOCKS"/*.lock "$LOCK_TOOLS"; do
-        echo "--- pip-audit ${req} (locked versions)"
-        if have uv; then
-            uv run --no-project --python "$audit_py" --with-requirements "$SECURITY_LOCK" -- pip-audit --disable-pip --require-hashes -r "$req" || rc=$?
-        else
-            pip-audit --disable-pip --require-hashes -r "$req" || rc=$?
-        fi
+        audit_one "$audit_py" --disable-pip --require-hashes -r "$req" >"$TMP/audit.${#jobs[@]}" 2>&1 &
+        labels+=("$req (locked versions)")
+        jobs+=("$!")
+    done
+    for ((i = 0; i < ${#jobs[@]}; i++)); do
+        status=0
+        wait "${jobs[i]}" || status=$?
+        echo "--- pip-audit ${labels[i]}"
+        cat "$TMP/audit.$i"
+        if [ "$status" -ne 0 ]; then rc="$status"; fi
     done
     return "$rc"
 }
 if available pip-audit; then
-    run_step "pip-audit" audit_all
-else step_skip "pip-audit" "neither uv nor pip-audit on PATH"; fi
+    start_step "pip-audit" "pip-audit ($PIPAUDIT)" audit_all
+else skip_step "pip-audit" "pip-audit ($PIPAUDIT)" "neither uv nor pip-audit on PATH"; fi
 
-echo ""
-echo "=== zizmor ($ZIZMOR_VERSION) ==="
-if have uvx; then
-    run_step "zizmor" uvx --python "$PY" "zizmor==${ZIZMOR_VERSION}" .github/workflows
-elif have zizmor; then
-    run_step "zizmor" zizmor .github/workflows
-else step_skip "zizmor" "neither uvx nor zizmor on PATH"; fi
+step "zizmor" "zizmor ($ZIZMOR)" zizmor "$SECURITY_LOCK" zizmor .
+step "mypy" "mypy ($MYPY)" mypy "$TYPECHECK_LOCK" mypy .
 
-echo ""
-echo "=== mypy ($MYPY) ==="
-# mypy_cmd
-#   Run `mypy .` with the typecheck lock via uv, or from PATH when uv is absent.
-# Arguments: none.
-# Globals set: none (reads TYPECHECK_LOCK).
-# Returns: mypy's exit status.
-mypy_cmd() {
-    if have uv; then
-        uvlock "$TYPECHECK_LOCK" mypy .
-    else
-        mypy .
-    fi
-}
-if available mypy; then
-    run_step "mypy" mypy_cmd
-else step_skip "mypy" "neither uv nor mypy on PATH"; fi
-
-echo ""
-echo "=== actionlint ==="
 if have actionlint; then
-    run_step "actionlint" actionlint
-else step_skip "actionlint" "actionlint not installed (pre-commit also runs it)"; fi
+    start_step "actionlint" "actionlint" actionlint
+else skip_step "actionlint" "actionlint" "actionlint not installed (pre-commit also runs it)"; fi
 
-echo ""
-echo "=== CI lock freshness ==="
 # Runs with the hash-pinned uv CI uses: inside the uv run env, `uv` on PATH is
 # that pinned copy. `uv run` also exports UV=<outer uv>; it is unset so nothing
 # downstream can pick the outer resolver, and the script itself refuses any uv
 # whose version differs from the lock-tools.lock pin.
 if have uv; then
-    run_step "CI lock freshness" uvlock "$LOCK_TOOLS" env -u UV bash scripts/check-ci-locks-fresh.sh
-else step_skip "CI lock freshness" "uv not installed"; fi
+    start_step "CI lock freshness" "CI lock freshness" \
+        uvlock "$LOCK_TOOLS" env -u UV bash scripts/check-ci-locks-fresh.sh
+else skip_step "CI lock freshness" "CI lock freshness" "uv not installed"; fi
+
+report_steps
 
 echo ""
 if [ "${#skipped[@]}" -gt 0 ]; then
