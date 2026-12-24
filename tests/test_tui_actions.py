@@ -19,6 +19,8 @@ Long  ARP\\Long… 1.0
 Long  ARP\\Long… 1.0
 """
 
+ACCEPT = ["--accept-source-agreements"]
+
 
 @pytest.fixture
 def commands(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
@@ -26,7 +28,7 @@ def commands(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
     seen: list[list[str]] = []
 
     async def fake(args: list[str]) -> tuple[str, str, int]:
-        if args not in (["list"], ["upgrade"]):
+        if args[1:] != ["--accept-source-agreements"]:
             seen.append(args)
         return INSTALLED, "", 0
 
@@ -56,8 +58,8 @@ def test_uninstall_names_the_version_only_when_needed(commands: list[list[str]])
 
     asyncio.run(scenario())
     assert commands == [
-        ["uninstall", "--id", "A.Tool", "--exact", "--version", "1.0"],
-        ["uninstall", "--id", "Git.Git", "--exact"],
+        ["uninstall", "--id", "A.Tool", "--exact", *ACCEPT, "--version", "1.0"],
+        ["uninstall", "--id", "Git.Git", "--exact", *ACCEPT],
     ]
 
 
@@ -114,8 +116,8 @@ def test_update_selected(
 
 COPY = Package("7zip.7zip", "7-Zip 23.01", "23.01")
 GIT = Package("Git.Git", "Git", "2.0")
-UNINSTALL_COPY = ["uninstall", "--id", "7zip.7zip", "--exact", "--version", "23.01"]
-UNINSTALL_GIT = ["uninstall", "--id", "Git.Git", "--exact"]
+UNINSTALL_COPY = ["uninstall", "--id", "7zip.7zip", "--exact", *ACCEPT, "--version", "23.01"]
+UNINSTALL_GIT = ["uninstall", "--id", "Git.Git", "--exact", *ACCEPT]
 
 
 @pytest.mark.parametrize(
@@ -152,3 +154,22 @@ def test_install_uses_the_listed_source(
     asyncio.run(WingetManager.install("A.Tool", source))
     common = ["install", "--id", "A.Tool", "--exact", "--silent", "--accept-source-agreements"]
     assert commands == [common + extra]
+
+
+@pytest.mark.parametrize(
+    ("tab", "action", "prefix"),
+    [
+        ("updates", "load_updates", "Failed to load updates"),
+        ("installed", "load_installed", "Failed to load installed packages"),
+        ("installed", "uninstall_selected", "Nothing uninstalled, could not list the packages"),
+    ],
+)
+def test_a_winget_failure_is_shown(
+    monkeypatch: pytest.MonkeyPatch, tab: str, action: str, prefix: str
+) -> None:
+    async def fail(args: list[str]) -> tuple[str, str, int]:
+        return "0x8a150042 : Error reading input in prompt\n", "", 0x8A150042
+
+    monkeypatch.setattr(WingetManager, "run_command", staticmethod(fail))
+    shown = run_action(tab, action, [0], [GIT])
+    assert shown.endswith(f"{prefix}: 0x8a150042 : Error reading input in prompt")

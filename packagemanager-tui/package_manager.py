@@ -141,6 +141,14 @@ class Package:
         return self.available_version is not None and self.available_version != self.version
 
 
+# winget's exit code for "no installed package found matching input criteria"
+NO_PACKAGES_FOUND = 0x8A150014
+
+
+class WingetError(Exception):
+    """winget failed; the message is what it printed."""
+
+
 class WingetManager:
     """Winget package manager integration."""
 
@@ -157,6 +165,8 @@ class WingetManager:
         process = await asyncio.create_subprocess_exec(
             "winget",
             *args,
+            # Never the TUI's own input: a winget question would wait there forever.
+            stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
@@ -168,6 +178,24 @@ class WingetManager:
         )
 
     @staticmethod
+    async def _list(args: list[str]) -> list[Package]:
+        """Run a winget command that prints a table and read its packages.
+
+        Raises:
+            WingetError: If winget fails for another reason than finding nothing
+        """
+        stdout, stderr, returncode = await WingetManager.run_command(
+            [*args, "--accept-source-agreements"]
+        )
+        # Windows reports the code unsigned, other tools may report it signed.
+        if returncode % 2**32 == NO_PACKAGES_FOUND:
+            return []
+        if returncode != 0:
+            lines = [line.strip() for line in f"{stdout}\n{stderr}".splitlines() if line.strip()]
+            raise WingetError(lines[-1] if lines else f"winget exit code {returncode % 2**32:#x}")
+        return [_to_package(row) for row in parse_table(stdout)]
+
+    @staticmethod
     async def search(query: str) -> list[Package]:
         """Search for packages.
 
@@ -177,14 +205,7 @@ class WingetManager:
         Returns:
             List of matching packages
         """
-        stdout, _, returncode = await WingetManager.run_command(
-            ["search", query, "--accept-source-agreements"]
-        )
-
-        if returncode != 0:
-            return []
-
-        return [_to_package(row) for row in parse_table(stdout)]
+        return await WingetManager._list(["search", query])
 
     @staticmethod
     async def get_installed() -> list[Package]:
@@ -193,12 +214,7 @@ class WingetManager:
         Returns:
             List of installed packages
         """
-        stdout, _, returncode = await WingetManager.run_command(["list"])
-
-        if returncode != 0:
-            return []
-
-        return [_to_package(row) for row in parse_table(stdout)]
+        return await WingetManager._list(["list"])
 
     @staticmethod
     async def get_updates() -> list[Package]:
@@ -207,12 +223,7 @@ class WingetManager:
         Returns:
             List of packages that can be updated
         """
-        stdout, _, returncode = await WingetManager.run_command(["upgrade"])
-
-        if returncode != 0:
-            return []
-
-        return [p for p in map(_to_package, parse_table(stdout)) if p.available_version]
+        return [p for p in await WingetManager._list(["upgrade"]) if p.available_version]
 
     @staticmethod
     async def install(package_id: str, source: str = "") -> bool:
@@ -242,7 +253,7 @@ class WingetManager:
         Returns:
             True if uninstallation succeeded
         """
-        args = ["uninstall", "--id", package_id, "--exact"]
+        args = ["uninstall", "--id", package_id, "--exact", "--accept-source-agreements"]
         if version:
             args += ["--version", version]
         _, _, returncode = await WingetManager.run_command(args)

@@ -1,12 +1,14 @@
 """Reading winget's tables (run_command replaced, no winget needed)."""
 
 import asyncio
+import sys
 from collections.abc import Awaitable, Callable
+from typing import Any
 
 import pytest
 from rich.cells import cell_len
 
-from package_manager import Package, WingetManager
+from package_manager import Package, WingetError, WingetManager
 
 # Laid out as winget prints them: each column padded to its widest value.
 INSTALLED = """\
@@ -180,12 +182,43 @@ def test_output_without_a_table(winget: Callable[..., None], output: str) -> Non
     assert run(WingetManager.get_installed()) == []
 
 
-@pytest.mark.parametrize(
-    "call",
-    [lambda: WingetManager.search("q"), WingetManager.get_installed, WingetManager.get_updates],
-)
-def test_a_failed_command_lists_nothing(
+LISTINGS = [
+    lambda: WingetManager.search("q"),
+    WingetManager.get_installed,
+    WingetManager.get_updates,
+]
+
+
+@pytest.mark.parametrize("call", LISTINGS)
+def test_a_failed_listing_raises_what_winget_said(
     winget: Callable[..., None], call: Callable[[], Awaitable[list[Package]]]
 ) -> None:
-    winget(UPDATES, returncode=1)
+    winget("   - \r \nSome text\n0x8a150042 : Error reading input in prompt\n\n", 0x8A150042)
+    with pytest.raises(WingetError, match=r"^0x8a150042 : Error reading input in prompt$"):
+        run(call())
+    winget("", 5)
+    with pytest.raises(WingetError, match=r"^winget exit code 0x5$"):
+        run(call())
+
+
+@pytest.mark.parametrize("call", LISTINGS)
+@pytest.mark.parametrize("returncode", [0x8A150014, 0x8A150014 - 2**32])
+def test_finding_nothing_is_not_a_failure(
+    winget: Callable[..., None], call: Callable[[], Awaitable[list[Package]]], returncode: int
+) -> None:
+    winget("No installed package found matching input criteria.\n", returncode)
     assert run(call()) == []
+
+
+def test_winget_cannot_wait_for_input(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run a real process in winget's place: it must find its input closed."""
+    start = asyncio.create_subprocess_exec
+    code = "import sys; print(sys.argv[1:], repr(sys.stdin.read()))"
+
+    def stand_in(program: str, *args: str, **kwargs: Any) -> Any:
+        assert program == "winget"
+        return start(sys.executable, "-c", code, *args, **kwargs)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", stand_in)
+    output, _, returncode = asyncio.run(WingetManager.run_command(["list"]))
+    assert (output.strip(), returncode) == ("['list'] ''", 0)

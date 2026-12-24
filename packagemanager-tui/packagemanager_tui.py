@@ -317,7 +317,11 @@ class PackageManagerTUI(App):
         # Ask winget again: the list on screen can be old. winget can only be told an
         # ID and a version, so copies that share both (an x86 and an x64 one, say) can
         # be removed together but not one of them.
-        current = await self.winget.get_installed()
+        try:
+            current = await self.winget.get_installed()
+        except Exception as e:
+            status_bar.set_error(f"Nothing uninstalled, could not list the packages: {e!s}")
+            return
         installed = [(pkg.id, pkg.version) for pkg in current]
         chosen = [(pkg.id, pkg.version) for pkg in selected]
         for key in chosen:
