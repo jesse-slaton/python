@@ -282,8 +282,9 @@ class UpdateCatalogClient:
         # The name is this download's own: another run may write to the same folder.
         path = Path(output_path)
         partial = path.with_name(f"{path.name}.{uuid4().hex}.partial")
+        partial.touch(exist_ok=False)
         try:
-            with partial.open("xb") as f:
+            with partial.open("wb") as f:
                 for chunk in response.iter_content(chunk_size=8192):
                     if chunk:
                         f.write(chunk)

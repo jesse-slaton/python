@@ -9,6 +9,7 @@ from unittest import mock
 
 import pytest
 
+from update_catalog_fetcher import catalog_client
 from update_catalog_fetcher.catalog_client import UpdateCatalogClient
 from update_catalog_fetcher.models import CatalogFile, WindowsUpdate
 
@@ -279,3 +280,17 @@ def test_other_redirects_are_refused(
         client.download_update(file, str(tmp_path / "update.msu"))
     assert client.session.get.call_count == requests  # type: ignore[attr-defined]
     assert list(tmp_path.iterdir()) == []
+
+
+def test_a_name_taken_by_another_download_is_left_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(catalog_client, "uuid4", lambda: mock.Mock(hex="same"))
+    other = tmp_path / "update.msu.same.partial"
+    other.write_bytes(b"another download")
+    file = CatalogFile("u", sha256=base64_digest("sha256", b"abc"))
+    with pytest.raises(FileExistsError):
+        download_client().download_update(file, str(tmp_path / "update.msu"))
+    assert [(p.name, p.read_bytes()) for p in tmp_path.iterdir()] == [
+        (other.name, b"another download")
+    ]
