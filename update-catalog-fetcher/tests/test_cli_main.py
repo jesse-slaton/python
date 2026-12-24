@@ -14,14 +14,14 @@ URL = "https://catalog.s.download.windowsupdate.com/d/windows10.0-kb5034441-x64_
 
 def row(update_id: str, title: str, *, cells: int = 8) -> str:
     values = [
-        f'<input id="{update_id}_checkbox">',
+        " ",
         title,
         "Windows 10",
         "Security Updates",
         "1/9/2024",
         "n/a",
-        "304.3 MB",
-        "Download",
+        '<span>304.3 MB</span> <span class="noDisplay">319083724</span>',
+        f'<input id="{update_id}" type="button" value="Download"/>',
     ]
     return "<tr>" + "".join(f"<td>{v}</td>" for v in values[:cells]) + "</tr>"
 
@@ -138,12 +138,36 @@ def test_an_update_with_another_kb_is_refused(session, monkeypatch, tmp_path, ca
 
 def test_the_file_confirms_the_kb_when_the_title_has_none(session, monkeypatch, tmp_path):
     session.search.text = results_page(row("id", "Update for x64"))
+    first = URL.replace("5034441", "5043080").format(ext=".msu")
+    session.post.return_value.text = f"url = '{first}'; url = '{URL.format(ext='.msu')}';"
     assert run(monkeypatch, tmp_path) == 0
     package = tmp_path / "KB5034441"
     metadata = json.loads((package / "tanium-deploy-metadata.json").read_text(encoding="utf-8"))
     assert 'HotFixID="KB5034441"' in metadata["installVerification"]
     remove = (package / "Remove-KB5034441.ps1").read_text(encoding="utf-8-sig")
     assert '$KBNumber = "5034441"' in remove
+
+
+def test_other_files_are_named_in_a_warning(session, monkeypatch, tmp_path, capsys):
+    first = URL.replace("5034441", "5043080").format(ext=".msu")
+    session.post.return_value.text = f"url = '{first}'; url = '{URL.format(ext='.msu')}';"
+    assert run(monkeypatch, tmp_path) == 0
+    assert session.get.call_args.args[0] == URL.format(ext=".msu")
+    out = capsys.readouterr().out
+    assert "Warning: the catalog lists more files" in out
+    assert f"  {first}\n" in out
+
+
+def test_several_files_that_do_not_name_the_kb_are_refused(session, monkeypatch, tmp_path, capsys):
+    # The KB in a folder of the URL does not count.
+    urls = [URL.format(ext=".msu").replace("kb5034441", f"kb{n}") for n in (5033918, 5033909)]
+    urls[1] = urls[1].replace("/d/", "/kb5034441/")
+    session.post.return_value.text = " ".join(f"url = '{url}';" for url in urls)
+    assert run(monkeypatch, tmp_path) == 1
+    out = capsys.readouterr().out
+    assert "several files, and none names KB5034441" in out
+    assert all(url in out for url in urls)
+    assert list((tmp_path / "KB5034441").iterdir()) == []
 
 
 def test_no_download_url(session, monkeypatch, tmp_path, capsys):
@@ -181,8 +205,8 @@ def test_failure_prints_the_error_and_traceback(session, monkeypatch, tmp_path, 
     assert "Traceback" in err
 
 
-@pytest.mark.parametrize(("cells", "code"), [(5, 1), (6, 1), (7, 0)])
-def test_rows_need_seven_cells(session, monkeypatch, tmp_path, cells, code):
+@pytest.mark.parametrize(("cells", "code"), [(6, 1), (7, 1), (8, 0)])
+def test_rows_need_eight_cells(session, monkeypatch, tmp_path, cells, code):
     session.search.text = results_page(row("id", "KB1 x64", cells=cells))
     assert run(monkeypatch, tmp_path, "--list-only") == code
 

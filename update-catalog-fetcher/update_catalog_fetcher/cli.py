@@ -5,7 +5,6 @@ import re
 import sys
 import traceback
 from pathlib import Path
-from urllib.parse import unquote, urlsplit
 
 from .catalog_client import UpdateCatalogClient
 from .metadata_generator import MetadataGenerator
@@ -37,20 +36,20 @@ def build_parser() -> argparse.ArgumentParser:
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
-  # Fetch a specific KB for Windows 10 x64
-  %(prog)s --kb KB5034441 --os "Windows 10" --arch x64
+  # Fetch a specific KB for Windows 11 x64
+  %(prog)s --kb KB5034123 --os "Windows 11" --arch x64
 
-  # Fetch a KB for Windows 11
-  %(prog)s --kb 5034441 --os "Windows 11" --arch x64 --output ./packages
+  # Choose the output folder
+  %(prog)s --kb 5034123 --os "Windows 11" --arch x64 --output ./packages
 
   # Fetch for Windows Server 2022
-  %(prog)s --kb KB5034129 --os "Windows Server 2022" --arch x64
+  %(prog)s --kb KB5034129 --os "Server operating system-21H2" --arch x64
 
   # Specify OS requirements for Tanium Deploy
-  %(prog)s --kb KB5034441 --os "Windows 10" --arch x64 \\
+  %(prog)s --kb KB5034123 --os "Windows 11" --arch x64 \\
            --os-edition-id Professional \\
            --os-product-name "Windows 10 Pro" \\
-           --os-build 19045
+           --os-build 22631
         """,
     )
 
@@ -58,12 +57,12 @@ Examples:
         "--kb",
         required=True,
         type=_kb_argument,
-        help="KB number to fetch (e.g., KB5034441 or 5034441)",
+        help="KB number to fetch (e.g., KB5034123 or 5034123)",
     )
 
     parser.add_argument(
         "--os",
-        help='Operating system filter (e.g., "Windows 10", "Windows 11", "Windows Server 2022")',
+        help='Operating system filter (e.g., "Windows 10", "Windows 11", "Server operating system-21H2")',
     )
 
     parser.add_argument(
@@ -168,22 +167,35 @@ def _download(
         update cannot be tied to the requested KB
     """
     print("\nRetrieving download URL...")
-    download_url = client.get_download_url(update.update_id)
+    urls = client.get_download_urls(update.update_id)
+    download_url = client.choose_download_url(urls, kb_safe)
     if not download_url:
         print("Error: Could not retrieve download URL")
         return None
 
-    if update.kb is None:
-        # The install check and the remove script look for this KB, so it must be the
-        # update's own. The search does not promise that, but the file's name shows it.
-        name = unquote(urlsplit(download_url).path.rsplit("/", 1)[-1])
-        if re.search(rf"kb{kb_safe}(?!\d)", name.lower()) is None:
+    # The install check and the remove script look for this KB, so the file must be the
+    # KB's own. The search does not promise that, but the file's name or, for the only
+    # file, the update's title shows it.
+    name = client.file_name(download_url)
+    if re.search(rf"kb{kb_safe}(?!\d)", name) is None:
+        if update.kb is None:
             print(f"Error: neither the title nor the file names KB{kb_safe}: {name}")
             return None
-        update.kb = f"KB{kb_safe}"
+        if len(urls) > 1:
+            print(f"Error: the catalog lists several files, and none names KB{kb_safe}:")
+            for url in urls:
+                print(f"  {url}")
+            return None
+    update.kb = update.kb or f"KB{kb_safe}"
 
     update.download_url = download_url
     print(f"Download URL: {download_url}")
+    others = [url for url in urls if url != download_url]
+    if others:
+        print("Warning: the catalog lists more files, which this update may need first.")
+        print("They are not part of the package:")
+        for url in others:
+            print(f"  {url}")
 
     file_ext = _file_extension(download_url)
     file_name = f"{args.os or 'windows'}-KB{kb_safe}-{args.arch}{file_ext}"

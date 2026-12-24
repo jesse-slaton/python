@@ -68,7 +68,7 @@ def test_validate_kb_accepts_only_ascii_kb_numbers(text: str) -> None:
 @example("KB12\u0663", "KB1", "")
 def test_a_kb_in_the_title_is_found_and_valid(before: str, kb: str, after: str) -> None:
     title = html.escape(f"{before} {kb} {after}")
-    [update] = search(page("", title, "", "", "1/9/2024", "", "1 MB"))
+    [update] = search(page("", title, "", "", "1/9/2024", "", "1 MB", ""))
     assert update.kb is not None
     assert validate_kb(update.kb) == update.kb
     assert re.search(rf"{update.kb}(?!\d)", title)
@@ -89,14 +89,14 @@ def test_a_padded_row_round_trips(products: str, kind: str, version: str, day: d
     title = "Update for x64 (KB5034441)"
     values = [title, products, kind, f"{day:%m/%d}/{day.year:04}", version, "1 MB"]
     padded = [f"\r\n   {html.escape(value)}\n  " for value in values]
-    [update] = search(page('<input id="u_checkbox">', *padded))
+    [update] = search(page("", *padded, '<input id="u">'))
     assert update == WindowsUpdate(
         title=title,
         kb="KB5034441",
         products=products,
         classification=kind,
         last_updated=datetime(day.year, day.month, day.day),
-        version=version or None,
+        version=None if version.lower() == "n/a" else version or None,
         size="1 MB",
         update_id="u",
         architecture="x64",

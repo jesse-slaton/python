@@ -35,17 +35,58 @@ class TestGetDownloadUrl(unittest.TestCase):
         )
 
     def test_returns_full_url_without_download_subdomain(self):
-        body = "url = 'http://www.windowsupdate.com/msdownload/a.cab';"
+        body = "url = 'https://www.windowsupdate.com/msdownload/a.cab';"
         url = make_client(body).get_download_url("abc")
-        self.assertEqual(url, "http://www.windowsupdate.com/msdownload/a.cab")
+        self.assertEqual(url, "https://www.windowsupdate.com/msdownload/a.cab")
 
     def test_returns_none_when_absent(self):
         self.assertIsNone(make_client("no links here").get_download_url("abc"))
 
 
+FILES = "https://catalog.sf.dl.delivery.mp.microsoft.com/filestreamingservice/files"
+PREREQUISITE = f"{FILES}/d8b7/public/windows11.0-kb5043080-x64_9534.msu"
+REQUESTED = f"{FILES}/7c0d/public/windows11.0-kb5066835-x64_2f19.msu"
+TWO_FILES = "".join(
+    f"downloadInformation[0].files[{i}].url = '{url}';\n"
+    for i, url in enumerate((PREREQUISITE, REQUESTED))
+)
+
+
+@pytest.mark.parametrize(
+    ("kb_number", "url"), [("5066835", REQUESTED), ("506683", PREREQUISITE), (None, PREREQUISITE)]
+)
+def test_the_file_named_after_the_kb_wins(kb_number: str | None, url: str) -> None:
+    client = make_client(TWO_FILES)
+    assert client.get_download_urls("abc") == [PREREQUISITE, REQUESTED]
+    assert client.get_download_url("abc", kb_number) == url
+
+
+def test_only_the_file_name_is_matched() -> None:
+    urls = [
+        "https://x.test/kb12/first.msu",
+        "https://x.test/a-kb12%30.msu",
+        "https://x.test/a-KB12.msu",
+    ]
+    assert UpdateCatalogClient.choose_download_url(urls, "12") == urls[2]
+
+
+@pytest.mark.parametrize(
+    "site",
+    [
+        "https://evilwindowsupdate.com",
+        "https://windowsupdate.com.evil.test",
+        "http://www.windowsupdate.com",
+    ],
+)
+def test_other_hosts_and_plain_http_are_ignored(site: str) -> None:
+    assert make_client(f"url = '{site}/a.msu'").get_download_url("abc") is None
+
+
 ROW = (
-    "<tr><td><input id='{id}_checkbox'></td><td>{title}</td><td>{products}</td>"
-    "<td>Security Updates</td><td>{date}</td><td></td><td>10 MB</td><td></td></tr>"
+    "<tr><td> </td><td><a>{title}</a></td><td>{products}</td>"
+    "<td>Security Updates</td><td>{date}</td><td> n/a </td>"
+    '<td><span id="{id}_size">10 MB</span> <span class="noDisplay">10485760</span></td>'
+    '<td><input id="{id}" type="button" value="Download"/></td></tr>'
 )
 
 
@@ -131,6 +172,17 @@ def test_download_looks_up_a_missing_url(tmp_path: Path) -> None:
     assert (tmp_path / "update.msu").read_bytes() == b"abc"
     assert update.download_url is not None
     assert update.download_url.endswith("_abc123.msu")
+
+
+def test_a_redirected_download_is_refused(tmp_path: Path) -> None:
+    [update] = search_client({}).search(query="q")
+    client = make_client(DIALOG_HTML)
+    response = mock.Mock(status_code=302, headers={"location": "http://www.windowsupdate.com/a"})
+    client.session.get.return_value = response  # type: ignore[attr-defined]
+    with pytest.raises(ValueError, match="The download was redirected: https://"):
+        client.download_update(update, str(tmp_path / "update.msu"))
+    assert client.session.get.call_args.kwargs["allow_redirects"] is False  # type: ignore[attr-defined]
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_download_without_a_url_writes_nothing(tmp_path: Path) -> None:
