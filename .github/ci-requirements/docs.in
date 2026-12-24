@@ -2,6 +2,7 @@
 # Regenerate with `bash scripts/check-ci-locks-fresh.sh --write` (the one
 # recipe, incl. its --exclude-newer timestamp); never compile by hand.
 # Keep both files in one commit; never edit the .lock by hand.
-# Docs workflow: the site generator. It is alpha software, so expect to check
-# zensical.toml again on an upgrade.
+# Docs workflow: the site generator and its docstring renderer. Zensical is alpha
+# software, so expect to check zensical.toml again on an upgrade.
+mkdocstrings-python==2.0.11
 zensical==0.1.6

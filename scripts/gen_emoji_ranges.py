@@ -34,6 +34,7 @@ def merge(ranges: list[tuple[int, int]]) -> list[tuple[int, int]]:
 
 
 def main(argv: list[str]) -> int:
+    """Print the new emoji_ranges.py for the data file named in argv; return the exit code."""
     if len(argv) != EXPECTED_ARGC:
         print(__doc__, file=sys.stderr)
         return 2

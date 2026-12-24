@@ -140,11 +140,16 @@ def audit_locks(session: nox.Session) -> None:
 @nox.session(python=PYTHON)
 def docs(session: nox.Session) -> None:
     """Build the documentation site into site/ and check it (the Docs workflow's session)."""
-    # The test lock has the Markdown parser that check_docs_site.py uses.
+    # The test lock has the Markdown parser of check_docs_site.py, and what the two tools
+    # import: the reference reads their argument parsers.
     install(session, lock("docs"), lock("test"))
+    session.run("python", "scripts/docs_reference.py")
     # --clean drops Zensical's page cache, so every page comes from the current sources.
     session.run("zensical", "build", "--clean", "--strict")
     session.run("python", "scripts/check_docs_site.py")
+    session.run("python", "scripts/docs_reference.py", "--check")
+    # The tests session has no site generator and skips the tests that need one.
+    session.run("python", "-m", "pytest", "tests/test_docs_reference.py", "-o", "addopts=")
 
 
 @nox.session(

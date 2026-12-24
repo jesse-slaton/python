@@ -114,6 +114,8 @@ venv.bak/
 
 # mkdocs documentation
 /site
+# Reference pages, written by scripts/docs_reference.py
+/docs/reference/
 
 # mypy
 .mypy_cache/
