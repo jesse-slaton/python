@@ -7,7 +7,7 @@ from textual.widgets import TabbedContent
 
 from package_manager import Package, WingetManager
 from packagemanager_tui import PackageManagerTUI
-from widgets import PackageTable, StatusBar
+from widgets import PackageTable, SearchBox, StatusBar
 
 INSTALLED = """\
 Name  Id        Version Available Source
@@ -173,3 +173,57 @@ def test_a_winget_failure_is_shown(
     monkeypatch.setattr(WingetManager, "run_command", staticmethod(fail))
     shown = run_action(tab, action, [0], [GIT])
     assert shown.endswith(f"{prefix}: 0x8a150042 : Error reading input in prompt")
+
+
+@pytest.mark.parametrize(
+    ("tab", "action", "result"),
+    [
+        ("updates", "update_selected", "Updated 1 package(s); the list could not be refreshed"),
+        ("updates", "update_all", "Updated 1 package(s); the list could not be refreshed"),
+        ("installed", "uninstall_selected", "Uninstalled 1 package(s); the list could not be"),
+    ],
+)
+def test_a_failed_refresh_shows_with_the_result(
+    monkeypatch: pytest.MonkeyPatch, tab: str, action: str, result: str
+) -> None:
+    changed = False
+
+    async def fake(args: list[str]) -> tuple[str, str, int]:
+        nonlocal changed
+        if args[1:] != ACCEPT:
+            changed = True
+            return "", "", 0
+        if changed:
+            return "source is broken\n", "", 1
+        return "Name Id      Version Source\n-----\nGit  Git.Git 2.0     winget\n", "", 0
+
+    monkeypatch.setattr(WingetManager, "run_command", staticmethod(fake))
+    shown = run_action(tab, action, [0], [GIT])
+    assert result in shown
+    assert "source is broken" in shown
+
+
+@pytest.mark.parametrize(
+    ("table_id", "action"), [("discover", "search"), ("updates", "load"), ("installed", "load")]
+)
+def test_a_failed_listing_leaves_nothing_to_act_on(
+    monkeypatch: pytest.MonkeyPatch, table_id: str, action: str
+) -> None:
+    async def fail(args: list[str]) -> tuple[str, str, int]:
+        return "", "", 1
+
+    monkeypatch.setattr(WingetManager, "run_command", staticmethod(fail))
+
+    async def scenario() -> tuple[int, int]:
+        app = PackageManagerTUI()
+        async with app.run_test():
+            table = app.query_one(f"#{table_id}_table", PackageTable)
+            table.load_packages([GIT])
+            table.action_select_all()
+            if action == "search":
+                await app.on_search_box_search_submitted(SearchBox.SearchSubmitted("git"))
+            else:
+                await getattr(app, f"load_{table_id}")()
+            return table.row_count, len(table.get_selected_packages())
+
+    assert asyncio.run(scenario()) == (0, 0)

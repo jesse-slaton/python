@@ -217,6 +217,8 @@ def test_winget_cannot_wait_for_input(monkeypatch: pytest.MonkeyPatch) -> None:
 
     def stand_in(program: str, *args: str, **kwargs: Any) -> Any:
         assert program == "winget"
+        # pytest can close the input itself, so check the argument too.
+        assert kwargs["stdin"] is asyncio.subprocess.DEVNULL
         return start(sys.executable, "-c", code, *args, **kwargs)
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", stand_in)
