@@ -14,14 +14,15 @@ from typing import Any, ClassVar
 from rich.text import Text
 from textual.app import App, ComposeResult
 from textual.binding import Binding, BindingType
-from textual.containers import Horizontal, Vertical, VerticalScroll
-from textual.widgets import Button, Footer, Header, Label, Static, TabbedContent, TabPane
+from textual.containers import Horizontal, Vertical
+from textual.screen import Screen
+from textual.widgets import Button, Footer, Header, Input, Label, Static, TabbedContent, TabPane
 from textual.worker import Worker
 
 from package_manager import Package, WingetManager
 from updater import Updater
 from version import VERSION
-from widgets import ChoiceScreen, PackageTable, SearchBox, StatusBar
+from widgets import ChoiceScreen, PackageTable, SearchBox, SettingsPane, StatusBar
 
 SHOWN_FAILURES = 3  # how many failed packages the status names; a notification has them all
 STOP_LIMIT = 10.0  # seconds that "Quit now" waits for winget to stop
@@ -32,10 +33,39 @@ ACTIONS = "actions"
 QUITTING = "quitting"
 LISTINGS = "listings:"  # followed by the tab, "discover" for example
 
+# Each tab, in order, and the widget that gets the focus there.
+TABS = {
+    "discover": "#discover_table",
+    "updates": "#updates_table",
+    "installed": "#installed_table",
+    "settings": "#settings_pane",
+}
+CONFIRM_ROWS = 10  # how many packages the question before an uninstallation names
+
 
 def _refresh_note(error: str) -> str:
     """Turn an error from refreshing a list into an addition to an action's result."""
     return f"{REFRESH_FAILED}{error}" if error else ""
+
+
+class MainScreen(Screen[None]):
+    """The screen with the tabs.
+
+    Its keys are bound here and not on the application, so that dialogs keep Textual's
+    own: Tab moves between a dialog's buttons and Escape closes it. The focused widget
+    comes first, so left and right move the cursor in the search box.
+    """
+
+    BINDINGS: ClassVar[list[BindingType]] = [
+        Binding("tab,right", "app.show_tab(1)", "Next tab", show=False),
+        Binding("shift+tab,left", "app.show_tab(-1)", "Previous tab", show=False),
+        Binding("f6", "app.focus_next", "Focus next", show=False),
+        Binding("shift+f6", "app.focus_previous", "Focus previous", show=False),
+        Binding("down", "app.focus_list", "Go to the list", show=False),
+        Binding("escape", "app.escape", "Quit", show=False),
+        # Priority: a text field deletes a word with this key.
+        Binding("ctrl+f", "app.find", "Search", priority=True),
+    ]
 
 
 class PackageManagerTUI(App):
@@ -113,6 +143,10 @@ class PackageManagerTUI(App):
         self.failures: list[str] = []  # of the last action, one for each package
         self.last_search = ""
 
+    def get_default_screen(self) -> Screen[None]:
+        """Create the main screen, with the shortcuts that dialogs must not have."""
+        return MainScreen(id="_default")
+
     def compose(self) -> ComposeResult:
         """Create child widgets."""
         yield Header()
@@ -141,7 +175,8 @@ class PackageManagerTUI(App):
         """Compose the Updates tab."""
         with Vertical():
             yield Static(
-                "Packages with available updates. Use Space to select, Ctrl+A to select all.",
+                "Packages with available updates. Space selects, Ctrl+A selects all, "
+                "Enter updates the selected ones.",
                 classes="info_panel",
             )
             self.updates_table = PackageTable(show_updates=True, id="updates_table")
@@ -156,7 +191,8 @@ class PackageManagerTUI(App):
         """Compose the Installed tab."""
         with Vertical():
             yield Static(
-                "Installed packages. Use Space to select packages for removal.",
+                "Installed packages. Space selects, Enter uninstalls the selected ones "
+                "after a question.",
                 classes="info_panel",
             )
             self.installed_table = PackageTable(show_updates=False, id="installed_table")
@@ -168,18 +204,23 @@ class PackageManagerTUI(App):
 
     def compose_settings(self) -> ComposeResult:
         """Compose the Settings tab."""
-        with VerticalScroll(classes="settings_container"):
+        with SettingsPane(classes="settings_container", id="settings_pane"):
             yield Label("Package Manager TUI Settings", classes="setting_row")
             yield Static(
                 f"Version: {VERSION}\n"
                 "Package Sources: winget\n"
                 "Author: Jesse Slaton\n\n"
                 "Keyboard Shortcuts:\n"
+                "  Tab, Shift+Tab, Left, Right - Switch tabs\n"
+                "  F6, Shift+F6 - Move between the list, the buttons and the search box\n"
+                "  Up, Down - Move in the list; Down also goes to the list\n"
                 "  Space - Toggle package selection ([-]: winget shortened the ID, not selectable)\n"
                 "  Ctrl+A - Select all packages\n"
                 "  Ctrl+D - Deselect all packages\n"
+                "  Enter - Install, update or uninstall the selected packages\n"
+                "  Ctrl+F - Search on the Discover tab\n"
                 "  Ctrl+R - Refresh current tab\n"
-                "  Q - Quit application\n\n"
+                "  Q, Esc - Quit application (Esc in the search box: go to the list)\n\n"
                 "Command Line Options:\n"
                 "  -U, --update - Check for and install updates\n"
                 "  -v, -V, --version - Show version information",
@@ -267,6 +308,48 @@ class PackageManagerTUI(App):
             self.push_screen(ChoiceScreen(question, choices), self._leave)
         else:
             self.exit()
+
+    def action_show_tab(self, step: int) -> None:
+        """Switch to another tab and focus its list.
+
+        Args:
+            step: How many tabs to go to the right; negative goes to the left
+        """
+        tabbed_content = self.query_one(TabbedContent)
+        tabs = list(TABS)
+        index = tabs.index(tabbed_content.active.removesuffix("_tab")) + step
+        tabbed_content.active = f"{tabs[index % len(tabs)]}_tab"
+        self.action_focus_list()
+
+    def action_focus_list(self) -> None:
+        """Focus the list of the current tab."""
+        tab = self.query_one(TabbedContent).active.removesuffix("_tab")
+        self.query_one(TABS[tab]).focus()
+
+    def action_find(self) -> None:
+        """Go to the search box on the Discover tab."""
+        self.query_one(TabbedContent).active = "discover_tab"
+        search = self.query_one("#search_input", Input)
+        search.focus()
+        search.select_all()
+
+    async def action_escape(self) -> None:
+        """Quit, or only leave the search box when typing there."""
+        if isinstance(self.focused, Input):
+            self.action_focus_list()
+        else:
+            await self.action_quit()
+
+    def action_apply(self) -> None:
+        """Install, update or uninstall the packages selected on the current tab."""
+        tab = self.query_one(TabbedContent).active.removesuffix("_tab")
+        actions = {
+            "discover": self.install_selected,
+            "updates": self.update_selected,
+            "installed": self.uninstall_selected,
+        }
+        if tab in actions:
+            self.start_action(tab, actions[tab])
 
     def _leave(self, choice: str | None) -> None:
         """Do what the user chose when quitting during an action; the last answer counts."""
@@ -442,6 +525,7 @@ class PackageManagerTUI(App):
 
         selected = self.discover_table.get_selected_packages()
         if not selected:
+            self.notify("Nothing selected: press Space on a package first.")
             return
 
         await self._apply(
@@ -473,6 +557,7 @@ class PackageManagerTUI(App):
 
         selected = self.updates_table.get_selected_packages()
         if not selected:
+            self.notify("Nothing selected: press Space on a package first.")
             return
 
         status_bar = self.query_one("#updates_status", StatusBar)
@@ -507,6 +592,15 @@ class PackageManagerTUI(App):
 
         await self._update(all_packages, note)
 
+    async def _confirm_uninstall(self, packages: list[Package]) -> bool:
+        """Ask before uninstalling; every way to uninstall goes through this question."""
+        lines = [f"  {pkg.name} {pkg.version} ({pkg.id})" for pkg in packages[:CONFIRM_ROWS]]
+        if len(packages) > CONFIRM_ROWS:
+            lines.append(f"  and {len(packages) - CONFIRM_ROWS} more")
+        question = "\n".join([f"Uninstall {len(packages)} package(s)?", *lines])
+        choices = {"cancel": "Cancel", "uninstall": "Uninstall"}
+        return await self.push_screen_wait(ChoiceScreen(question, choices)) == "uninstall"
+
     async def uninstall_selected(self) -> None:
         """Uninstall selected packages from installed tab."""
         if not self.installed_table:
@@ -514,6 +608,10 @@ class PackageManagerTUI(App):
 
         selected = self.installed_table.get_selected_packages()
         if not selected:
+            self.notify("Nothing selected: press Space on a package first.")
+            return
+
+        if not await self._confirm_uninstall(selected):
             return
 
         status_bar = self.query_one("#installed_status", StatusBar)

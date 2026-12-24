@@ -4,8 +4,8 @@ from typing import Any, ClassVar
 
 from rich.text import Text
 from textual.app import ComposeResult
-from textual.binding import BindingType
-from textual.containers import Container, Horizontal, Vertical
+from textual.binding import Binding, BindingType
+from textual.containers import Container, Horizontal, Vertical, VerticalScroll
 from textual.message import Message
 from textual.screen import ModalScreen
 from textual.widgets import Button, DataTable, Input, Label, LoadingIndicator, ProgressBar, Static
@@ -27,6 +27,11 @@ class PackageTable(DataTable):
         ("space", "toggle_selection", "Toggle Selection"),
         ("ctrl+a", "select_all", "Select All"),
         ("ctrl+d", "deselect_all", "Deselect All"),
+        # Not DataTable's RowSelected message: a mouse click sends that too.
+        ("enter", "app.apply", "Apply"),
+        # A row cursor has no use for these, so they switch tabs as they do elsewhere.
+        Binding("left", "app.show_tab(-1)", "Previous tab", show=False),
+        Binding("right", "app.show_tab(1)", "Next tab", show=False),
     ]
 
     def __init__(self, show_updates: bool = False, *args: Any, **kwargs: Any) -> None:
@@ -116,6 +121,15 @@ class PackageTable(DataTable):
             List of selected Package objects
         """
         return [self.packages[index] for index in sorted(self.selected_rows)]
+
+
+class SettingsPane(VerticalScroll):
+    """The scrolling content of the Settings tab; left and right switch tabs here too."""
+
+    BINDINGS: ClassVar[list[BindingType]] = [
+        Binding("left", "app.show_tab(-1)", "Previous tab", show=False),
+        Binding("right", "app.show_tab(1)", "Next tab", show=False),
+    ]
 
 
 class SearchBox(Container):
@@ -270,6 +284,8 @@ class ChoiceScreen(ModalScreen[str]):
         width: 76;
         max-width: 95%;
         height: auto;
+        max-height: 95%;
+        overflow-y: auto;
         padding: 1 2;
         background: $panel;
         border: solid $primary;

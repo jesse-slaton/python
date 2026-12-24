@@ -49,6 +49,9 @@ async def settle(pilot: Pilot[None]) -> None:
 async def press(pilot: Pilot[None], action: str) -> None:
     """Press an action's button and wait until the work is done."""
     pilot.app.query_one(BUTTONS[action], Button).press()
+    await pilot.pause()
+    if isinstance(pilot.app.screen, ChoiceScreen):
+        await pilot.click("#uninstall")
     await settle(pilot)
 
 
