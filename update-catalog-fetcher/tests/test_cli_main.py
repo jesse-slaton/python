@@ -110,7 +110,16 @@ def test_no_match(session, monkeypatch, tmp_path, capsys):
     assert "Architecture: x64" in out
 
 
-def test_the_requested_kb_is_used_when_the_title_has_none(session, monkeypatch, tmp_path):
+def test_an_update_that_names_no_kb_anywhere_is_refused(session, monkeypatch, tmp_path, capsys):
+    session.search.text = results_page(row("id", "Update for x64"))
+    other = URL.format(ext=".msu").replace("kb5034441", "kb50344410")
+    session.post.return_value.text = f"url = '{other}';"
+    assert run(monkeypatch, tmp_path) == 1
+    assert "neither the title nor the file names KB5034441" in capsys.readouterr().out
+    assert list((tmp_path / "KB5034441").iterdir()) == []
+
+
+def test_the_file_confirms_the_kb_when_the_title_has_none(session, monkeypatch, tmp_path):
     session.search.text = results_page(row("id", "Update for x64"))
     assert run(monkeypatch, tmp_path) == 0
     package = tmp_path / "KB5034441"

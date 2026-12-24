@@ -1,6 +1,7 @@
 """Command-line interface for update-catalog-fetcher."""
 
 import argparse
+import re
 import sys
 import traceback
 from pathlib import Path
@@ -162,13 +163,22 @@ def _download(
     """Download the update into package_dir.
 
     Returns:
-        The file name, or None when the catalog gives no download URL
+        The file name, or None when the catalog gives no download URL or the
+        update cannot be tied to the requested KB
     """
     print("\nRetrieving download URL...")
     download_url = client.get_download_url(update.update_id)
     if not download_url:
         print("Error: Could not retrieve download URL")
         return None
+
+    if update.kb is None:
+        # The install check and the remove script look for this KB, so it must be the
+        # update's own. The search does not promise that, but the file's name shows it.
+        if re.search(rf"kb{kb_safe}(?!\d)", download_url.lower()) is None:
+            print(f"Error: neither the title nor the file names KB{kb_safe}: {download_url}")
+            return None
+        update.kb = f"KB{kb_safe}"
 
     update.download_url = download_url
     print(f"Download URL: {download_url}")
@@ -276,10 +286,6 @@ def _run(args: argparse.Namespace) -> int:
     print(f"\nSelected: {selected_update.title}")
 
     kb_safe = args.kb.upper().replace("KB", "")
-    if selected_update.kb is None:
-        # The install check and the remove script need a KB to look for
-        selected_update.kb = f"KB{kb_safe}"
-        print(f"The title names no KB; using the requested {selected_update.kb}")
     package_dir = args.output / f"KB{kb_safe}"
     package_dir.mkdir(parents=True, exist_ok=True)
     print(f"\nOutput directory: {package_dir}")
