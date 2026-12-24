@@ -7,12 +7,15 @@ from pathlib import Path
 
 from .models import TaniumDeployMetadata, WindowsUpdate, validate_kb
 
+DEFAULT_SIZE_MB = 100  # used when the catalog's size text cannot be read
+_MB_PER_UNIT = {"KB": 1 / 1024, "MB": 1, "GB": 1024, "TB": 1024 * 1024}
+
 
 class MetadataGenerator:
     """Generates Tanium Deploy package metadata."""
 
     @staticmethod
-    def generate_metadata(  # noqa: PLR0913, PLR0917  public constructor signature; changing it alters the API
+    def generate_metadata(  # noqa: PLR0913, PLR0917  public API: keyword-only OS fields would break positional callers
         update: WindowsUpdate,
         install_script: str,
         remove_script: str,
@@ -104,38 +107,25 @@ class MetadataGenerator:
         )
 
     @staticmethod
-    def _parse_size_to_mb(size_str: str) -> int:  # noqa: PLR0911  early-return validation ladder; refactor deferred to burn-down
+    def _parse_size_to_mb(size_str: str) -> int:
         """Parse size string to megabytes.
 
         Args:
             size_str: Size string (e.g., '100 MB', '1.5 GB', '500 KB')
 
         Returns:
-            Size in megabytes
+            Size in whole megabytes, at least 1; DEFAULT_SIZE_MB when unreadable
         """
+        # ASCII: with IGNORECASE alone, [K] also matches the Kelvin sign.
+        text = size_str.replace(",", "").strip()
+        match = re.match(r"([\d.]+)\s*([KMGT]B)", text, re.IGNORECASE | re.ASCII)
+        if not match:
+            return DEFAULT_SIZE_MB
         try:
-            # Remove commas and split
-            size_str = size_str.replace(",", "").strip()
-            match = re.match(r"([\d.]+)\s*([KMGT]?B)", size_str, re.IGNORECASE)
-
-            if not match:
-                return 100  # Default
-
             value = float(match.group(1))
-            unit = match.group(2).upper()
-
-            # Convert to MB
-            if unit == "KB":
-                return max(int(value / 1024), 1)
-            if unit == "MB":
-                return max(int(value), 1)
-            if unit == "GB":
-                return max(int(value * 1024), 1)
-            if unit == "TB":
-                return max(int(value * 1024 * 1024), 1)
-            return 100  # Default
-        except (ValueError, AttributeError):
-            return 100  # Default
+        except ValueError:  # several dots, e.g. "1.2.3 MB"
+            return DEFAULT_SIZE_MB
+        return max(int(value * _MB_PER_UNIT[match.group(2).upper()]), 1)
 
     @staticmethod
     def _generate_product_name(update: WindowsUpdate) -> str:
@@ -177,9 +167,7 @@ class MetadataGenerator:
 
         # WQL query to check if KB is installed
         # Uses Win32_QuickFixEngineering WMI class
-        wql_query = f'SELECT HotFixID FROM Win32_QuickFixEngineering WHERE HotFixID="KB{kb_number}"'  # noqa: S608  # nosec B608  kb validated by validate_kb() (optional KB prefix + digits)
-
-        return wql_query  # noqa: RET504  named variable documents the WQL result; no refactor in baseline
+        return f'SELECT HotFixID FROM Win32_QuickFixEngineering WHERE HotFixID="KB{kb_number}"'  # noqa: S608  # nosec B608  kb validated by validate_kb() (optional KB prefix + digits)
 
     @staticmethod
     def save_metadata(metadata: TaniumDeployMetadata, output_path: Path) -> Path:
@@ -194,7 +182,7 @@ class MetadataGenerator:
         """
         output_path.parent.mkdir(parents=True, exist_ok=True)
 
-        with open(output_path, "w", encoding="utf-8") as f:  # noqa: PTH123  open() is fine here; Path migration is a refactor deferred to burn-down
+        with output_path.open("w", encoding="utf-8") as f:
             json.dump(metadata.to_dict(), f, indent=2)
 
         return output_path

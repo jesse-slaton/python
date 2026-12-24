@@ -2,10 +2,12 @@
 
 import argparse
 import sys
+import traceback
 from pathlib import Path
 
 from .catalog_client import UpdateCatalogClient
 from .metadata_generator import MetadataGenerator
+from .models import WindowsUpdate
 from .script_generator import PowerShellScriptGenerator
 
 
@@ -114,182 +116,180 @@ Examples:
     return parser
 
 
-def main() -> int:  # noqa: PLR0911, PLR0912, PLR0915  CLI entry point; splitting main() is a refactor deferred to burn-down
-    """Main CLI entry point."""
-    parser = build_parser()
-    args = parser.parse_args()
+def _print_no_updates(args: argparse.Namespace) -> None:
+    """Report that the search matched nothing, with the filters used."""
+    print(f"Error: No updates found for KB {args.kb}")
+    if args.os:
+        print(f"  OS Filter: {args.os}")
+    if args.arch:
+        print(f"  Architecture: {args.arch}")
 
-    try:
-        # Initialize client
-        print(f"Searching for {args.kb}...")
-        client = UpdateCatalogClient()
 
-        # Search for updates
-        updates = list(
-            client.search(
-                kb=args.kb,
-                os_filter=args.os,
-                arch_filter=args.arch,
-            )
-        )
+def _print_updates(updates: list[WindowsUpdate]) -> None:
+    """List the matching updates with the index --select takes."""
+    print(f"\nFound {len(updates)} update(s):")
+    for i, update in enumerate(updates):
+        print(f"\n[{i}] {update.title}")
+        print(f"    KB: {update.kb}")
+        print(f"    Products: {update.products}")
+        print(f"    Architecture: {update.architecture or 'Unknown'}")
+        print(f"    Size: {update.size}")
+        print(f"    Date: {update.last_updated.strftime('%Y-%m-%d')}")
 
-        if not updates:
-            print(f"Error: No updates found for KB {args.kb}")
-            if args.os:
-                print(f"  OS Filter: {args.os}")
-            if args.arch:
-                print(f"  Architecture: {args.arch}")
-            return 1
 
-        print(f"\nFound {len(updates)} update(s):")
-        for i, update in enumerate(updates):
-            print(f"\n[{i}] {update.title}")
-            print(f"    KB: {update.kb}")
-            print(f"    Products: {update.products}")
-            print(f"    Architecture: {update.architecture or 'Unknown'}")
-            print(f"    Size: {update.size}")
-            print(f"    Date: {update.last_updated.strftime('%Y-%m-%d')}")
+def _file_extension(download_url: str) -> str:
+    """Return the package file extension named in the URL, or .bin."""
+    url_lower = download_url.lower()
+    return next((ext for ext in (".msu", ".cab", ".exe") if ext in url_lower), ".bin")
 
-        if args.list_only:
-            return 0
 
-        # Select update
-        if args.select >= len(updates):
-            print(f"\nError: Invalid selection {args.select}. Only {len(updates)} update(s) found.")
-            return 1
+def _download(
+    client: UpdateCatalogClient,
+    update: WindowsUpdate,
+    args: argparse.Namespace,
+    package_dir: Path,
+    kb_safe: str,
+) -> str | None:
+    """Download the update into package_dir.
 
-        selected_update = updates[args.select]
-        print(f"\nSelected: {selected_update.title}")
+    Returns:
+        The file name, or None when the catalog gives no download URL
+    """
+    print("\nRetrieving download URL...")
+    download_url = client.get_download_url(update.update_id)
+    if not download_url:
+        print("Error: Could not retrieve download URL")
+        return None
 
-        # Create output directory
-        kb_safe = args.kb.upper().replace("KB", "")
-        package_dir = args.output / f"KB{kb_safe}"
-        package_dir.mkdir(parents=True, exist_ok=True)
+    update.download_url = download_url
+    print(f"Download URL: {download_url}")
 
-        print(f"\nOutput directory: {package_dir}")
+    file_ext = _file_extension(download_url)
+    file_name = f"{args.os or 'windows'}-KB{kb_safe}-{args.arch}{file_ext}"
+    file_name = file_name.replace(" ", "-").lower()
 
-        # Get download URL
-        print("\nRetrieving download URL...")
-        download_url = client.get_download_url(selected_update.update_id)
+    print(f"\nDownloading to: {file_name}")
+    client.download_update(
+        update, str(package_dir / file_name), progress_callback=progress_callback
+    )
+    print("\nDownload complete!")
+    return file_name
 
-        if not download_url:
-            print("Error: Could not retrieve download URL")
-            return 1
 
-        selected_update.download_url = download_url
-        print(f"Download URL: {download_url}")
+def _write_package_files(
+    update: WindowsUpdate,
+    args: argparse.Namespace,
+    package_dir: Path,
+    kb_safe: str,
+    update_file_name: str,
+) -> None:
+    """Write the install and remove scripts, the metadata and the README."""
+    quiet = not args.verbose
+    no_restart = not args.allow_restart
 
-        # Determine file extension from URL
-        url_lower = download_url.lower()
-        if ".msu" in url_lower:
-            file_ext = ".msu"
-        elif ".cab" in url_lower:
-            file_ext = ".cab"
-        elif ".exe" in url_lower:
-            file_ext = ".exe"
-        else:
-            file_ext = ".bin"
+    print("\nGenerating install script...")
+    install_script_name = f"Install-KB{kb_safe}.ps1"
+    install_script = PowerShellScriptGenerator.generate_install_script(
+        update, update_file_name, quiet=quiet, no_restart=no_restart
+    )
+    PowerShellScriptGenerator.save_script(install_script, package_dir / install_script_name)
+    print(f"Created: {install_script_name}")
 
-        # Download update
-        update_file_name = f"{args.os or 'windows'}-KB{kb_safe}-{args.arch}{file_ext}".replace(
-            " ", "-"
-        ).lower()
-        update_file_path = package_dir / update_file_name
+    print("Generating remove script...")
+    remove_script_name = f"Remove-KB{kb_safe}.ps1"
+    remove_script = PowerShellScriptGenerator.generate_remove_script(
+        update, quiet=quiet, no_restart=no_restart
+    )
+    PowerShellScriptGenerator.save_script(remove_script, package_dir / remove_script_name)
+    print(f"Created: {remove_script_name}")
 
-        print(f"\nDownloading to: {update_file_name}")
-        client.download_update(
-            selected_update,
-            str(update_file_path),
-            progress_callback=progress_callback,
-        )
-        print("\nDownload complete!")
+    print("Generating Tanium Deploy metadata...")
+    metadata_file_name = "tanium-deploy-metadata.json"
+    metadata = MetadataGenerator.generate_metadata(
+        update,
+        install_script_name,
+        remove_script_name,
+        update_file_name,
+        os_edition_id=args.os_edition_id,
+        os_product_name=args.os_product_name,
+        os_build=args.os_build,
+    )
+    MetadataGenerator.save_metadata(metadata, package_dir / metadata_file_name)
+    print(f"Created: {metadata_file_name}")
 
-        # Generate install script
-        print("\nGenerating install script...")
-        install_script_name = f"Install-KB{kb_safe}.ps1"
-        install_script = PowerShellScriptGenerator.generate_install_script(
-            selected_update,
-            update_file_name,
-            quiet=not args.verbose,
-            no_restart=not args.allow_restart,
-        )
-        PowerShellScriptGenerator.save_script(
-            install_script,
-            package_dir / install_script_name,
-        )
-        print(f"Created: {install_script_name}")
+    print("Generating README...")
+    readme_content = MetadataGenerator.generate_readme(
+        update, update_file_name, install_script_name, remove_script_name, metadata_file_name
+    )
+    with (package_dir / "README.md").open("w", encoding="utf-8") as f:
+        f.write(readme_content)
+    print("Created: README.md")
 
-        # Generate remove script
-        print("Generating remove script...")
-        remove_script_name = f"Remove-KB{kb_safe}.ps1"
-        remove_script = PowerShellScriptGenerator.generate_remove_script(
-            selected_update,
-            quiet=not args.verbose,
-            no_restart=not args.allow_restart,
-        )
-        PowerShellScriptGenerator.save_script(
-            remove_script,
-            package_dir / remove_script_name,
-        )
-        print(f"Created: {remove_script_name}")
 
-        # Generate metadata
-        print("Generating Tanium Deploy metadata...")
-        metadata_file_name = "tanium-deploy-metadata.json"
-        metadata = MetadataGenerator.generate_metadata(
-            selected_update,
-            install_script_name,
-            remove_script_name,
-            update_file_name,
-            os_edition_id=args.os_edition_id,
-            os_product_name=args.os_product_name,
-            os_build=args.os_build,
-        )
-        MetadataGenerator.save_metadata(
-            metadata,
-            package_dir / metadata_file_name,
-        )
-        print(f"Created: {metadata_file_name}")
+def _print_summary(package_dir: Path) -> None:
+    """Print the finished package's contents and the next steps."""
+    print(f"\n{'=' * 60}")
+    print("Package created successfully!")
+    print(f"Location: {package_dir}")
+    print(f"{'=' * 60}")
+    print("\nPackage contents:")
+    for item in sorted(package_dir.iterdir()):
+        size = item.stat().st_size
+        size_str = f"{size:,} bytes" if size < 1024 * 1024 else f"{size / (1024 * 1024):.1f} MB"
+        print(f"  - {item.name} ({size_str})")
 
-        # Generate README
-        print("Generating README...")
-        readme_content = MetadataGenerator.generate_readme(
-            selected_update,
-            update_file_name,
-            install_script_name,
-            remove_script_name,
-            metadata_file_name,
-        )
-        readme_path = package_dir / "README.md"
-        with open(readme_path, "w", encoding="utf-8") as f:  # noqa: PTH123  open() is fine here; Path migration is a refactor deferred to burn-down
-            f.write(readme_content)
-        print("Created: README.md")
+    print("\nNext steps:")
+    print("1. Review the generated scripts and metadata")
+    print("2. Upload the entire package directory to Tanium Deploy")
+    print("3. Configure install/remove operations using the generated scripts")
+    print("4. Import metadata from tanium-deploy-metadata.json")
 
-        print(f"\n{'=' * 60}")
-        print("Package created successfully!")
-        print(f"Location: {package_dir}")
-        print(f"{'=' * 60}")
-        print("\nPackage contents:")
-        for item in sorted(package_dir.iterdir()):
-            size = item.stat().st_size
-            size_str = f"{size:,} bytes" if size < 1024 * 1024 else f"{size / (1024 * 1024):.1f} MB"
-            print(f"  - {item.name} ({size_str})")
 
-        print("\nNext steps:")
-        print("1. Review the generated scripts and metadata")
-        print("2. Upload the entire package directory to Tanium Deploy")
-        print("3. Configure install/remove operations using the generated scripts")
-        print("4. Import metadata from tanium-deploy-metadata.json")
+def _run(args: argparse.Namespace) -> int:
+    """Search, then list or package the selected update; return the exit code."""
+    print(f"Searching for {args.kb}...")
+    client = UpdateCatalogClient()
+    updates = list(client.search(kb=args.kb, os_filter=args.os, arch_filter=args.arch))
 
+    if not updates:
+        _print_no_updates(args)
+        return 1
+
+    _print_updates(updates)
+    if args.list_only:
         return 0
 
+    if args.select >= len(updates):
+        print(f"\nError: Invalid selection {args.select}. Only {len(updates)} update(s) found.")
+        return 1
+
+    selected_update = updates[args.select]
+    print(f"\nSelected: {selected_update.title}")
+
+    kb_safe = args.kb.upper().replace("KB", "")
+    package_dir = args.output / f"KB{kb_safe}"
+    package_dir.mkdir(parents=True, exist_ok=True)
+    print(f"\nOutput directory: {package_dir}")
+
+    update_file_name = _download(client, selected_update, args, package_dir, kb_safe)
+    if update_file_name is None:
+        return 1
+
+    _write_package_files(selected_update, args, package_dir, kb_safe, update_file_name)
+    _print_summary(package_dir)
+    return 0
+
+
+def main() -> int:
+    """Main CLI entry point."""
+    args = build_parser().parse_args()
+    try:
+        return _run(args)
     except KeyboardInterrupt:
         print("\n\nOperation cancelled by user")
         return 130
     except Exception as e:
         print(f"\nError: {e}", file=sys.stderr)
-        import traceback  # noqa: PLC0415  deferred import limits traceback import to the error path
-
         traceback.print_exc()
         return 1
 
