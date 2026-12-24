@@ -1,11 +1,11 @@
 """Tanium Deploy package metadata generator."""
 
-import json
 import re
 from datetime import datetime
-from pathlib import Path
 
-from .models import TaniumDeployMetadata, WindowsUpdate, validate_kb
+from tanium_common.metadata import TaniumDeployMetadata, save_metadata
+
+from .models import WindowsUpdate, validate_kb
 
 DEFAULT_SIZE_MB = 100  # used when the catalog's size text cannot be read
 _MB_PER_UNIT = {"KB": 1 / 1024, "MB": 1, "GB": 1024, "TB": 1024 * 1024}
@@ -172,23 +172,8 @@ class MetadataGenerator:
         # Uses Win32_QuickFixEngineering WMI class
         return f"SELECT HotFixID FROM Win32_QuickFixEngineering WHERE {condition}"  # noqa: S608  # nosec B608  kb validated by validate_kb() (optional KB prefix + digits)
 
-    @staticmethod
-    def save_metadata(metadata: TaniumDeployMetadata, output_path: Path) -> Path:
-        """Save metadata to JSON file.
-
-        Args:
-            metadata: The TaniumDeployMetadata object
-            output_path: Path to save the JSON file
-
-        Returns:
-            Path to the saved file
-        """
-        output_path.parent.mkdir(parents=True, exist_ok=True)
-
-        with output_path.open("w", encoding="utf-8") as f:
-            json.dump(metadata.to_dict(), f, indent=2)
-
-        return output_path
+    # Part of this class's public interface
+    save_metadata = staticmethod(save_metadata)
 
     @staticmethod
     def generate_readme(

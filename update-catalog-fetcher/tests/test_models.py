@@ -2,7 +2,7 @@
 
 from datetime import datetime
 
-from update_catalog_fetcher.models import TaniumDeployMetadata, WindowsUpdate
+from update_catalog_fetcher.models import WindowsUpdate
 
 
 class TestWindowsUpdate:
@@ -55,39 +55,3 @@ class TestWindowsUpdate:
         )
 
         assert update.kb_number is None
-
-
-class TestTaniumDeployMetadata:
-    """Tests for TaniumDeployMetadata model."""
-
-    def test_to_dict(self):
-        """Test dictionary conversion."""
-        metadata = TaniumDeployMetadata(
-            vendor="Microsoft",
-            product_name="Test Product",
-            product_version="1.0",
-            architecture="x64",
-            disk_space_mb=100,
-            memory_mb=512,
-            install_command="install.ps1",
-            install_timeout=1800,
-            install_success_codes=[0, 3010],
-            remove_command="remove.ps1",
-            remove_timeout=1200,
-            remove_success_codes=[0, 3010],
-            os_edition_id="Professional",
-            os_product_name="Windows 10 Pro",
-            os_build="19045",
-            install_requirements='Registry Path exists "HKLM:\\\\Software\\\\Test"',
-            install_verification='SELECT * FROM Win32_QuickFixEngineering WHERE HotFixID="KB123"',
-        )
-
-        result = metadata.to_dict()
-
-        assert result["vendor"] == "Microsoft"
-        assert result["productName"] == "Test Product"
-        assert result["architecture"] == "x64"
-        assert result["installOperation"]["command"] == "install.ps1"
-        assert result["installOperation"]["successCodes"] == [0, 3010]
-        assert result["osRequirements"]["editionId"] == "Professional"
-        assert result["requirements"] == 'Registry Path exists "HKLM:\\\\Software\\\\Test"'

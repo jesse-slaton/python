@@ -98,10 +98,12 @@ def typecheck(session: nox.Session) -> None:
 
 @nox.session(python=TEST_PYTHONS)
 def tests(session: nox.Session) -> None:
-    """Both pytest suites. Pytest exits 5 on zero collected tests, which fails."""
+    """Every pytest suite. Pytest exits 5 on zero collected tests, which fails."""
     install(session, lock("test"))
-    with session.chdir("update-catalog-fetcher"):
-        session.run("python", "-m", "pytest")
+    # Every project with tests of its own, so that a new one is never left out.
+    for project in sorted({path.parent.parent for path in Path().glob("*/tests/test_*.py")}):
+        with session.chdir(project):
+            session.run("python", "-m", "pytest")
     # Coverage is not meaningful for the repo-level tests, so clear the root addopts.
     session.run("python", "-m", "pytest", "tests", "-o", "addopts=")
 

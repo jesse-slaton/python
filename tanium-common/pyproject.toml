@@ -17,3 +17,11 @@ packages = ["tanium_common"]
 [tool.ruff]
 extend = "../pyproject.toml"
 target-version = "py312"
+
+[tool.coverage.run]
+# Read when pytest runs from this folder (the root pyproject.toml is not).
+omit = ["tests/*"]
+
+[tool.coverage.report]
+# Never lower it to pass a build. To run part of the suite, add --no-cov.
+fail_under = 98
