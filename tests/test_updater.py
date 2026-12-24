@@ -100,21 +100,39 @@ def test_a_failed_check_is_not_up_to_date(
     assert "latest version" not in out
 
 
-def test_an_interrupted_swap_restores_the_executable(
-    executable: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("interrupted_rename", [1, 2])
+@pytest.mark.parametrize("completed", [True, False], ids=["after it", "before it"])
+def test_an_interrupted_swap_leaves_an_executable(
+    executable: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    interrupted_rename: int,
+    completed: bool,
 ) -> None:
     replace = Path.replace
+    calls = []
 
     def interrupt(source: Path, target: Path) -> Path:
-        if source.suffix == ".new":
-            raise KeyboardInterrupt
-        return replace(source, target)
+        calls.append(source)
+        if len(calls) != interrupted_rename:
+            return replace(source, target)
+        if completed:
+            replace(source, target)
+        raise KeyboardInterrupt
 
     (tmp_path / "new.exe").write_bytes(NEW)
     monkeypatch.setattr(Path, "replace", interrupt)
     with pytest.raises(KeyboardInterrupt):
         Updater.apply_update(tmp_path / "new.exe")
-    assert executable.read_bytes() == b"old executable"
+    swapped = interrupted_rename == 2 and completed
+    assert executable.read_bytes() == (NEW if swapped else b"old executable")
+
+
+def test_a_copy_that_starts_mid_update_keeps_the_backup(executable: Path) -> None:
+    old = executable.with_suffix(".exe.old")
+    executable.replace(old)
+    Updater.remove_old_executable()
+    assert old.read_bytes() == b"old executable"
 
 
 @pytest.mark.parametrize("restorable", [True, False])

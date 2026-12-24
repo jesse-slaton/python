@@ -98,8 +98,12 @@ class Updater:
 
     @staticmethod
     def remove_old_executable() -> None:
-        """Delete what an earlier update left; it could not delete itself while running."""
-        if getattr(sys, "frozen", False):
+        """Delete what an earlier update left; it could not delete itself while running.
+
+        Not while the normal path is empty: then another copy is in the middle of an
+        update and may still need the old executable back.
+        """
+        if getattr(sys, "frozen", False) and Path(sys.executable).exists():
             with contextlib.suppress(OSError):
                 Updater._old_executable().unlink(missing_ok=True)
 
@@ -128,11 +132,12 @@ class Updater:
         staged_exe = current_exe.with_suffix(f".exe.{os.getpid()}.new")
         try:
             shutil.copy2(new_exe_path, staged_exe)
-            current_exe.replace(old_exe)
             try:
+                current_exe.replace(old_exe)
                 staged_exe.replace(current_exe)
             except BaseException:  # Ctrl+C too: the normal path must not stay empty
-                old_exe.replace(current_exe)
+                if not current_exe.exists():
+                    old_exe.replace(current_exe)
                 raise
         except OSError as e:
             print(f"Error applying update: {e}")
