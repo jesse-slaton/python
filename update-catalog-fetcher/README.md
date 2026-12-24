@@ -198,6 +198,10 @@ Run tests:
 pytest
 ```
 
+The suite fails below the coverage floor in `pyproject.toml`; add `--no-cov` to
+run only part of it. `tests/test_properties.py` holds Hypothesis property tests
+for the code that handles catalog text.
+
 Code quality checks:
 
 ```bash
