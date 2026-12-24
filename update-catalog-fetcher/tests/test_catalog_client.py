@@ -174,6 +174,17 @@ def test_download_looks_up_a_missing_url(tmp_path: Path) -> None:
     assert update.download_url.endswith("_abc123.msu")
 
 
+def test_a_redirected_download_is_refused(tmp_path: Path) -> None:
+    [update] = search_client({}).search(query="q")
+    client = make_client(DIALOG_HTML)
+    response = mock.Mock(status_code=302, headers={"location": "http://www.windowsupdate.com/a"})
+    client.session.get.return_value = response  # type: ignore[attr-defined]
+    with pytest.raises(ValueError, match="The download was redirected: https://"):
+        client.download_update(update, str(tmp_path / "update.msu"))
+    assert client.session.get.call_args.kwargs["allow_redirects"] is False  # type: ignore[attr-defined]
+    assert list(tmp_path.iterdir()) == []
+
+
 def test_download_without_a_url_writes_nothing(tmp_path: Path) -> None:
     [update] = search_client({}).search(query="q")
     with pytest.raises(ValueError, match="No download URL found for update id-1"):

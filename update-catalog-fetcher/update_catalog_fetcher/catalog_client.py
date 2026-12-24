@@ -259,8 +259,11 @@ class UpdateCatalogClient:
             raise ValueError(f"No download URL found for update {update.update_id}")
 
         # Download the file
-        response = self.session.get(update.download_url, stream=True)
+        # The catalog's links answer directly. A redirect could lead away from HTTPS.
+        response = self.session.get(update.download_url, stream=True, allow_redirects=False)
         response.raise_for_status()
+        if response.status_code in range(300, 400):
+            raise ValueError(f"The download was redirected: {update.download_url}")
 
         total_size = int(response.headers.get("content-length", 0))
         downloaded = 0
