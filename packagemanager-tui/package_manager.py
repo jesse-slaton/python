@@ -4,6 +4,15 @@ import asyncio
 from dataclasses import dataclass
 from enum import Enum
 
+# winget prints whitespace-aligned columns, so rows are split into words and
+# read by position. Minimum words for a row to be read as a package:
+MIN_SEARCH_COLUMNS = 3
+MIN_INSTALLED_COLUMNS = 2
+MIN_UPGRADE_COLUMNS = 4
+# Minimum words for these fields to be read from a row:
+VERSION_COLUMNS = 3
+SOURCE_COLUMNS = 4
+
 
 class PackageSource(Enum):
     """Package source types."""
@@ -86,18 +95,13 @@ class WingetManager:
 
             # Parse line - format: Name  Id  Version  Source
             parts = line.split()
-            if len(parts) >= 3:
-                # Find the last two parts (version and source)
-                source = parts[-1] if len(parts) >= 4 else "winget"
-                version = parts[-2] if len(parts) >= 3 else "Unknown"
-
-                # Everything before version is the ID
-                # Find where version starts by checking from the end
-                line_parts = line.split()
-                version_index = -2 if len(line_parts) >= 4 else -1  # noqa: F841  dead assignment; deleting it is a code change deferred to burn-down
+            if len(parts) >= MIN_SEARCH_COLUMNS:
+                has_source = len(parts) >= SOURCE_COLUMNS
+                source = parts[-1] if has_source else "winget"
+                version = parts[-2]
 
                 # Get ID (usually second to last or third to last segment)
-                pkg_id = parts[-3] if len(parts) >= 4 else parts[0]
+                pkg_id = parts[-3] if has_source else parts[0]
 
                 # Name is everything before the ID
                 name_end = line.find(pkg_id)
@@ -134,16 +138,15 @@ class WingetManager:
 
             # Parse line similar to search
             parts = line.split()
-            if len(parts) >= 2:
-                source = parts[-1] if len(parts) >= 4 else "winget"
-                version = parts[-2] if len(parts) >= 3 else "Unknown"
-                available = parts[-3] if len(parts) >= 4 and parts[-3] != parts[-2] else None
-
-                # Get package ID
-                if len(parts) >= 4:  # noqa: SIM108  explicit if/else is clearer than the nested ternary; no refactor in baseline
+            if len(parts) >= MIN_INSTALLED_COLUMNS:
+                source = "winget"
+                version = parts[-2] if len(parts) >= VERSION_COLUMNS else "Unknown"
+                available = None
+                pkg_id = parts[0]
+                if len(parts) >= SOURCE_COLUMNS:
+                    source = parts[-1]
+                    available = parts[-3] if parts[-3] != version else None
                     pkg_id = parts[-4] if available else parts[-3]
-                else:
-                    pkg_id = parts[0]
 
                 # Get name
                 name_end = line.find(pkg_id)
@@ -190,7 +193,7 @@ class WingetManager:
 
             # Parse line - format: Name  Id  Version  Available  Source
             parts = line.split()
-            if len(parts) >= 4:
+            if len(parts) >= MIN_UPGRADE_COLUMNS:
                 source = parts[-1]
                 available_version = parts[-2]
                 current_version = parts[-3]
