@@ -3,11 +3,16 @@
 import re
 from collections.abc import Callable, Iterator
 from datetime import datetime
+from pathlib import Path
 
 import requests
 from bs4 import BeautifulSoup
 
 from .models import WindowsUpdate
+
+# Cells a result row needs to be parsed: checkbox, title, products,
+# classification, date, version and size. Shorter rows are headers or notices.
+MIN_RESULT_CELLS = 7
 
 
 class UpdateCatalogClient:
@@ -65,7 +70,7 @@ class UpdateCatalogClient:
         # Parse each row
         for row in results_table.find_all("tr"):
             cells = row.find_all("td")
-            if len(cells) < 6:  # noqa: PLR2004  minimum cell count of a catalog result row; named constant is a refactor deferred to burn-down
+            if len(cells) < MIN_RESULT_CELLS:
                 continue
 
             # Extract update data
@@ -170,11 +175,12 @@ class UpdateCatalogClient:
         if os_filter and os_filter.lower() not in update.products.lower():
             return False
 
-        if arch_filter and update.architecture:  # noqa: SIM102  nested form kept to preserve existing control flow
-            if arch_filter.lower() != update.architecture.lower():
-                return False
-
-        return True
+        # An update whose title names no architecture matches every filter.
+        return not (
+            arch_filter
+            and update.architecture
+            and arch_filter.lower() != update.architecture.lower()
+        )
 
     def get_download_url(self, update_id: str) -> str | None:
         """Get the download URL for a specific update.
@@ -235,7 +241,7 @@ class UpdateCatalogClient:
         total_size = int(response.headers.get("content-length", 0))
         downloaded = 0
 
-        with open(output_path, "wb") as f:  # noqa: PTH123  open() is fine here; Path migration is a refactor deferred to burn-down
+        with Path(output_path).open("wb") as f:
             for chunk in response.iter_content(chunk_size=8192):
                 if chunk:
                     f.write(chunk)
