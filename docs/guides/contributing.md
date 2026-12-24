@@ -2,7 +2,21 @@
 
 The [development guide](https://github.com/jesse-slaton/python/blob/main/DEVELOPMENT.md)
 has the details of every step. This page is the short path from a clone to a merged
-pull request.
+pull request:
+
+```mermaid
+flowchart TB
+  commit([git commit]) --> precommit["pre-commit hook<br>secrets, spelling, Markdown, workflows, characters"]
+  precommit --> message["commit-msg hook<br>conventional commit, characters"]
+  message --> push([git push])
+  push --> prepush["pre-push hook<br>signatures, then the local gate"]
+  prepush --> pr([Pull request])
+  pr --> required["Required checks<br>Lint, Test, Security, CodeQL"]
+  pr --> other["Other checks<br>Typecheck, Characters, Windows locks, Build site"]
+  required --> review["One approval, all threads resolved"]
+  review --> merge([Squash merge to main])
+  merge --> deploy["Deploy site"]
+```
 
 ## Set up once
 
