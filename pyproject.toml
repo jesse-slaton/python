@@ -133,8 +133,8 @@ module = "tests.*"
 disallow_untyped_defs = false
 
 [[tool.mypy.overrides]]
-# The typecheck lock does not install pytest (tests run from the test lock).
-module = "pytest"
+# The typecheck lock does not install the test tools (tests run from the test lock).
+module = ["pytest", "hypothesis"]
 ignore_missing_imports = true
 
 [tool.bandit]

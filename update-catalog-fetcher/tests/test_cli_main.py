@@ -110,6 +110,42 @@ def test_no_match(session, monkeypatch, tmp_path, capsys):
     assert "Architecture: x64" in out
 
 
+@pytest.mark.parametrize(
+    "path",
+    [
+        "d/windows10.0-kb50344410-x64.msu",
+        "d/windows10.0-kb5034441%30-x64.msu",
+        "kb5034441/other.msu",
+        "d/other.msu?name=kb5034441",
+    ],
+    ids=["longer number", "encoded digit", "folder", "query"],
+)
+def test_an_update_that_names_no_kb_is_refused(session, monkeypatch, tmp_path, capsys, path):
+    session.search.text = results_page(row("id", "Update for x64"))
+    host = "https://catalog.s.download.windowsupdate.com"
+    session.post.return_value.text = f"url = '{host}/{path}';"
+    assert run(monkeypatch, tmp_path) == 1
+    assert "neither the title nor the file names KB5034441" in capsys.readouterr().out
+    assert list((tmp_path / "KB5034441").iterdir()) == []
+
+
+def test_an_update_with_another_kb_is_refused(session, monkeypatch, tmp_path, capsys):
+    session.search.text = results_page(row("id", "2024-01 Update for x64 (KB5034275)"))
+    assert run(monkeypatch, tmp_path) == 1
+    assert "run again with --kb KB5034275" in capsys.readouterr().out
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_the_file_confirms_the_kb_when_the_title_has_none(session, monkeypatch, tmp_path):
+    session.search.text = results_page(row("id", "Update for x64"))
+    assert run(monkeypatch, tmp_path) == 0
+    package = tmp_path / "KB5034441"
+    metadata = json.loads((package / "tanium-deploy-metadata.json").read_text(encoding="utf-8"))
+    assert 'HotFixID="KB5034441"' in metadata["installVerification"]
+    remove = (package / "Remove-KB5034441.ps1").read_text(encoding="utf-8-sig")
+    assert '$KBNumber = "5034441"' in remove
+
+
 def test_no_download_url(session, monkeypatch, tmp_path, capsys):
     session.post.return_value.text = "nothing"
     assert run(monkeypatch, tmp_path) == 1

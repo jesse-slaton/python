@@ -122,10 +122,10 @@ class MetadataGenerator:
         if not match:
             return DEFAULT_SIZE_MB
         try:
-            value = float(match.group(1))
-        except ValueError:  # several dots, e.g. "1.2.3 MB"
+            size_mb = int(float(match.group(1)) * _MB_PER_UNIT[match.group(2).upper()])
+        except (ValueError, OverflowError):  # "1.2.3 MB", or too large for a float
             return DEFAULT_SIZE_MB
-        return max(int(value * _MB_PER_UNIT[match.group(2).upper()]), 1)
+        return max(size_mb, 1)
 
     @staticmethod
     def _generate_product_name(update: WindowsUpdate) -> str:
