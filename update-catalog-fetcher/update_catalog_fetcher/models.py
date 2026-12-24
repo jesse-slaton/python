@@ -77,6 +77,15 @@ class WindowsUpdate:
     required_files: list[str] = field(default_factory=list)
     alternative_files: list[str] = field(default_factory=list)
     package_mb: int = 0  # size of all downloaded files; 0 before the download
+    # KB numbers in the file names when each file is for other computers. Windows can
+    # record such an update under its file's KB and not under the title's.
+    file_kb_numbers: list[str] = field(default_factory=list)
+
+    @property
+    def kb_numbers(self) -> list[str]:
+        """Every KB number Windows may record this update under, its own first."""
+        own = [self.kb_number] if self.kb_number else []
+        return list(dict.fromkeys([*own, *self.file_kb_numbers]))
 
     @property
     def kb_number(self) -> str | None:

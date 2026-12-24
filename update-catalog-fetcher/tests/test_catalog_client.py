@@ -93,8 +93,9 @@ def test_only_the_file_name_is_matched() -> None:
         "https://x.test/a-kb12%30.msu",
         "https://x.test/a-KB12.msu",
     ]
-    files = [CatalogFile(url) for url in urls]
-    assert UpdateCatalogClient.choose_file(files, "12") == files[2]
+    files = UpdateCatalogClient.sort_files([CatalogFile(url) for url in urls], "12")
+    assert files is not None
+    assert files.main.url == urls[2]
 
 
 def test_an_update_without_files() -> None:

@@ -197,6 +197,9 @@ def _download(
     main_name = main_name.replace(" ", "-").lower()
     update.required_files = [file.name for file in files.required]
     update.alternative_files = [file.name for file in files.alternatives]
+    if files.alternatives:
+        joined = " ".join(file.name for file in (main, *files.alternatives))
+        update.file_kb_numbers = re.findall(r"kb([0-9]+)", joined)
 
     size = 0
     names = [*update.required_files, main_name, *update.alternative_files]

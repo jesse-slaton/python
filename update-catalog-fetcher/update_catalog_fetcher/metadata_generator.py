@@ -165,11 +165,11 @@ class MetadataGenerator:
             return ""
 
         validate_kb(update.kb)
-        kb_number = update.kb_number or update.kb.replace("KB", "")
+        condition = " OR ".join(f'HotFixID="{validate_kb(f"KB{n}")}"' for n in update.kb_numbers)
 
         # WQL query to check if KB is installed
         # Uses Win32_QuickFixEngineering WMI class
-        return f'SELECT HotFixID FROM Win32_QuickFixEngineering WHERE HotFixID="KB{kb_number}"'  # noqa: S608  # nosec B608  kb validated by validate_kb() (optional KB prefix + digits)
+        return f"SELECT HotFixID FROM Win32_QuickFixEngineering WHERE {condition}"  # noqa: S608  # nosec B608  kb validated by validate_kb() (optional KB prefix + digits)
 
     @staticmethod
     def save_metadata(metadata: TaniumDeployMetadata, output_path: Path) -> Path:

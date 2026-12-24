@@ -217,6 +217,61 @@ def test_only_the_update_itself_may_restart_or_show_windows(tmp_path: Path) -> N
 
 
 @needs_powershell
+@pytest.mark.parametrize("main", [5, NOT_APPLICABLE])
+def test_a_pending_restart_is_reported_with_a_failure(tmp_path: Path, main: int) -> None:
+    update = make_update()
+    update.required_files = ["first kb1.msu"]
+    result, _ = run_install(tmp_path, update, {"first kb1.msu": 3010, "main kb2.msu": main})
+    assert result.returncode == 1
+    assert "A restart is pending" in result.stdout
+
+
+@needs_powershell
+def test_only_the_last_file_may_restart(tmp_path: Path) -> None:
+    update = make_update()
+    update.alternative_files = ["other kb2.msu"]
+    codes = {"main kb1.msu": 0, "other kb2.msu": 0}
+    _, calls = run_install(tmp_path, update, codes, no_restart=False)
+    assert calls == [
+        'wusa.exe "main kb1.msu" /quiet /norestart',
+        'wusa.exe "other kb2.msu" /quiet',
+    ]
+
+
+@needs_powershell
+@pytest.mark.parametrize(
+    ("hotfix", "package", "call"),
+    [
+        ("KB5034441", "", "wusa.exe /uninstall /kb:5034441 /quiet /norestart"),
+        ("KB22", "", "wusa.exe /uninstall /kb:22 /quiet /norestart"),
+        ("", "Package_for_KB22~1", "/PackageName:Package_for_KB22~1 /Quiet /NoRestart"),
+        ("", "Package_for_KB222~1", None),
+    ],
+)
+def test_the_remove_script_finds_the_recorded_kb(
+    tmp_path: Path, hotfix: str, package: str, call: str | None
+) -> None:
+    update = make_update()
+    update.file_kb_numbers = ["11", "22"]
+    log = tmp_path / "calls.txt"
+    log.touch()
+    stubs = (
+        f"function Get-HotFix {{ param($Id) if ($Id -eq '{hotfix}') {{ $Id }} }}; "
+        f"function dism {{ $global:LASTEXITCODE = 0; 'Package Identity : {package}' }}; "
+        "function Start-Process { param($FilePath, $ArgumentList, [switch]$Wait, "
+        "[switch]$PassThru, [switch]$NoNewWindow) "
+        f"Add-Content -LiteralPath '{log}' \"$FilePath $ArgumentList\"; "
+        "[pscustomobject]@{ ExitCode = 0 } }"
+    )
+    script = PowerShellScriptGenerator.generate_remove_script(update)
+    result = run_with_stubs(script, tmp_path / "remove.ps1", stubs)
+    assert result.returncode == 0, result.stdout + result.stderr
+    calls = log.read_text().splitlines()
+    assert len(calls) == (0 if call is None else 1)
+    assert call is None or calls[0].endswith(call)
+
+
+@needs_powershell
 @pytest.mark.parametrize(
     ("main", "other", "script_exit"),
     [

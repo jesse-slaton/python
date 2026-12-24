@@ -98,7 +98,9 @@ The catalog lists several files for some updates. The package holds all of them:
   in that order, always quietly and without a restart. It goes on when one is
   already installed or does not apply to the computer.
 - **Files for different computers**, such as one for each .NET Framework version. The
-  install script tries each, and at least one must apply.
+  install script tries each, and at least one must apply. Windows can record such an
+  update under the KB in the file's name, so the install check and the remove script
+  look for all of the KBs.
 
 The remove script removes only the requested update. Any other file is left out,
 with a warning. Copy the package to the computer before you install it: on some

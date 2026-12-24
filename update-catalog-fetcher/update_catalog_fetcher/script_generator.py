@@ -130,6 +130,8 @@ function Install-UpdateFile {{
     return $Process.ExitCode
 }}
 
+$RestartNeeded = $false
+
 try {{
     Write-Host "Installing {update.kb or "update"}..."
 
@@ -137,7 +139,6 @@ try {{
     $SuccessCodes = @(0, 3010, 2359302)
     # The file is for another version of Windows or of the updated product
     $NotApplicable = -2145124329
-    $RestartNeeded = $false
 
     # Updates this one depends on, in the catalog's order. Always quiet and without a
     # restart: a restart here would end this script before the update itself.
@@ -155,7 +156,9 @@ try {{
     $Files = @({", ".join(map(_literal, [update_file_name, *update.alternative_files]))})
     $Applied = $false
     foreach ($Name in $Files) {{
-        $ExitCode = Install-UpdateFile $Name ${str(quiet).lower()} ${str(no_restart).lower()}
+        # Only the last file may restart the computer, or the others would be skipped
+        $NoRestart = ${str(no_restart).lower()} -or ($Name -ne $Files[-1])
+        $ExitCode = Install-UpdateFile $Name ${str(quiet).lower()} $NoRestart
         if ($ExitCode -eq 3010) {{ $RestartNeeded = $true }}
         if ($ExitCode -in $SuccessCodes) {{
             $Applied = $true
@@ -178,6 +181,9 @@ try {{
 catch {{
     # Continue: with Stop, Write-Error would end the script before the cleanup
     Write-Error "Installation failed: $_" -ErrorAction Continue
+    if ($RestartNeeded) {{
+        Write-Warning "A restart is pending, which can be the reason. Restart and run this again."
+    }}
     Stop-Transcript
     exit 1
 }}
@@ -201,7 +207,7 @@ catch {{
         """
         if update.kb:
             validate_kb(update.kb)
-        kb_number = update.kb_number if update.kb else "UNKNOWN"
+        kb_numbers = [validate_kb(number) for number in update.kb_numbers] or ["UNKNOWN"]
 
         script = f"""<#
 .SYNOPSIS
@@ -229,13 +235,16 @@ $ErrorActionPreference = 'Stop'
 try {{
     Write-Host "Removing {update.kb or "update"}..."
 
-    $KBNumber = "{kb_number}"
-
-    # Try to find the installed update
-    Write-Host "Searching for installed update KB$KBNumber..."
+    # Windows records the update under one of these
+    $KBNumbers = @({", ".join(map(_literal, kb_numbers))})
 
     # Method 1: Try Get-HotFix (works for some updates)
-    $HotFix = Get-HotFix -Id "KB$KBNumber" -ErrorAction SilentlyContinue
+    $HotFix = $null
+    foreach ($KBNumber in $KBNumbers) {{
+        Write-Host "Searching for installed update KB$KBNumber..."
+        $HotFix = Get-HotFix -Id "KB$KBNumber" -ErrorAction SilentlyContinue
+        if ($HotFix) {{ break }}
+    }}
 
     if ($HotFix) {{
         Write-Host "Found update via Get-HotFix"
@@ -275,8 +284,8 @@ try {{
             $_.ToString().Replace("Package Identity : ", "").Trim()
         }
 
-        # Find the package for this KB, and not for a longer number that starts with it
-        $Pattern = "KB$KBNumber(?![0-9])"
+        # Find the package for one of the KBs, and not for a longer number
+        $Pattern = "KB($($KBNumbers -join '|'))(?![0-9])"
         $TargetPackage = $Packages | Where-Object { $_ -match $Pattern } | Select-Object -First 1
 
         if ($TargetPackage) {
@@ -305,7 +314,7 @@ try {{
             $ExitCode = $Process.ExitCode
         }
         else {
-            Write-Warning "Update KB$KBNumber not found on system. It may not be installed."
+            Write-Warning "Update KB$($KBNumbers -join ', KB') not found on system. It may not be installed."
             Stop-Transcript
             exit 0
         }

@@ -157,7 +157,7 @@ def test_the_file_confirms_the_kb_when_the_title_has_none(session, monkeypatch, 
     metadata = json.loads((package / "tanium-deploy-metadata.json").read_text(encoding="utf-8"))
     assert 'HotFixID="KB5034441"' in metadata["installVerification"]
     remove = (package / "Remove-KB5034441.ps1").read_text(encoding="utf-8-sig")
-    assert '$KBNumber = "5034441"' in remove
+    assert "$KBNumbers = @('5034441')" in remove
 
 
 def test_every_file_of_the_update_is_packaged(session, monkeypatch, tmp_path, capsys):
@@ -167,7 +167,7 @@ def test_every_file_of_the_update_is_packaged(session, monkeypatch, tmp_path, ca
     first = URL.replace("5034441", "5043080").format(ext=".msu")
     second = URL.replace("5034441", "5043081").format(ext=".msu")
     notes = URL.replace("kb5034441", "notes").format(ext=".txt")
-    big = b"x" * (3 * 1024**2)
+    big = b"x" * (20 * 1024**2)
     session.post.return_value.text = dialog(
         first, notes, second, URL.format(ext=".msu"), payload=big
     )
@@ -183,7 +183,7 @@ def test_every_file_of_the_update_is_packaged(session, monkeypatch, tmp_path, ca
     readme = (package / "README.md").read_text(encoding="utf-8")
     assert f"- `{names[0]}` - Required update, installed first\n- `{names[1]}` - Req" in readme
     metadata = json.loads((package / "tanium-deploy-metadata.json").read_text(encoding="utf-8"))
-    assert metadata["diskSpaceMB"] == max(3 * 3 * 2, 100)
+    assert metadata["diskSpaceMB"] == 3 * 20 * 2
     assert metadata["installOperation"]["timeout"] == 3 * 1800
     out = capsys.readouterr().out
     assert f"not in the package: {notes}" in out
@@ -199,6 +199,12 @@ def test_files_for_different_computers_are_packaged(session, monkeypatch, tmp_pa
     install = (package / "Install-KB5034441.ps1").read_text(encoding="utf-8-sig")
     assert f"$Files = @('windows-10-kb5034441-x64.msu', '{other}')" in install
     assert "$Required = @()" in install
+    remove = (package / "Remove-KB5034441.ps1").read_text(encoding="utf-8-sig")
+    assert "$KBNumbers = @('5034441', '5033918', '5033909')" in remove
+    metadata = json.loads((package / "tanium-deploy-metadata.json").read_text(encoding="utf-8"))
+    assert metadata["installVerification"].endswith(
+        'WHERE HotFixID="KB5034441" OR HotFixID="KB5033918" OR HotFixID="KB5033909"'
+    )
     readme = (package / "README.md").read_text(encoding="utf-8")
     assert f"- `{other}` - The same update for other computers" in readme
 
@@ -278,7 +284,8 @@ def test_options_reach_the_generated_files(session, monkeypatch, tmp_path):
         for run_name in ("default", "loud")
     )
     assert "Install-UpdateFile $Name $true $true\n        if ($ExitCode -eq 3010)" in default[0]
-    assert "Install-UpdateFile $Name $false $false" in loud[0]
+    assert "$NoRestart = $false -or" in loud[0]
+    assert "Install-UpdateFile $Name $false $NoRestart" in loud[0]
     assert "/quiet" in default[1]
     assert "/norestart" in default[1]
     assert "/quiet" not in loud[1]
