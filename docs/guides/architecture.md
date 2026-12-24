@@ -78,12 +78,12 @@ flowchart TB
   any -->|yes| list["List the matches"]
   list -->|--list-only| done([Exit 0])
   list --> select["Take the first match,<br>or the one --select names"]
-  select --> download["UpdateCatalogClient<br>get the link, download the file"]
+  select --> download["UpdateCatalogClient<br>get the links, download and check the files"]
   download <--> catalog
   download --> scripts["PowerShellScriptGenerator"]
   scripts --> metadata["MetadataGenerator"]
   subgraph package [Package folder]
-    file["Update file"]
+    file["Update files"]
     wrappers["Install and remove scripts"]
     json["Tanium Deploy metadata"]
     readme["README"]
