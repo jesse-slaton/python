@@ -107,7 +107,7 @@ def _to_package(row: dict[str, str]) -> "Package":
         name=row["name"] or row["id"],
         version=row.get("version") or "Unknown",
         available_version=row.get("available") or None,
-        source=row.get("source") or "winget",
+        source=row.get("source", ""),
     )
 
 
@@ -129,6 +129,11 @@ class Package:
     available_version: str | None = None
     source: str = "winget"
     description: str = ""
+
+    @property
+    def id_is_shortened(self) -> bool:
+        """Check if winget cut the ID to fit its table, so it names no package."""
+        return self.id.endswith("…")
 
     @property
     def has_update(self) -> bool:
@@ -210,31 +215,37 @@ class WingetManager:
         return [p for p in map(_to_package, parse_table(stdout)) if p.available_version]
 
     @staticmethod
-    async def install(package_id: str) -> bool:
+    async def install(package_id: str, source: str = "") -> bool:
         """Install a package.
 
         Args:
             package_id: Package identifier to install
+            source: The source to install from; empty lets winget choose
 
         Returns:
             True if installation succeeded
         """
-        _, _, returncode = await WingetManager.run_command(
-            ["install", "--id", package_id, "--silent", "--accept-source-agreements"]
-        )
+        args = ["install", "--id", package_id, "--exact", "--silent", "--accept-source-agreements"]
+        if source:
+            args += ["--source", source]
+        _, _, returncode = await WingetManager.run_command(args)
         return returncode == 0
 
     @staticmethod
-    async def uninstall(package_id: str) -> bool:
+    async def uninstall(package_id: str, version: str | None = None) -> bool:
         """Uninstall a package.
 
         Args:
             package_id: Package identifier to uninstall
+            version: The version to uninstall, needed when several are installed
 
         Returns:
             True if uninstallation succeeded
         """
-        _, _, returncode = await WingetManager.run_command(["uninstall", "--id", package_id])
+        args = ["uninstall", "--id", package_id, "--exact"]
+        if version:
+            args += ["--version", version]
+        _, _, returncode = await WingetManager.run_command(args)
         return returncode == 0
 
     @staticmethod
@@ -248,7 +259,7 @@ class WingetManager:
             True if upgrade succeeded
         """
         _, _, returncode = await WingetManager.run_command(
-            ["upgrade", "--id", package_id, "--silent", "--accept-source-agreements"]
+            ["upgrade", "--id", package_id, "--exact", "--silent", "--accept-source-agreements"]
         )
         return returncode == 0
 

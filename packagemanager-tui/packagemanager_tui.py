@@ -157,7 +157,7 @@ class PackageManagerTUI(App):
                 "Package Sources: winget\n"
                 "Author: Jesse Slaton\n\n"
                 "Keyboard Shortcuts:\n"
-                "  Space - Toggle package selection\n"
+                "  Space - Toggle package selection ([-]: winget shortened the ID, not selectable)\n"
                 "  Ctrl+A - Select all packages\n"
                 "  Ctrl+D - Deselect all packages\n"
                 "  Ctrl+R - Refresh current tab\n"
@@ -228,7 +228,7 @@ class PackageManagerTUI(App):
 
         success_count = 0
         for pkg in selected:
-            if await self.winget.install(pkg.id):
+            if await self.winget.install(pkg.id, pkg.source):
                 success_count += 1
 
         if success_count == len(selected):
@@ -268,11 +268,18 @@ class PackageManagerTUI(App):
         if not self.updates_table:
             return
 
-        all_packages = self.updates_table.packages
-        if not all_packages:
+        listed = self.updates_table.packages
+        if not listed:
             return
 
         status_bar = self.query_one("#updates_status", StatusBar)
+        all_packages = [pkg for pkg in listed if not pkg.id_is_shortened]
+        skipped = len(listed) - len(all_packages)
+        note = f" ({skipped} skipped: winget shortened the ID)" if skipped else ""
+        if not all_packages:
+            status_bar.set_error(f"Nothing updated{note}")
+            return
+
         status_bar.show_loading(f"Updating all {len(all_packages)} package(s)...")
 
         success_count = 0
@@ -281,10 +288,10 @@ class PackageManagerTUI(App):
                 success_count += 1
 
         if success_count == len(all_packages):
-            status_bar.set_success(f"Successfully updated all {success_count} package(s)")
+            status_bar.set_success(f"Successfully updated {success_count} package(s){note}")
         else:
             status_bar.set_error(
-                f"Updated {success_count}/{len(all_packages)} package(s), some failed"
+                f"Updated {success_count}/{len(all_packages)} package(s), some failed{note}"
             )
 
         # Reload updates after upgrading
@@ -303,8 +310,22 @@ class PackageManagerTUI(App):
         status_bar.show_loading(f"Uninstalling {len(selected)} package(s)...")
 
         success_count = 0
+        # winget can only be told an ID and a version, so copies that share both (an
+        # x86 and an x64 one, say) can be removed together but not one of them.
+        installed = [(pkg.id, pkg.version) for pkg in self.installed_table.packages]
+        chosen = [(pkg.id, pkg.version) for pkg in selected]
         for pkg in selected:
-            if await self.winget.uninstall(pkg.id):
+            key = (pkg.id, pkg.version)
+            if chosen.count(key) < installed.count(key):
+                status_bar.set_error(
+                    f"{pkg.id} {pkg.version} is installed more than once: select every copy or none"
+                )
+                return
+
+        ids = [pkg.id for pkg in self.installed_table.packages]
+        for pkg in selected:
+            version = pkg.version if ids.count(pkg.id) > 1 else None
+            if await self.winget.uninstall(pkg.id, version):
                 success_count += 1
 
         if success_count == len(selected):

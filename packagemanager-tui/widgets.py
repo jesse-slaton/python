@@ -16,6 +16,7 @@ from package_manager import Package
 # bracketed word such as "[x]" would be swallowed as a (nonexistent) style tag.
 CHECKED = Text("[x]")
 UNCHECKED = Text("[ ]")
+UNAVAILABLE = Text("[-]")  # shortened ID: winget could not find the package by it
 
 
 class PackageTable(DataTable):
@@ -35,7 +36,7 @@ class PackageTable(DataTable):
         """
         super().__init__(*args, **kwargs)
         self.show_updates = show_updates
-        self.selected_packages: set[str] = set()
+        self.selected_rows: set[int] = set()  # indexes in packages; an ID can repeat
         self.packages: list[Package] = []
         self.cursor_type = "row"
 
@@ -59,10 +60,10 @@ class PackageTable(DataTable):
         """
         self.packages = packages
         self.clear()
-        self.selected_packages.clear()
+        self.selected_rows.clear()
 
-        for pkg in packages:
-            checkbox = UNCHECKED
+        for index, pkg in enumerate(packages):
+            checkbox = UNAVAILABLE if pkg.id_is_shortened else UNCHECKED
             row_data = [checkbox, pkg.name, pkg.id, pkg.version]
 
             if self.show_updates:
@@ -70,34 +71,31 @@ class PackageTable(DataTable):
 
             row_data.append(pkg.source)
 
-            self.add_row(*row_data, key=pkg.id)
+            self.add_row(*row_data, key=str(index))
+
+    def _select(self, index: int, selected: bool) -> None:
+        """Select or deselect a row; a package with a shortened ID stays unselected."""
+        if self.packages[index].id_is_shortened:
+            return
+        (self.selected_rows.add if selected else self.selected_rows.discard)(index)
+        self.update_cell(str(index), "checkbox", CHECKED if selected else UNCHECKED)
 
     def action_toggle_selection(self) -> None:
         """Toggle selection of the current row."""
         if self.cursor_row is None or self.cursor_row >= len(self.packages):
             return
 
-        pkg = self.packages[self.cursor_row]
-
-        if pkg.id in self.selected_packages:
-            self.selected_packages.remove(pkg.id)
-            self.update_cell(pkg.id, "checkbox", UNCHECKED)
-        else:
-            self.selected_packages.add(pkg.id)
-            self.update_cell(pkg.id, "checkbox", CHECKED)
+        self._select(self.cursor_row, self.cursor_row not in self.selected_rows)
 
     def action_select_all(self) -> None:
         """Select all packages."""
-        for pkg in self.packages:
-            self.selected_packages.add(pkg.id)
-            self.update_cell(pkg.id, "checkbox", CHECKED)
+        for index in range(len(self.packages)):
+            self._select(index, True)
 
     def action_deselect_all(self) -> None:
         """Deselect all packages."""
-        for pkg in self.packages:
-            if pkg.id in self.selected_packages:
-                self.selected_packages.remove(pkg.id)
-                self.update_cell(pkg.id, "checkbox", UNCHECKED)
+        for index in range(len(self.packages)):
+            self._select(index, False)
 
     def get_selected_packages(self) -> list[Package]:
         """Get list of selected packages.
@@ -105,7 +103,7 @@ class PackageTable(DataTable):
         Returns:
             List of selected Package objects
         """
-        return [pkg for pkg in self.packages if pkg.id in self.selected_packages]
+        return [self.packages[index] for index in sorted(self.selected_rows)]
 
 
 class SearchBox(Container):
