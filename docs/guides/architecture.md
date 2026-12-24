@@ -1,0 +1,103 @@
+# How it fits together
+
+## The repository
+
+Two independent tools share one set of checks, tool versions and settings.
+
+```mermaid
+flowchart TB
+  ci(["Pull request"]) --> nox["noxfile.py<br>every check and test"]
+  push(["git push"]) --> gate["scripts/pre-push-gate.sh<br>static checks only"]
+  locks["Hash locks in<br>.github/ci-requirements/"] -->|tools| nox & gate
+  config["pyproject.toml and<br>.pre-commit-config.yaml"] -->|settings| nox & gate
+  nox & gate --> code
+  subgraph code [Checked code]
+    tui["packagemanager-tui/"]
+    fetcher["update-catalog-fetcher/"]
+    rest["scripts/, tests/, docs/"]
+  end
+```
+
+CI calls nox sessions, and the gate runs the same static checks through uv. Both
+install the exact tool versions from the hash locks, which also include the
+requirements of the two tools. The gate leaves the tests to CI, so it stays fast
+enough to run on every push.
+
+The tests in `tests/` cover the Package Manager TUI and the scripts; the Update
+Catalog Fetcher has its own `tests/` folder.
+
+## Package Manager TUI
+
+A [Textual](https://textual.textualize.io/) app with four tabs. The widgets hold no
+winget logic: they send messages to the app, and the app awaits the package manager.
+
+```mermaid
+flowchart TB
+  user([User]) --> tabs
+  subgraph app [PackageManagerTUI]
+    tabs["Tabs: Discover, Updates, Installed, Settings"]
+    search["SearchBox"]
+    table["PackageTable"]
+    status["StatusBar"]
+    handlers["Async event handlers"]
+    tabs --- search & table & status
+    search -->|SearchSubmitted| handlers
+    tabs -->|button pressed| handlers
+    handlers -->|packages| table
+    handlers -->|progress, result| status
+  end
+  handlers -->|await| manager["WingetManager"]
+  manager -->|asyncio subprocess| winget[["winget"]]
+  winget -->|text output| manager
+  manager -->|"Package objects"| handlers
+```
+
+Each winget command is a child process that the app awaits, and its text output is
+parsed into `Package` objects. The app scans for updates when it starts; the
+**Installed** tab stays empty until **Refresh List** is chosen. Several selected packages are handled one
+after the other.
+
+`--update` never starts the app. It runs `Updater`, which looks for a newer GitHub
+release, downloads its executable and checks the SHA-256 digest. It replaces the running
+program only when that is the released executable, and deletes the old one at the next
+start; from source it reports that it cannot update.
+
+See the [API reference](https://jesse-slaton.github.io/python/reference/packagemanager-tui/)
+for each class.
+
+## Update Catalog Fetcher
+
+One command goes from a KB number to a folder that is ready for Tanium Deploy.
+
+```mermaid
+flowchart TB
+  args(["--kb, --os, --arch"]) --> find["UpdateCatalogClient<br>search the catalog, filter the results"]
+  find <--> catalog[("Microsoft Update Catalog")]
+  find --> any{"Any match?"}
+  any -->|no| stop([Exit 1])
+  any -->|yes| list["List the matches"]
+  list -->|--list-only| done([Exit 0])
+  list --> select["Take the first match,<br>or the one --select names"]
+  select --> download["UpdateCatalogClient<br>get the link, download the file"]
+  download <--> catalog
+  download --> scripts["PowerShellScriptGenerator"]
+  scripts --> metadata["MetadataGenerator"]
+  subgraph package [Package folder]
+    file["Update file"]
+    wrappers["Install and remove scripts"]
+    json["Tanium Deploy metadata"]
+    readme["README"]
+  end
+  download --> file
+  scripts --> wrappers
+  metadata --> json & readme
+```
+
+Between the steps an update travels as one `WindowsUpdate` object. A KB number is checked
+in two places, each time for an optional `KB` prefix and digits: the command line refuses
+any other `--kb`, and the generators refuse any other number from the catalog before it
+goes into a script, the metadata or the README. Other catalog text, such as the title, is
+not checked. In the scripts it stands only in a comment that it cannot close.
+
+See the [API reference](https://jesse-slaton.github.io/python/reference/update-catalog-fetcher/)
+for each class.

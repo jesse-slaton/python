@@ -13,6 +13,7 @@ nav = [
   { "Home" = "index.md" },
   { "Guides" = [
     { "Getting started" = "guides/getting-started.md" },
+    { "How it fits together" = "guides/architecture.md" },
     { "Contributing" = "guides/contributing.md" },
     { "Standards" = "guides/standards.md" },
     { "Editing this site" = "guides/documentation.md" },
