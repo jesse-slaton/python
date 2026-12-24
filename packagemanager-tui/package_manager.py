@@ -249,18 +249,20 @@ class WingetManager:
         return returncode == 0
 
     @staticmethod
-    async def upgrade(package_id: str) -> bool:
+    async def upgrade(package_id: str, source: str = "") -> bool:
         """Upgrade a package.
 
         Args:
             package_id: Package identifier to upgrade
+            source: The source to upgrade from; empty lets winget choose
 
         Returns:
             True if upgrade succeeded
         """
-        _, _, returncode = await WingetManager.run_command(
-            ["upgrade", "--id", package_id, "--exact", "--silent", "--accept-source-agreements"]
-        )
+        args = ["upgrade", "--id", package_id, "--exact", "--silent", "--accept-source-agreements"]
+        if source:
+            args += ["--source", source]
+        _, _, returncode = await WingetManager.run_command(args)
         return returncode == 0
 
     @staticmethod

@@ -3,6 +3,7 @@
 import asyncio
 
 import pytest
+from textual.widgets import TabbedContent
 
 from package_manager import Package, WingetManager
 from packagemanager_tui import PackageManagerTUI
@@ -60,64 +61,88 @@ def test_uninstall_names_the_version_only_when_needed(commands: list[list[str]])
     ]
 
 
-def test_update_all_skips_shortened_ids(commands: list[list[str]]) -> None:
-    async def scenario() -> None:
+def run_action(tab: str, action: str, rows: list[int], packages: list[Package] | None) -> str:
+    """Select rows on a tab, run an action, and return the status the user is left with."""
+
+    async def scenario() -> str:
         app = PackageManagerTUI()
-        async with app.run_test():
-            table = app.query_one("#updates_table", PackageTable)
-            table.load_packages(await WingetManager.get_installed())
-            await app.update_all()
-
-    asyncio.run(scenario())
-    assert [args[2] for args in commands] == ["A.Tool", "A.Tool", "Git.Git"]
-    assert all("--exact" in args for args in commands)
-
-
-def test_update_all_reports_what_it_skipped(
-    commands: list[list[str]], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    async def scenario() -> list[str]:
-        app = PackageManagerTUI()
-        messages: list[str] = []
-        async with app.run_test():
-            table = app.query_one("#updates_table", PackageTable)
-            status = app.query_one("#updates_status", StatusBar)
-            for method in ("set_success", "set_error"):
-                monkeypatch.setattr(status, method, messages.append)
-            packages = await WingetManager.get_installed()
-            for listed in (packages, packages[3:]):
-                table.load_packages(listed)
-                await app.update_all()
-        return messages
-
-    assert asyncio.run(scenario()) == [
-        "Successfully updated 3 package(s) (2 skipped: winget shortened the ID)",
-        "Nothing updated (2 skipped: winget shortened the ID)",
-    ]
-
-
-@pytest.mark.parametrize(("rows", "count"), [([0], 0), ([0, 1], 2), ([2], 1)])
-def test_identical_copies_are_uninstalled_together_or_not(
-    commands: list[list[str]], monkeypatch: pytest.MonkeyPatch, rows: list[int], count: int
-) -> None:
-    async def installed() -> list[Package]:
-        copy = Package("7zip.7zip", "7-Zip 23.01", "23.01")
-        return [copy, copy, Package("Git.Git", "Git", "2.0")]
-
-    monkeypatch.setattr(WingetManager, "get_installed", staticmethod(installed))
-
-    async def scenario() -> None:
-        app = PackageManagerTUI()
-        async with app.run_test():
-            await app.load_installed()
-            table = app.query_one("#installed_table", PackageTable)
+        async with app.run_test(size=(160, 40)) as pilot:
+            app.query_one(TabbedContent).active = f"{tab}_tab"
+            table = app.query_one(f"#{tab}_table", PackageTable)
+            table.load_packages(packages or await WingetManager.get_installed())
             for row in rows:
                 table.move_cursor(row=row)
                 table.action_toggle_selection()
-            await app.uninstall_selected()
+            await getattr(app, action)()
+            await pilot.pause()
+            status = app.query_one(f"#{tab}_status", StatusBar)
+            lines = app.screen._compositor.render_strips()
+            return lines[status.region.y].text.strip()
 
-    asyncio.run(scenario())
+    return asyncio.run(scenario())
+
+
+def test_update_all_skips_shortened_ids_and_says_so(commands: list[list[str]]) -> None:
+    shown = run_action("updates", "update_all", [], None)
+    assert shown.endswith("Successfully updated 3 package(s) (2 skipped: winget shortened the ID)")
+    options = ["--exact", "--silent", "--accept-source-agreements", "--source", "winget"]
+    assert commands == [
+        ["upgrade", "--id", package_id, *options] for package_id in ("A.Tool", "A.Tool", "Git.Git")
+    ]
+
+
+def test_update_all_with_only_shortened_ids(commands: list[list[str]]) -> None:
+    shown = run_action("updates", "update_all", [], [Package("ARP\\Long…", "Long", "1.0", "2.0")])
+    assert shown.endswith("Nothing updated (1 skipped: winget shortened the ID)")
+    assert commands == []
+
+
+@pytest.mark.parametrize(
+    ("rows", "count", "message"),
+    [
+        ([0], 0, "A.Tool is listed more than once: select every copy or none"),
+        ([0, 1], 2, "Successfully updated 2 package(s)"),
+        ([2], 1, "Successfully updated 1 package(s)"),
+    ],
+)
+def test_update_selected(
+    commands: list[list[str]], rows: list[int], count: int, message: str
+) -> None:
+    assert run_action("updates", "update_selected", rows, None).endswith(message)
     assert len(commands) == count
+
+
+COPY = Package("7zip.7zip", "7-Zip 23.01", "23.01")
+GIT = Package("Git.Git", "Git", "2.0")
+UNINSTALL_COPY = ["uninstall", "--id", "7zip.7zip", "--exact", "--version", "23.01"]
+UNINSTALL_GIT = ["uninstall", "--id", "Git.Git", "--exact"]
+
+
+@pytest.mark.parametrize(
+    ("rows", "current", "outcome"),
+    [
+        ([0], [COPY, COPY, GIT], ([], "is installed more than once: select every copy or none")),
+        ([0, 1], [COPY, COPY, GIT], ([UNINSTALL_COPY] * 2, "uninstalled 2 package(s)")),
+        ([2], [COPY, COPY, GIT], ([UNINSTALL_GIT], "uninstalled 1 package(s)")),
+        # The list on screen is older than winget's.
+        ([0, 1], [COPY, GIT], ([], "7zip.7zip 23.01 is no longer listed: refresh the list")),
+        ([2], [COPY, COPY, GIT, GIT], ([], "Git.Git 2.0 is installed more than once")),
+    ],
+)
+def test_uninstall_checks_the_current_list(
+    commands: list[list[str]],
+    monkeypatch: pytest.MonkeyPatch,
+    rows: list[int],
+    current: list[Package],
+    outcome: tuple[list[list[str]], str],
+) -> None:
+    async def installed() -> list[Package]:
+        return current
+
+    monkeypatch.setattr(WingetManager, "get_installed", staticmethod(installed))
+    expected, message = outcome
+    assert message in run_action("installed", "uninstall_selected", rows, [COPY, COPY, GIT])
+    assert commands == expected
 
 
 @pytest.mark.parametrize(("source", "extra"), [("private", ["--source", "private"]), ("", [])])

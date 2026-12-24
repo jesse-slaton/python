@@ -238,6 +238,18 @@ class PackageManagerTUI(App):
                 f"Installed {success_count}/{len(selected)} package(s), some failed"
             )
 
+    @staticmethod
+    def _show_result(
+        status_bar: StatusBar, action: str, done: int, total: int, note: str = ""
+    ) -> None:
+        """Show how an action ended. Call it after refreshing the list, which has its own status."""
+        if done == total:
+            status_bar.set_success(f"Successfully {action} {done} package(s){note}")
+        else:
+            status_bar.set_error(
+                f"{action.capitalize()} {done}/{total} package(s), some failed{note}"
+            )
+
     async def update_selected(self) -> None:
         """Update selected packages from updates tab."""
         if not self.updates_table:
@@ -248,20 +260,23 @@ class PackageManagerTUI(App):
             return
 
         status_bar = self.query_one("#updates_status", StatusBar)
+        # winget updates by ID, so it cannot be told which copy of a package is meant.
+        listed = [(pkg.id, pkg.source) for pkg in self.updates_table.packages]
+        chosen = [(pkg.id, pkg.source) for pkg in selected]
+        for key in chosen:
+            if chosen.count(key) < listed.count(key):
+                status_bar.set_error(
+                    f"{key[0]} is listed more than once: select every copy or none"
+                )
+                return
+
         status_bar.show_loading(f"Updating {len(selected)} package(s)...")
-
-        success_count = 0
+        done = 0
         for pkg in selected:
-            if await self.winget.upgrade(pkg.id):
-                success_count += 1
+            done += await self.winget.upgrade(pkg.id, pkg.source)
 
-        if success_count == len(selected):
-            status_bar.set_success(f"Successfully updated {success_count} package(s)")
-        else:
-            status_bar.set_error(f"Updated {success_count}/{len(selected)} package(s), some failed")
-
-        # Reload updates after upgrading
         await self.load_updates()
+        self._show_result(status_bar, "updated", done, len(selected))
 
     async def update_all(self) -> None:
         """Update all packages with available updates."""
@@ -281,21 +296,12 @@ class PackageManagerTUI(App):
             return
 
         status_bar.show_loading(f"Updating all {len(all_packages)} package(s)...")
-
-        success_count = 0
+        done = 0
         for pkg in all_packages:
-            if await self.winget.upgrade(pkg.id):
-                success_count += 1
+            done += await self.winget.upgrade(pkg.id, pkg.source)
 
-        if success_count == len(all_packages):
-            status_bar.set_success(f"Successfully updated {success_count} package(s){note}")
-        else:
-            status_bar.set_error(
-                f"Updated {success_count}/{len(all_packages)} package(s), some failed{note}"
-            )
-
-        # Reload updates after upgrading
         await self.load_updates()
+        self._show_result(status_bar, "updated", done, len(all_packages), note)
 
     async def uninstall_selected(self) -> None:
         """Uninstall selected packages from installed tab."""
@@ -309,34 +315,30 @@ class PackageManagerTUI(App):
         status_bar = self.query_one("#installed_status", StatusBar)
         status_bar.show_loading(f"Uninstalling {len(selected)} package(s)...")
 
-        success_count = 0
-        # winget can only be told an ID and a version, so copies that share both (an
-        # x86 and an x64 one, say) can be removed together but not one of them.
-        installed = [(pkg.id, pkg.version) for pkg in self.installed_table.packages]
+        # Ask winget again: the list on screen can be old. winget can only be told an
+        # ID and a version, so copies that share both (an x86 and an x64 one, say) can
+        # be removed together but not one of them.
+        current = await self.winget.get_installed()
+        installed = [(pkg.id, pkg.version) for pkg in current]
         chosen = [(pkg.id, pkg.version) for pkg in selected]
-        for pkg in selected:
-            key = (pkg.id, pkg.version)
+        for key in chosen:
+            if chosen.count(key) > installed.count(key):
+                status_bar.set_error(f"{key[0]} {key[1]} is no longer listed: refresh the list")
+                return
             if chosen.count(key) < installed.count(key):
                 status_bar.set_error(
-                    f"{pkg.id} {pkg.version} is installed more than once: select every copy or none"
+                    f"{key[0]} {key[1]} is installed more than once: select every copy or none"
                 )
                 return
 
-        ids = [pkg.id for pkg in self.installed_table.packages]
+        ids = [pkg.id for pkg in current]
+        done = 0
         for pkg in selected:
             version = pkg.version if ids.count(pkg.id) > 1 else None
-            if await self.winget.uninstall(pkg.id, version):
-                success_count += 1
+            done += await self.winget.uninstall(pkg.id, version)
 
-        if success_count == len(selected):
-            status_bar.set_success(f"Successfully uninstalled {success_count} package(s)")
-        else:
-            status_bar.set_error(
-                f"Uninstalled {success_count}/{len(selected)} package(s), some failed"
-            )
-
-        # Reload installed list
         await self.load_installed()
+        self._show_result(status_bar, "uninstalled", done, len(selected))
 
     async def load_updates(self) -> None:
         """Load packages with available updates."""
