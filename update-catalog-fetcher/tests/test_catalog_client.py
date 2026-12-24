@@ -61,6 +61,15 @@ def test_the_file_named_after_the_kb_wins(kb_number: str | None, url: str) -> No
     assert client.get_download_url("abc", kb_number) == url
 
 
+def test_only_the_file_name_is_matched() -> None:
+    urls = [
+        "https://x.test/kb12/first.msu",
+        "https://x.test/a-kb12%30.msu",
+        "https://x.test/a-KB12.msu",
+    ]
+    assert UpdateCatalogClient.choose_download_url(urls, "12") == urls[2]
+
+
 @pytest.mark.parametrize("host", ["evilwindowsupdate.com", "windowsupdate.com.evil.test"])
 def test_other_hosts_are_ignored(host: str) -> None:
     assert make_client(f"url = 'https://{host}/a.msu'").get_download_url("abc") is None

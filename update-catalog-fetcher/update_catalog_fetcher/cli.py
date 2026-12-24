@@ -5,7 +5,6 @@ import re
 import sys
 import traceback
 from pathlib import Path
-from urllib.parse import unquote, urlsplit
 
 from .catalog_client import UpdateCatalogClient
 from .metadata_generator import MetadataGenerator
@@ -50,7 +49,7 @@ Examples:
   %(prog)s --kb KB5034123 --os "Windows 11" --arch x64 \\
            --os-edition-id Professional \\
            --os-product-name "Windows 10 Pro" \\
-           --os-build 19045
+           --os-build 22631
         """,
     )
 
@@ -174,14 +173,20 @@ def _download(
         print("Error: Could not retrieve download URL")
         return None
 
-    if update.kb is None:
-        # The install check and the remove script look for this KB, so it must be the
-        # update's own. The search does not promise that, but the file's name shows it.
-        name = unquote(urlsplit(download_url).path.rsplit("/", 1)[-1])
-        if re.search(rf"kb{kb_safe}(?!\d)", name.lower()) is None:
+    # The install check and the remove script look for this KB, so the file must be the
+    # KB's own. The search does not promise that, but the file's name or, for the only
+    # file, the update's title shows it.
+    name = client.file_name(download_url)
+    if re.search(rf"kb{kb_safe}(?!\d)", name) is None:
+        if update.kb is None:
             print(f"Error: neither the title nor the file names KB{kb_safe}: {name}")
             return None
-        update.kb = f"KB{kb_safe}"
+        if len(urls) > 1:
+            print(f"Error: the catalog lists several files, and none names KB{kb_safe}:")
+            for url in urls:
+                print(f"  {url}")
+            return None
+    update.kb = update.kb or f"KB{kb_safe}"
 
     update.download_url = download_url
     print(f"Download URL: {download_url}")

@@ -158,6 +158,18 @@ def test_other_files_are_named_in_a_warning(session, monkeypatch, tmp_path, caps
     assert f"  {first}\n" in out
 
 
+def test_several_files_that_do_not_name_the_kb_are_refused(session, monkeypatch, tmp_path, capsys):
+    # The KB in a folder of the URL does not count.
+    urls = [URL.format(ext=".msu").replace("kb5034441", f"kb{n}") for n in (5033918, 5033909)]
+    urls[1] = urls[1].replace("/d/", "/kb5034441/")
+    session.post.return_value.text = " ".join(f"url = '{url}';" for url in urls)
+    assert run(monkeypatch, tmp_path) == 1
+    out = capsys.readouterr().out
+    assert "several files, and none names KB5034441" in out
+    assert all(url in out for url in urls)
+    assert list((tmp_path / "KB5034441").iterdir()) == []
+
+
 def test_no_download_url(session, monkeypatch, tmp_path, capsys):
     session.post.return_value.text = "nothing"
     assert run(monkeypatch, tmp_path) == 1

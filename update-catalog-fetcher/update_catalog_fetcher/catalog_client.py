@@ -4,6 +4,7 @@ import re
 from collections.abc import Callable, Iterator
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
 
 import requests
 from bs4 import BeautifulSoup
@@ -221,9 +222,16 @@ class UpdateCatalogClient:
         return self.choose_download_url(self.get_download_urls(update_id), kb_number)
 
     @staticmethod
+    def file_name(url: str) -> str:
+        """The decoded name of the file a URL points to, in lower case."""
+        return unquote(urlsplit(url).path.rsplit("/", 1)[-1]).lower()
+
+    @staticmethod
     def choose_download_url(urls: list[str], kb_number: str | None) -> str | None:
         """Pick the file named after the KB, else the first; None when there are none."""
-        named = [u for u in urls if kb_number and re.search(rf"kb{kb_number}(?!\d)", u.lower())]
+        pattern = rf"kb{kb_number}(?!\d)"
+        names = [(url, UpdateCatalogClient.file_name(url)) for url in urls if kb_number]
+        named = [url for url, name in names if re.search(pattern, name)]
         return next(iter(named or urls), None)
 
     def download_update(

@@ -56,8 +56,11 @@ Specify OS requirements for Tanium Deploy using registry values:
 update-catalog-fetcher --kb KB5034123 --os "Windows 11" --arch x64 \
     --os-edition-id Professional \
     --os-product-name "Windows 10 Pro" \
-    --os-build 19045
+    --os-build 22631
 ```
+
+Windows 11 keeps "Windows 10" in the registry's `ProductName`, so tell the versions
+apart by the build number.
 
 ### List Matching Updates
 
@@ -84,7 +87,7 @@ update-catalog-fetcher --kb KB5034123 --os "Windows 11" --arch x64 --select 1
   --output PATH, -o PATH   Output directory (default: current directory)
   --os-edition-id ID       Windows Edition ID (e.g., Professional)
   --os-product-name NAME   Windows Product Name (e.g., 'Windows 10 Pro')
-  --os-build BUILD         Windows Build number (e.g., 19045)
+  --os-build BUILD         Windows Build number (e.g., 22631)
   --allow-restart          Allow automatic restart (default: disabled)
   --verbose-install        Use verbose installation (default: quiet)
                            (--verbose is accepted as an alias)
