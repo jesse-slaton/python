@@ -167,45 +167,42 @@ def _download(
         update cannot be tied to the requested KB
     """
     print("\nRetrieving download URL...")
-    urls = client.get_download_urls(update.update_id)
-    download_url = client.choose_download_url(urls, kb_safe)
-    if not download_url:
+    files = client.get_files(update.update_id)
+    file = client.choose_file(files, kb_safe)
+    if file is None:
         print("Error: Could not retrieve download URL")
         return None
 
     # The install check and the remove script look for this KB, so the file must be the
     # KB's own. The search does not promise that, but the file's name or, for the only
     # file, the update's title shows it.
-    name = client.file_name(download_url)
-    if re.search(rf"kb{kb_safe}(?!\d)", name) is None:
+    if re.search(rf"kb{kb_safe}(?!\d)", file.name) is None:
         if update.kb is None:
-            print(f"Error: neither the title nor the file names KB{kb_safe}: {name}")
+            print(f"Error: neither the title nor the file names KB{kb_safe}: {file.name}")
             return None
-        if len(urls) > 1:
+        if len(files) > 1:
             print(f"Error: the catalog lists several files, and none names KB{kb_safe}:")
-            for url in urls:
-                print(f"  {url}")
+            for listed in files:
+                print(f"  {listed.url}")
             return None
     update.kb = update.kb or f"KB{kb_safe}"
 
-    update.download_url = download_url
-    print(f"Download URL: {download_url}")
-    others = [url for url in urls if url != download_url]
+    update.download_url = file.url
+    print(f"Download URL: {file.url}")
+    others = [other.url for other in files if other != file]
     if others:
         print("Warning: the catalog lists more files, which this update may need first.")
         print("They are not part of the package:")
         for url in others:
             print(f"  {url}")
 
-    file_ext = _file_extension(download_url)
+    file_ext = _file_extension(file.url)
     file_name = f"{args.os or 'windows'}-KB{kb_safe}-{args.arch}{file_ext}"
     file_name = file_name.replace(" ", "-").lower()
 
     print(f"\nDownloading to: {file_name}")
-    client.download_update(
-        update, str(package_dir / file_name), progress_callback=progress_callback
-    )
-    print("\nDownload complete!")
+    client.download_update(file, str(package_dir / file_name), progress_callback=progress_callback)
+    print(f"\nDownload complete, {file.digest[0].upper()} digest matches")
     return file_name
 
 

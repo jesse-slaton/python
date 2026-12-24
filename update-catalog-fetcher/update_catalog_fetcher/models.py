@@ -3,6 +3,7 @@
 import re
 from dataclasses import dataclass
 from datetime import datetime
+from urllib.parse import unquote, urlsplit
 
 _KB_PATTERN = re.compile(r"(?:KB)?\d+", re.IGNORECASE | re.ASCII)
 
@@ -16,6 +17,35 @@ def validate_kb(kb: str) -> str:
     if _KB_PATTERN.fullmatch(kb) is None:
         raise ValueError(f"invalid KB identifier: {kb!r}")
     return kb
+
+
+@dataclass(frozen=True)
+class CatalogFile:
+    """A file the catalog offers for an update, with its base64 digests."""
+
+    url: str
+    sha256: str = ""
+    sha1: str = ""
+
+    @property
+    def name(self) -> str:
+        """The decoded file name in the URL, in lower case."""
+        return unquote(urlsplit(self.url).path.rsplit("/", 1)[-1]).lower()
+
+    @property
+    def digest(self) -> tuple[str, str]:
+        """The strongest digest given: its algorithm and base64 value.
+
+        The catalog leaves SHA-256 empty for some files, but not SHA-1.
+
+        Raises:
+            ValueError: If there is no digest at all
+        """
+        if self.sha256:
+            return "sha256", self.sha256
+        if self.sha1:
+            return "sha1", self.sha1
+        raise ValueError(f"The catalog gives no digest for {self.url}")
 
 
 @dataclass

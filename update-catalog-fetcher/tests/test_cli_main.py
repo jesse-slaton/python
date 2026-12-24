@@ -1,5 +1,7 @@
 """End-to-end runs of the CLI with the HTTP session replaced."""
 
+import base64
+import hashlib
 import json
 from pathlib import Path
 from unittest import mock
@@ -10,6 +12,16 @@ from update_catalog_fetcher import catalog_client, cli
 
 PAYLOAD = b"x" * 10_000
 URL = "https://catalog.s.download.windowsupdate.com/d/windows10.0-kb5034441-x64_ab{ext}"
+
+
+def dialog(*urls: str, payload: bytes = PAYLOAD) -> str:
+    """The download dialog's script, with the digest of payload for each file."""
+    sha256 = base64.b64encode(hashlib.sha256(payload).digest()).decode()
+    return "".join(
+        f"downloadInformation[0].files[{i}].url = '{url}';\n"
+        f"downloadInformation[0].files[{i}].sha256 = '{sha256}';\n"
+        for i, url in enumerate(urls)
+    )
 
 
 def row(update_id: str, title: str, *, cells: int = 8) -> str:
@@ -42,10 +54,10 @@ def session(monkeypatch: pytest.MonkeyPatch) -> mock.Mock:
     """A requests session that serves TWO_UPDATES and an .msu download."""
     fake = mock.Mock(headers={})
     search = mock.Mock(text=TWO_UPDATES)
-    download = mock.Mock(headers={"content-length": str(len(PAYLOAD))})
+    download = mock.Mock(headers={"content-length": str(len(PAYLOAD))}, is_redirect=False)
     download.iter_content.return_value = [PAYLOAD[:8192], b"", PAYLOAD[8192:]]
     fake.get.side_effect = lambda url, **_: search if "Search.aspx" in url else download
-    fake.post.return_value = mock.Mock(text=f"url = '{URL.format(ext='.msu')}';")
+    fake.post.return_value = mock.Mock(text=dialog(URL.format(ext=".msu")))
     fake.search, fake.download = search, download
     monkeypatch.setattr(catalog_client.requests, "Session", lambda: fake)
     return fake
@@ -123,7 +135,7 @@ def test_no_match(session, monkeypatch, tmp_path, capsys):
 def test_an_update_that_names_no_kb_is_refused(session, monkeypatch, tmp_path, capsys, path):
     session.search.text = results_page(row("id", "Update for x64"))
     host = "https://catalog.s.download.windowsupdate.com"
-    session.post.return_value.text = f"url = '{host}/{path}';"
+    session.post.return_value.text = dialog(f"{host}/{path}")
     assert run(monkeypatch, tmp_path) == 1
     assert "neither the title nor the file names KB5034441" in capsys.readouterr().out
     assert list((tmp_path / "KB5034441").iterdir()) == []
@@ -139,7 +151,7 @@ def test_an_update_with_another_kb_is_refused(session, monkeypatch, tmp_path, ca
 def test_the_file_confirms_the_kb_when_the_title_has_none(session, monkeypatch, tmp_path):
     session.search.text = results_page(row("id", "Update for x64"))
     first = URL.replace("5034441", "5043080").format(ext=".msu")
-    session.post.return_value.text = f"url = '{first}'; url = '{URL.format(ext='.msu')}';"
+    session.post.return_value.text = dialog(first, URL.format(ext=".msu"))
     assert run(monkeypatch, tmp_path) == 0
     package = tmp_path / "KB5034441"
     metadata = json.loads((package / "tanium-deploy-metadata.json").read_text(encoding="utf-8"))
@@ -150,7 +162,7 @@ def test_the_file_confirms_the_kb_when_the_title_has_none(session, monkeypatch, 
 
 def test_other_files_are_named_in_a_warning(session, monkeypatch, tmp_path, capsys):
     first = URL.replace("5034441", "5043080").format(ext=".msu")
-    session.post.return_value.text = f"url = '{first}'; url = '{URL.format(ext='.msu')}';"
+    session.post.return_value.text = dialog(first, URL.format(ext=".msu"))
     assert run(monkeypatch, tmp_path) == 0
     assert session.get.call_args.args[0] == URL.format(ext=".msu")
     out = capsys.readouterr().out
@@ -162,11 +174,18 @@ def test_several_files_that_do_not_name_the_kb_are_refused(session, monkeypatch,
     # The KB in a folder of the URL does not count.
     urls = [URL.format(ext=".msu").replace("kb5034441", f"kb{n}") for n in (5033918, 5033909)]
     urls[1] = urls[1].replace("/d/", "/kb5034441/")
-    session.post.return_value.text = " ".join(f"url = '{url}';" for url in urls)
+    session.post.return_value.text = dialog(*urls)
     assert run(monkeypatch, tmp_path) == 1
     out = capsys.readouterr().out
     assert "several files, and none names KB5034441" in out
     assert all(url in out for url in urls)
+    assert list((tmp_path / "KB5034441").iterdir()) == []
+
+
+def test_a_changed_download_stops_the_run(session, monkeypatch, tmp_path, capsys):
+    session.post.return_value.text = dialog(URL.format(ext=".msu"), payload=b"other")
+    assert run(monkeypatch, tmp_path) == 1
+    assert "does not match the catalog's sha256 digest" in capsys.readouterr().err
     assert list((tmp_path / "KB5034441").iterdir()) == []
 
 
@@ -180,7 +199,7 @@ def test_no_download_url(session, monkeypatch, tmp_path, capsys):
     ("ext", "saved"), [(".cab", ".cab"), (".EXE", ".exe"), (".msu?x=1", ".msu"), ("", ".bin")]
 )
 def test_extension_follows_the_url(session, monkeypatch, tmp_path, ext, saved):
-    session.post.return_value.text = f"url = '{URL.format(ext=ext)}';"
+    session.post.return_value.text = dialog(URL.format(ext=ext))
     assert run(monkeypatch, tmp_path) == 0
     assert (tmp_path / "KB5034441" / f"windows-10-kb5034441-x64{saved}").exists()
 

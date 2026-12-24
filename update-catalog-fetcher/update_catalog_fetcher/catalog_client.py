@@ -1,24 +1,30 @@
 """Client for interacting with Microsoft Update Catalog."""
 
+import base64
+import hashlib
 import re
 from collections.abc import Callable, Iterator
 from datetime import datetime
 from pathlib import Path
-from urllib.parse import unquote, urlsplit
+from urllib.parse import urljoin
+from uuid import uuid4
 
 import requests
 from bs4 import BeautifulSoup
 
-from .models import WindowsUpdate
+from .models import CatalogFile, WindowsUpdate
 
 # Cells in a result row: icon, title, products, classification, date, version,
 # size and the Download button. Shorter rows are headers or notices.
 MIN_RESULT_CELLS = 8
-# The two services the catalog serves files from. HTTPS only: nothing else checks yet
-# that a download is what the catalog offered.
+# One field of a file in the download dialog's script.
+FILE_FIELD = re.compile(r"\.files\[(\d+)\]\.(url|digest|sha256) = '([^']*)'")
+# The two services the catalog serves files from. Plain HTTP is fine: every download
+# is compared with the digest from the catalog's page, and that page uses HTTPS.
 DOWNLOAD_LINK = re.compile(
-    r"https://[a-zA-Z0-9.-]+\.(?:windowsupdate|delivery\.mp\.microsoft)\.com/[^\s'\"]+"
+    r"https?://[a-zA-Z0-9.-]+\.(?:windowsupdate|delivery\.mp\.microsoft)\.com/[^\s'\"]+"
 )
+MAX_REDIRECTS = 5
 
 
 class UpdateCatalogClient:
@@ -192,14 +198,14 @@ class UpdateCatalogClient:
             and arch_filter.lower() != update.architecture.lower()
         )
 
-    def get_download_urls(self, update_id: str) -> list[str]:
-        """Get the URL of every file the catalog lists for an update.
+    def get_files(self, update_id: str) -> list[CatalogFile]:
+        """Get every file the catalog lists for an update.
 
         Args:
             update_id: The update ID from the catalog
 
         Returns:
-            The URLs in the catalog's order; empty when there are none
+            The files in the catalog's order; empty when there are none
         """
         response = self.session.post(
             self.DOWNLOAD_URL,
@@ -207,73 +213,89 @@ class UpdateCatalogClient:
             headers={"Content-Type": "application/x-www-form-urlencoded"},
         )
         response.raise_for_status()
-        return list(dict.fromkeys(DOWNLOAD_LINK.findall(response.text)))
 
-    def get_download_url(self, update_id: str, kb_number: str | None = None) -> str | None:
-        """Get the download URL for a specific update.
+        fields: dict[str, dict[str, str]] = {}
+        for index, name, value in FILE_FIELD.findall(response.text):
+            fields.setdefault(index, {})[name] = value
+        return [
+            CatalogFile(file["url"], sha256=file.get("sha256", ""), sha1=file.get("digest", ""))
+            for file in fields.values()
+            if DOWNLOAD_LINK.fullmatch(file.get("url", ""))
+        ]
 
-        Args:
-            update_id: The update ID from the catalog
-            kb_number: The KB number without its prefix. An update can list the
-                updates it depends on first, so the file named after this KB wins
+    @staticmethod
+    def choose_file(files: list[CatalogFile], kb_number: str | None) -> CatalogFile | None:
+        """Pick the file named after the KB, else the first; None when there are none.
 
-        Returns:
-            Download URL or None if not found
+        An update can list the updates it depends on first.
         """
-        return self.choose_download_url(self.get_download_urls(update_id), kb_number)
-
-    @staticmethod
-    def file_name(url: str) -> str:
-        """The decoded name of the file a URL points to, in lower case."""
-        return unquote(urlsplit(url).path.rsplit("/", 1)[-1]).lower()
-
-    @staticmethod
-    def choose_download_url(urls: list[str], kb_number: str | None) -> str | None:
-        """Pick the file named after the KB, else the first; None when there are none."""
         pattern = rf"kb{kb_number}(?!\d)"
-        names = [(url, UpdateCatalogClient.file_name(url)) for url in urls if kb_number]
-        named = [url for url, name in names if re.search(pattern, name)]
-        return next(iter(named or urls), None)
+        named = [f for f in files if kb_number and re.search(pattern, f.name)]
+        return next(iter(named or files), None)
+
+    def _open_download(self, url: str) -> requests.Response:
+        """Request a file, following redirects only to the services in DOWNLOAD_LINK.
+
+        The digest protects the file, but not the hosts that a redirect could reach.
+        """
+        for _ in range(MAX_REDIRECTS + 1):
+            response = self.session.get(url, stream=True, allow_redirects=False)
+            if not response.is_redirect:
+                response.raise_for_status()
+                return response
+            response.close()
+            url = urljoin(url, response.headers["location"])
+            if not DOWNLOAD_LINK.fullmatch(url):
+                raise ValueError(f"The download was redirected to {url}")
+        raise ValueError("The download was redirected too many times")
 
     def download_update(
         self,
-        update: WindowsUpdate,
+        file: CatalogFile,
         output_path: str,
         progress_callback: Callable[[int, int], None] | None = None,
     ) -> str:
         """Download an update file.
 
         Args:
-            update: The WindowsUpdate to download
+            file: The file to download, from get_files
             output_path: Path to save the downloaded file
             progress_callback: Optional callback for progress updates
 
         Returns:
             Path to the downloaded file
+
+        Raises:
+            ValueError: If the catalog gives no digest, or the download does not
+                match it or is redirected to another service. After any error no new
+                file is left behind
         """
-        # Get download URL if not already set
-        if not update.download_url:
-            update.download_url = self.get_download_url(update.update_id, update.kb_number)
-
-        if not update.download_url:
-            raise ValueError(f"No download URL found for update {update.update_id}")
-
-        # Download the file
-        # The catalog's links answer directly. A redirect could lead away from HTTPS.
-        response = self.session.get(update.download_url, stream=True, allow_redirects=False)
-        response.raise_for_status()
-        if response.status_code in range(300, 400):
-            raise ValueError(f"The download was redirected: {update.download_url}")
+        algorithm, expected = file.digest
+        response = self._open_download(file.url)
 
         total_size = int(response.headers.get("content-length", 0))
         downloaded = 0
+        digest = hashlib.new(algorithm, usedforsecurity=algorithm != "sha1")
 
-        with Path(output_path).open("wb") as f:
-            for chunk in response.iter_content(chunk_size=8192):
-                if chunk:
-                    f.write(chunk)
-                    downloaded += len(chunk)
-                    if progress_callback:
-                        progress_callback(downloaded, total_size)
+        # Under another name until it is checked, so that neither a partial nor a
+        # wrong download is ever taken for the update, and an earlier good one stays.
+        # The name is this download's own: another run may write to the same folder.
+        path = Path(output_path)
+        partial = path.with_name(f"{path.name}.{uuid4().hex}.partial")
+        partial.touch(exist_ok=False)
+        try:
+            with partial.open("wb") as f:
+                for chunk in response.iter_content(chunk_size=8192):
+                    if chunk:
+                        f.write(chunk)
+                        digest.update(chunk)
+                        downloaded += len(chunk)
+                        if progress_callback:
+                            progress_callback(downloaded, total_size)
 
+            if base64.b64encode(digest.digest()).decode() != expected:
+                raise ValueError(f"The download does not match the catalog's {algorithm} digest")
+            partial.replace(path)
+        finally:
+            partial.unlink(missing_ok=True)
         return output_path
