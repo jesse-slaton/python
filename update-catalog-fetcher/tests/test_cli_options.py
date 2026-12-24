@@ -13,3 +13,11 @@ def test_verbose_spellings(flag: str) -> None:
 
 def test_verbose_default_off() -> None:
     assert build_parser().parse_args(["--kb", "KB1"]).verbose is False
+
+
+@pytest.mark.parametrize("kb", ["KB5034441$(calc)", "../KB1", "", "KB"])
+def test_kb_must_be_a_kb_number(kb: str, capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as exc:
+        build_parser().parse_args(["--kb", kb])
+    assert exc.value.code == 2
+    assert "invalid KB identifier" in capsys.readouterr().err
