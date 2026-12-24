@@ -99,6 +99,10 @@ Close any other open copy of the application first. This will:
 3. Replace the current executable (the old one is deleted at the next start)
 4. Prompt to restart
 
+If the computer stops in the moment between moving the old executable aside and
+putting the new one in place, `packagemanager-tui.exe` is missing. Rename
+`packagemanager-tui.exe.old` back to `packagemanager-tui.exe`.
+
 ## Requirements
 
 - Windows 10 or later

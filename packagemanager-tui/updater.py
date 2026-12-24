@@ -3,6 +3,7 @@
 import asyncio
 import contextlib
 import hashlib
+import os
 import shutil
 import sys
 import tempfile
@@ -122,13 +123,15 @@ class Updater:
 
         current_exe = Path(sys.executable)
         old_exe = Updater._old_executable()
-        staged_exe = current_exe.with_suffix(".exe.new")
+        # One name per process, so an update running at the same time cannot swap in
+        # or delete this one's checked file.
+        staged_exe = current_exe.with_suffix(f".exe.{os.getpid()}.new")
         try:
             shutil.copy2(new_exe_path, staged_exe)
             current_exe.replace(old_exe)
             try:
                 staged_exe.replace(current_exe)
-            except OSError:
+            except BaseException:  # Ctrl+C too: the normal path must not stay empty
                 old_exe.replace(current_exe)
                 raise
         except OSError as e:
@@ -171,8 +174,10 @@ class Updater:
             return False
 
         # Apply update
-        applied = Updater.apply_update(update_file)
-        shutil.rmtree(update_file.parent, ignore_errors=True)
+        try:
+            applied = Updater.apply_update(update_file)
+        finally:
+            shutil.rmtree(update_file.parent, ignore_errors=True)
         if applied:
             print(f"Restart the application to use version {new_version}")
             return True
