@@ -92,11 +92,11 @@ To update the application to the latest version:
 packagemanager-tui.exe -U
 ```
 
-This will:
+Close any other open copy of the application first. This will:
 
 1. Check GitHub releases for the latest version
-2. Download the new executable if available
-3. Replace the current executable
+2. Download the new executable if available, and check its SHA-256 digest
+3. Replace the current executable (the old one is deleted at the next start)
 4. Prompt to restart
 
 ## Requirements
@@ -110,6 +110,7 @@ This will:
 - **packagemanager_tui.py**: Main application with Textual UI
 - **package_manager.py**: Winget integration and async package operations
 - **widgets.py**: Custom TUI widgets (PackageTable, SearchBox, StatusBar)
+- **version.py**: The application version; bump it before tagging a release
 - **updater.py**: Self-update functionality via GitHub releases
 - **build.spec**: PyInstaller configuration for EXE generation
 

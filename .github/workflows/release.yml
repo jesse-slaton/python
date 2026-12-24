@@ -28,6 +28,19 @@ jobs:
         with:
           python-version: '3.12'
 
+      # The updater compares this version with the newest tag, so a mismatch would
+      # offer the same update forever.
+      - name: Check that the tag matches the application version
+        shell: bash
+        working-directory: packagemanager-tui
+        run: |
+          set -euo pipefail
+          version="$(python -c 'from version import VERSION; print(VERSION)')"
+          if [ "${GITHUB_REF_NAME}" != "v${version}" ]; then
+            echo "::error::Tag ${GITHUB_REF_NAME} does not match packagemanager-tui/version.py (${version})"
+            exit 1
+          fi
+
       # Release gate: re-audit every CI lock with Windows markers at tag time
       # (the same audit as CI's security-windows job, which runs on every PR).
       # pip-audit comes from the hash-locked security lock, in its own venv so
