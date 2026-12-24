@@ -5,7 +5,7 @@ import re
 import sys
 import traceback
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from .catalog_client import UpdateCatalogClient
 from .metadata_generator import MetadataGenerator
@@ -176,7 +176,7 @@ def _download(
     if update.kb is None:
         # The install check and the remove script look for this KB, so it must be the
         # update's own. The search does not promise that, but the file's name shows it.
-        name = urlsplit(download_url).path.rsplit("/", 1)[-1]
+        name = unquote(urlsplit(download_url).path.rsplit("/", 1)[-1])
         if re.search(rf"kb{kb_safe}(?!\d)", name.lower()) is None:
             print(f"Error: neither the title nor the file names KB{kb_safe}: {name}")
             return None

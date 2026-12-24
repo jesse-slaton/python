@@ -112,8 +112,13 @@ def test_no_match(session, monkeypatch, tmp_path, capsys):
 
 @pytest.mark.parametrize(
     "path",
-    ["d/windows10.0-kb50344410-x64.msu", "kb5034441/other.msu", "d/other.msu?name=kb5034441"],
-    ids=["longer number", "folder", "query"],
+    [
+        "d/windows10.0-kb50344410-x64.msu",
+        "d/windows10.0-kb5034441%30-x64.msu",
+        "kb5034441/other.msu",
+        "d/other.msu?name=kb5034441",
+    ],
+    ids=["longer number", "encoded digit", "folder", "query"],
 )
 def test_an_update_that_names_no_kb_is_refused(session, monkeypatch, tmp_path, capsys, path):
     session.search.text = results_page(row("id", "Update for x64"))
