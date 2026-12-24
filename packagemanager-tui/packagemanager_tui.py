@@ -17,9 +17,8 @@ from textual.widgets import Button, Footer, Header, Label, Static, TabbedContent
 
 from package_manager import WingetManager
 from updater import Updater
+from version import VERSION
 from widgets import PackageTable, SearchBox, StatusBar
-
-VERSION = "1.0.0"
 
 
 class PackageManagerTUI(App):
@@ -374,11 +373,11 @@ def build_parser() -> argparse.ArgumentParser:
 def main() -> None:
     """Main entry point with argument parsing."""
     args = build_parser().parse_args()
+    Updater.remove_old_executable()
 
     if args.update:
         # Run updater
-        asyncio.run(Updater.perform_update())
-        sys.exit(0)
+        sys.exit(0 if asyncio.run(Updater.perform_update()) else 1)
 
     # Run the TUI application
     app = PackageManagerTUI()
