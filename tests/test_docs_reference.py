@@ -1,7 +1,7 @@
 """Tests for scripts/docs_reference.py, on a small repository and on this one."""
 
-import html
 import importlib.util
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -21,16 +21,47 @@ class Box:
     """A box."""
 
     def open(self, hard: bool) -> None:
-        """Open the box.
+        """Open the box when count > limit.
 
         Args:
             hard: Pull harder
+
+        Returns:
+            The box
         """
 
+    def shut(self) -> None:
+        """Shut the box.
+
+        Returns:
+            The box
+        """
 
 
 def _private() -> None:
     """Hidden."""
+'''
+MARKDOWN = '''"""Do it in steps.
+
+1. Read the [style
+   guide](https://example.com/style)
+2. Run `go <NAME>`, *then* stop
+
+```python
+go("x") >= 1
+```
+"""
+
+
+def go(mode: str) -> str:
+    """Go.
+
+    Args:
+        mode: One of these:
+
+            1. fast
+            2. slow
+    """
 '''
 COMMAND = '"""Do a thing.\n\nUsage:\n    cmd <FILE>\n"""\n\n\ndef run() -> None:\n    """Run."""\n'
 PARSER = '''"""A command."""
@@ -44,20 +75,51 @@ def {name}():
 '''
 
 
-# Only the docs session installs the Markdown renderer, and it runs this file too.
-needs_renderer = pytest.mark.skipif(
+CONFIG = """
+[project]
+site_name = "Test"
+[project.plugins.mkdocstrings.handlers.python]
+paths = ["packagemanager-tui", "scripts"]
+[project.plugins.mkdocstrings.handlers.python.options]
+show_root_heading = true
+"""
+
+# Only the docs session installs the site generator, and it runs this file too.
+needs_generator = pytest.mark.skipif(
     importlib.util.find_spec("zensical") is None, reason="needs the docs lock"
 )
 
 
+def repository(root: Path) -> Path:
+    """Write a small repository with two library modules and one command."""
+    subprocess.run(["git", "init", "-q", str(root)], check=True)  # noqa: S603, S607
+    write(root, "packagemanager-tui/box.py", MODULE)
+    write(root, "packagemanager-tui/steps.py", MARKDOWN)
+    write(root, "scripts/cmd.py", COMMAND)
+    write(root, "tests/test_box.py", "")
+    write(root, "docs/index.md", "# Home\n")
+    write(root, "zensical.toml", CONFIG)
+    return root
+
+
 @pytest.fixture
 def root(tmp_path: Path) -> Path:
-    """A repository with one library module and one command."""
-    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)  # noqa: S603, S607
-    write(tmp_path, "packagemanager-tui/box.py", MODULE)
-    write(tmp_path, "scripts/cmd.py", COMMAND)
-    write(tmp_path, "tests/test_box.py", "")
-    return tmp_path
+    return repository(tmp_path)
+
+
+@pytest.fixture(scope="module")
+def template(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """The small repository with its site, built once because a build takes a second."""
+    root = repository(tmp_path_factory.mktemp("template"))
+    docs_reference.write_pages(root, docs_reference.pages(root))
+    docs_reference.build(root)
+    return root
+
+
+@pytest.fixture
+def built(template: Path, tmp_path: Path) -> Path:
+    """A copy of the small repository with its current site."""
+    return shutil.copytree(template, tmp_path / "built")
 
 
 def write(root: Path, name: str, text: str) -> None:
@@ -66,16 +128,11 @@ def write(root: Path, name: str, text: str) -> None:
     path.write_text(text, encoding="utf-8")
 
 
-def build(root: Path, page: str, ids: list[str], text: str) -> None:
-    """Write a page the way the site generator would."""
-    anchors = "".join(f'<h2 id="{name}"></h2>' for name in ids)
-    write(root, f"site/reference/{page}/index.html", anchors + html.escape(text))
-
-
-def build_all(root: Path) -> None:
-    text = "Tools for tests. A box. Open the box. Parameters: hard bool Pull harder"
-    build(root, "packagemanager-tui", ["box", "box.Box", "box.Box.open"], text)
-    build(root, "scripts", ["cmd", "cmd.run"], "Do a thing. Usage: cmd <FILE> Run.")
+def edit(path: Path, old: str, new: str) -> None:
+    """Replace the last occurrence of `old` in a file."""
+    head, found, tail = path.read_text(encoding="utf-8").rpartition(old)
+    assert found
+    path.write_text(head + new + tail, encoding="utf-8")
 
 
 def test_pages_list_every_module(root: Path) -> None:
@@ -126,88 +183,85 @@ def test_module_without_a_docstring_is_an_error(root: Path) -> None:
         docs_reference.pages(root)
 
 
-@needs_renderer
-def test_current_site_has_no_problems(root: Path) -> None:
-    build_all(root)
-    assert docs_reference.problems(root, root / "site") == []
-
-
-@needs_renderer
-def test_missing_page_is_reported(root: Path) -> None:
-    build_all(root)
-    (root / "site/reference/scripts/index.html").unlink()
-    found = docs_reference.problems(root, root / "site")
-    assert [problem.partition(": ")[2] for problem in found] == [
-        "cmd is missing",
-        "cmd.run is missing",
-    ]
-
-
-@needs_renderer
 @pytest.mark.parametrize(
-    ("old", "new", "problem"),
+    "source",
     [
-        ("Pull harder", "Pull softly", "box.Box.open lacks this docstring line: Pull softly"),
-        ("def _private() -> None:", "def public() -> None:", "box.public is missing"),
+        "import argparse\nargparse.ArgumentParser()",
+        "import argparse as a\na.ArgumentParser()",
+        "from argparse import ArgumentParser\nArgumentParser()",
+        "from argparse import ArgumentParser as Parser\nParser()",
+        "def f():\n    from argparse import Action, ArgumentParser as P\n    return P()",
     ],
 )
-def test_changed_source_makes_the_site_stale(root: Path, old: str, new: str, problem: str) -> None:
-    build_all(root)
-    write(root, "packagemanager-tui/box.py", MODULE.replace(old, new))
-    found = docs_reference.problems(root, root / "site")
-    assert len(found) == 1
-    assert problem in found[0]
+def test_parser_is_found_under_any_name(source: str) -> None:
+    assert docs_reference.uses_argparse(source)
 
 
-MARKDOWN = """Do it in steps.
+def test_other_calls_are_not_parsers() -> None:
+    source = "from argparse import Namespace as Parser\nfrom x import ArgumentParser as P\n"
+    assert not docs_reference.uses_argparse(source + "Parser()\nP()\n")
 
-1. Read the [style
-   guide](https://example.com/style)
-2. Run `go <NAME>`, *then* stop
 
-- [ ] An open item
+def check(root: Path) -> list[str]:
+    return docs_reference.problems(root, root / "site")
 
-```python
-go("x")
-```
 
-Args:
-    mode: One of these:
+@needs_generator
+def test_current_site_has_no_problems(built: Path) -> None:
+    assert check(built) == []
 
-        1. fast
-        2. slow
-    name (str): See [the list][names]
 
-Returns:
-    The result, as in https://example.com/result
+@needs_generator
+def test_missing_page_is_reported(built: Path) -> None:
+    page = built / "site/reference/scripts/index.html"
+    page.unlink()
+    assert check(built) == [f"{page}: not built"]
 
-[names]: https://example.com/names
-"""
-SHOWN = (
-    'Do it in steps. Read the style guide Run go <NAME>, then stop An open item go("x") '
-    "Parameters: mode One of these: fast slow name str See the list "
-    "Returns: The result, as in https://example.com/result"
+
+@needs_generator
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("Pull harder", "Pull softly"),
+        ("count > limit", "count >= limit"),
+        ("def _private", "def public"),
+    ],
 )
+def test_changed_source_makes_the_site_stale(built: Path, old: str, new: str) -> None:
+    edit(built / "packagemanager-tui/box.py", old, new)
+    (problem,) = check(built)
+    assert "packagemanager-tui/index.html: not what the current sources give" in problem
 
 
-@needs_renderer
-def test_valid_markdown_in_a_docstring_passes() -> None:
-    shown = docs_reference._letters(SHOWN)
-    assert docs_reference.lost_lines(MARKDOWN, shown) == []
-    assert docs_reference.lost_lines(MARKDOWN, shown.replace("slow", "")) == ["slow"]
-    assert docs_reference.lost_lines(MARKDOWN, shown.replace("thelist", "")) == ["See the list"]
+@needs_generator
+def test_text_lost_from_one_section_is_reported(built: Path) -> None:
+    page = built / "site/reference/packagemanager-tui/index.html"
+    edit(page, "The box", "")
+    assert "The box" in page.read_text(encoding="utf-8")
+    assert len(check(built)) == 1
 
 
-def test_help_of_both_tools_is_checked(tmp_path: Path) -> None:
+@needs_generator
+def test_check_rejects_a_removed_docstring(built: Path) -> None:
+    edit(built / "scripts/cmd.py", '"""Run."""', "...")
+    with pytest.raises(ValueError, match=r"add a docstring to cmd\.run$"):
+        check(built)
+
+
+@needs_generator
+def test_text_the_docstring_parser_drops_is_reported(built: Path) -> None:
+    dropped = "Tools for tests.\n\nClasses:\n    always  kept: one\n    strict  dropped\n"
+    edit(built / "packagemanager-tui/box.py", "Tools for tests.", dropped)
+    assert "strict  dropped" in check(built)[0]
+
+
+@needs_generator
+def test_object_hidden_by_the_settings_is_reported(built: Path) -> None:
+    write(built, "zensical.toml", CONFIG + 'filters = ["!^shut$"]\n')
+    assert "packagemanager-tui.md: box.Box.shut is missing" in check(built)
+
+
+def test_help_of_both_tools() -> None:
     pages = docs_reference.pages(REPO_ROOT)
     assert "--os-edition-id" in pages["cli/update-catalog-fetcher.md"]
     assert "usage: packagemanager-tui " in pages["cli/packagemanager-tui.md"]
-
-    def missing() -> list[str]:
-        found = docs_reference.problems(REPO_ROOT, tmp_path / "site")
-        return [problem for problem in found if "the current help of" in problem]
-
-    assert len(missing()) == 2
-    for project in ("packagemanager-tui", "update-catalog-fetcher"):
-        build(tmp_path, f"cli/{project}", [], pages[f"cli/{project}.md"])
-    assert missing() == []

@@ -148,7 +148,7 @@ def docs(session: nox.Session) -> None:
     session.run("zensical", "build", "--clean", "--strict")
     session.run("python", "scripts/check_docs_site.py")
     session.run("python", "scripts/docs_reference.py", "--check")
-    # The tests session has no Markdown renderer and skips the tests that need one.
+    # The tests session has no site generator and skips the tests that need one.
     session.run("python", "-m", "pytest", "tests/test_docs_reference.py", "-o", "addopts=")
 
 
