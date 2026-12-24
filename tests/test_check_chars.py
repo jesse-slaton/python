@@ -131,14 +131,14 @@ def test_vendored_ranges_carry_a_version() -> None:
 
 def _git_repo(tmp_path: Path, files: Mapping[str, str]) -> Path:
     root = make_repo(tmp_path, files)
-    subprocess.run(["git", "init", "-q"], cwd=root, check=True)  # noqa: S607
-    subprocess.run(["git", "add", "-A"], cwd=root, check=True)  # noqa: S607
+    subprocess.run(["git", "init", "-q"], cwd=root, check=True)  # noqa: S607 - git from PATH, as a user runs it
+    subprocess.run(["git", "add", "-A"], cwd=root, check=True)  # noqa: S607 - git from PATH, as a user runs it
     return root
 
 
 def test_cli_exit_codes_and_output(tmp_path: Path) -> None:
     root = _git_repo(tmp_path, {"bad.py": "x = 1 \U0001f600\n", "good.py": "x = 1\n"})
-    proc = subprocess.run(  # noqa: S603
+    proc = subprocess.run(  # noqa: S603 - test-controlled argv
         [sys.executable, str(SCRIPT)], cwd=root, capture_output=True, text=True, check=False
     )
     assert proc.returncode == 1
@@ -146,7 +146,7 @@ def test_cli_exit_codes_and_output(tmp_path: Path) -> None:
     assert "good.py" not in proc.stdout
     assert "Fix:" in proc.stdout
     (root / "bad.py").write_text("x = 1\n", encoding="utf-8")
-    proc = subprocess.run(  # noqa: S603
+    proc = subprocess.run(  # noqa: S603 - test-controlled argv
         [sys.executable, str(SCRIPT)], cwd=root, capture_output=True, text=True, check=False
     )
     assert proc.returncode == 0, proc.stdout
@@ -157,7 +157,7 @@ def test_cli_message_mode(tmp_path: Path) -> None:
     bad.write_text("feat: add thing \U0001f680\n", encoding="utf-8")
     good = tmp_path / "msg-good"
     good.write_text("feat: add thing\n", encoding="utf-8")
-    run = lambda p: subprocess.run(  # noqa: E731, S603
+    run = lambda p: subprocess.run(  # noqa: E731, S603 - a one-line helper; test-controlled argv
         [sys.executable, str(SCRIPT), "--message", str(p)],
         capture_output=True,
         text=True,
@@ -170,7 +170,7 @@ def test_cli_message_mode(tmp_path: Path) -> None:
 
 def test_repo_tree_is_clean() -> None:
     """The real tracked tree must pass (the acceptance criterion)."""
-    proc = subprocess.run(  # noqa: S603
+    proc = subprocess.run(  # noqa: S603 - test-controlled argv
         [sys.executable, str(SCRIPT)], cwd=ROOT, capture_output=True, text=True, check=False
     )
     assert proc.returncode == 0, proc.stdout
@@ -192,7 +192,7 @@ SCISSORS_MSG = (
 
 
 def _run_message(path: Path) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(  # noqa: S603
+    return subprocess.run(  # noqa: S603 - test-controlled argv
         [sys.executable, str(SCRIPT), "--message", str(path)],
         capture_output=True,
         text=True,
@@ -296,7 +296,7 @@ def test_nul_free_legacy_bytes_in_file_are_invalid_utf8(tmp_path: Path, data: by
 def test_nul_free_legacy_bytes_in_message_are_invalid_utf8(tmp_path: Path, data: bytes) -> None:
     msg = tmp_path / "msg"
     msg.write_bytes(data)
-    proc = subprocess.run(  # noqa: S603
+    proc = subprocess.run(  # noqa: S603 - test-controlled argv
         [sys.executable, str(SCRIPT), "--message", str(msg)],
         capture_output=True,
         text=True,

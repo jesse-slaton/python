@@ -203,6 +203,8 @@ Configuration is in `sonar-project.properties`.
 
 ### Code Coverage Target
 
+- `update-catalog-fetcher` has an enforced floor (`fail_under` in its `pyproject.toml`): CI fails when
+  coverage drops below it. Raise it as coverage grows
 - Maintain >80% code coverage for all modules
 - Critical modules should have >90% coverage
 - All public functions must have tests
