@@ -80,9 +80,8 @@ python packagemanager_tui.py
 
 ### Command Line Options
 
-- `-U`, `--update` - Check for and install application updates
-- `-v`, `-V`, `--version` - Show version information
-- `-h`, `--help` - Show help message
+See the [command line reference](https://jesse-slaton.github.io/python/reference/cli/packagemanager-tui/),
+or run it with `--help`.
 
 ### Self-Updating
 

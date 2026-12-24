@@ -8,7 +8,8 @@ it does not look at links that start with https. Run this after the build; it fa
 - a page that the build did not write
 - a link to a file, folder, heading or line of this repository that is not in git, or
   that is written in another form than `<repo_url>/blob/main/<path>`
-- a link to a page or heading of the published site that the build did not write
+- a link to a page or heading of the published site that the build did not write, on the
+  site itself or in a Markdown file elsewhere in the repository, such as a README
 - a relative link to a page that is not in git: it works on the site, but not for
   someone who reads the source on GitHub
 - a root document (README.md, DEVELOPMENT.md, SECURITY.md) that no page links to
@@ -197,6 +198,16 @@ def source_link_problems(docs: str, page: str, markdown: str, tracked: set[str])
     return found
 
 
+def readme_problems(root: Path, site: Path, site_url: str, names: list[str]) -> list[str]:
+    """Return a message for every broken link to the published site in these files."""
+    found = []
+    for name in names:
+        for link in read_markdown((root / name).read_text(encoding="utf-8")).targets:
+            if problem := site_link_problem(site, site_url, link):
+                found.append(f"{name}: {link}: {problem}")
+    return found
+
+
 def problems(root: Path) -> list[str]:
     """Return a message for every problem in the site built from `root`."""
     project = tomllib.loads((root / "zensical.toml").read_text(encoding="utf-8"))["project"]
@@ -227,6 +238,12 @@ def problems(root: Path) -> list[str]:
                 linked.add(path)
                 if problem := link_problem(root, tracked, path, link):
                     found.append(f"docs/{page}: {link}: {problem}")
+    readmes = sorted(
+        name
+        for name in tracked
+        if name.endswith(".md") and (root / name).is_file() and docs not in (root / name).parents
+    )
+    found += readme_problems(root, site, project["site_url"], readmes)
     found += [f"{name}: no page links to it" for name in ROOT_DOCUMENTS if name not in linked]
     return found
 

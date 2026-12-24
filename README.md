@@ -2,6 +2,9 @@
 
 Python-based utilities and tools.
 
+**Documentation: <https://jesse-slaton.github.io/python/>** covers getting started, the
+command line and API of each tool, and how to contribute.
+
 ## Projects
 
 ### Package Manager TUI
@@ -25,22 +28,14 @@ Python tool to fetch Windows updates from Microsoft Update Catalog and generate 
 
 ## Requirements
 
-- Python 3.12+
-- See individual project requirements
-
-## Structure
-
-```text
-python/
-  packagemanager-tui/       # Package manager TUI application
-  update-catalog-fetcher/   # Microsoft Update Catalog fetcher for Tanium Deploy
-  .gitignore               # Python gitignore
-  README.md                # This file
-```
+Python 3.12 or later. [Getting started](https://jesse-slaton.github.io/python/guides/getting-started/)
+lists what each tool needs.
 
 ## Development
 
-See individual project directories for specific development instructions.
+[Contributing](https://jesse-slaton.github.io/python/guides/contributing/) is the short
+path from a clone to a merged pull request, and [DEVELOPMENT.md](DEVELOPMENT.md) has the
+details. Report a vulnerability as [SECURITY.md](SECURITY.md) describes.
 
 ---
 
