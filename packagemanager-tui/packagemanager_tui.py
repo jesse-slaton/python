@@ -8,10 +8,10 @@ Built with Textual framework for async operations and rich UI.
 import argparse
 import asyncio
 import sys
-from typing import Any
+from typing import Any, ClassVar
 
 from textual.app import App, ComposeResult
-from textual.binding import Binding
+from textual.binding import Binding, BindingType
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.widgets import Button, Footer, Header, Label, Static, TabbedContent, TabPane
 
@@ -82,7 +82,7 @@ class PackageManagerTUI(App):
     }
     """
 
-    BINDINGS = [  # noqa: RUF012  Textual BINDINGS is a framework-defined class attribute, never mutated
+    BINDINGS: ClassVar[list[BindingType]] = [
         Binding("q", "quit", "Quit"),
         Binding("ctrl+r", "refresh", "Refresh"),
     ]

@@ -1,9 +1,10 @@
 """Custom widgets for the Package Manager TUI."""
 
-from typing import Any
+from typing import Any, ClassVar
 
 from rich.text import Text
 from textual.app import ComposeResult
+from textual.binding import BindingType
 from textual.containers import Container
 from textual.message import Message
 from textual.widgets import DataTable, Input, Label, Static
@@ -20,7 +21,7 @@ UNCHECKED = Text("[ ]")
 class PackageTable(DataTable):
     """Data table for displaying packages with checkbox selection."""
 
-    BINDINGS = [  # noqa: RUF012  Textual BINDINGS is a framework-defined class attribute, never mutated
+    BINDINGS: ClassVar[list[BindingType]] = [
         ("space", "toggle_selection", "Toggle Selection"),
         ("ctrl+a", "select_all", "Select All"),
         ("ctrl+d", "deselect_all", "Deselect All"),
