@@ -193,6 +193,50 @@ def test_relative_link_to_a_page_that_is_not_in_git(root: Path) -> None:
     ]
 
 
+@pytest.mark.parametrize(
+    "block",
+    [
+        "```text\n```not-a-closer\n{}\n```",
+        "```\n~~~\n{}\n```",
+        "````\n```\n{}\n````",
+        "```\n{}\n`````  ",
+        "1. Step\n\n    ```bash\n    {}\n    ```",
+    ],
+)
+def test_code_blocks_end_where_github_ends_them(block: str) -> None:
+    links = block.format("[in](in.md)") + "\n\n[out](out.md)\n"
+    assert check_docs_site.read_markdown(links).targets == ["out.md"]
+    headings = block.format("# In") + "\n\n# Out\n"
+    assert check_docs_site.heading_anchors(headings) == {"out"}
+
+
+@pytest.mark.parametrize(
+    "link",
+    [
+        "[setup](<guides/setup_(windows).md>)",
+        "[setup](guides/setup_(windows).md)",
+        '[setup](guides/setup_(windows).md "Set it up")',
+        "[setup]\n\n[setup]: <guides/setup_(windows).md>",
+    ],
+)
+def test_link_targets_with_parentheses(link: str) -> None:
+    assert check_docs_site.read_markdown(link).targets == ["guides/setup_(windows).md"]
+
+
+@pytest.mark.parametrize(
+    ("heading", "anchor"),
+    [
+        ("## The *fast* and __safe__ way", "the-fast-and-safe-way"),
+        ("## Use [the gate](https://example.com/gate_(local)) first", "use-the-gate-first"),
+        ("## Set `NO_GLYPHS` in snake_case ##", "set-no_glyphs-in-snake_case"),
+        ("Underlined\n----------", "underlined"),
+        ("#57 is an issue, not a heading", None),
+    ],
+)
+def test_heading_anchors_use_the_text_of_the_heading(heading: str, anchor: str | None) -> None:
+    assert check_docs_site.heading_anchors(heading) == ({anchor} if anchor else set())
+
+
 def test_root_document_that_no_page_links_to(root: Path) -> None:
     (root / "site/index.html").write_text(link("README.md") + link("SECURITY.md"), encoding="utf-8")
     (root / "site/guides/setup/index.html").write_text("", encoding="utf-8")

@@ -16,7 +16,8 @@ it does not look at links that start with https. Run this after the build; it fa
 Usage:
     python scripts/check_docs_site.py
 
-Exits 1 on any problem and 0 when clean. Stdlib only (Python 3.12+).
+Exits 1 on any problem and 0 when clean. Reads Markdown with markdown-it-py, which
+follows the same rules as GitHub; the test lock has it, as a requirement of Textual.
 """
 
 import posixpath
@@ -30,44 +31,54 @@ from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
+from markdown_it import MarkdownIt
+
 ROOT_DOCUMENTS = ("README.md", "DEVELOPMENT.md", "SECURITY.md")
-FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,}).*?^ {0,3}\1", re.MULTILINE | re.DOTALL)
+HEADINGS = {"h1", "h2", "h3", "h4", "h5", "h6"}
 GITHUB_HOSTS = {"github.com", "www.github.com", "raw.githubusercontent.com"}
 # Pages of a repository that show a file or folder of one branch.
 FILE_VIEWS = {"blob", "tree", "edit", "raw", "blame"}
-CODE_SPAN = re.compile(r"(`+).+?\1")
-MARKDOWN_LINK = re.compile(r"\]\(\s*<?([^)\s>]+)|^ {0,3}\[[^\]]+\]:\s*<?([^\s>]+)", re.MULTILINE)
 LINES = re.compile(r"L(\d+)(?:C\d+)?(?:-L(\d+)(?:C\d+)?)?")
-HEADING = re.compile(r"^#{1,6} +(.+?)(?: +#+)? *$", re.MULTILINE)
 
 
 class _Page(HTMLParser):
-    """Collect the target of every link and the id of every element on a page."""
+    """Collect the link and image targets, the element ids and the headings of a page."""
 
-    def __init__(self) -> None:
+    def __init__(self, html: str) -> None:
         super().__init__()
         self.targets: list[str] = []
         self.ids: set[str] = set()
+        self.headings: list[str] = []
+        self._in_heading = False
+        self.feed(html)
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         values = dict(attrs)
-        if tag == "a" and (href := values.get("href")):
-            self.targets.append(href)
+        if target := values.get({"a": "href", "img": "src"}.get(tag, "")):
+            self.targets.append(target)
         if element_id := values.get("id"):
             self.ids.add(element_id)
+        if tag in HEADINGS:
+            self._in_heading = True
+            self.headings.append("")
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag in HEADINGS:
+            self._in_heading = False
+
+    def handle_data(self, data: str) -> None:
+        if self._in_heading:
+            self.headings[-1] += data
 
 
 def read_page(page: Path) -> _Page:
-    """Return the links and ids of a built page."""
-    parser = _Page()
-    parser.feed(page.read_text(encoding="utf-8"))
-    return parser
+    """Return the links, ids and headings of a built page."""
+    return _Page(page.read_text(encoding="utf-8"))
 
 
-def markdown_links(markdown: str) -> list[str]:
-    """Return the target of every link in a Markdown file, code left out."""
-    prose = CODE_SPAN.sub("", FENCE.sub("", markdown))
-    return [inline or reference for inline, reference in MARKDOWN_LINK.findall(prose)]
+def read_markdown(markdown: str) -> _Page:
+    """Return the links and headings of a Markdown file as GitHub shows it."""
+    return _Page(MarkdownIt("gfm-like").render(markdown))
 
 
 def nav_targets(items: list) -> Iterator[str]:
@@ -91,7 +102,7 @@ def heading_anchors(markdown: str) -> set[str]:
     """Return the anchors GitHub gives the headings of a Markdown file."""
     anchors: set[str] = set()
     seen: Counter[str] = Counter()
-    for heading in HEADING.findall(FENCE.sub("", markdown)):
+    for heading in read_markdown(markdown).headings:
         slug = re.sub(r"[^\w\- ]", "", heading.lower()).replace(" ", "-")
         anchors.add(f"{slug}-{seen[slug]}" if seen[slug] else slug)
         seen[slug] += 1
@@ -176,7 +187,7 @@ def site_link_problem(site: Path, site_url: str, link: str) -> str | None:
 def source_link_problems(docs: str, page: str, markdown: str, tracked: set[str]) -> list[str]:
     """Return a message for every relative link that fails on GitHub."""
     found = []
-    for link in markdown_links(markdown):
+    for link in read_markdown(markdown).targets:
         url = urlsplit(link)
         if url.scheme or url.netloc or not url.path:
             continue
