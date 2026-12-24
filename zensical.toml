@@ -11,6 +11,12 @@ site_dir = "site"
 # scripts/check_docs_site.py checks this list.
 nav = [
   { "Home" = "index.md" },
+  { "Guides" = [
+    { "Getting started" = "guides/getting-started.md" },
+    { "Contributing" = "guides/contributing.md" },
+    { "Standards" = "guides/standards.md" },
+    { "Editing this site" = "guides/documentation.md" },
+  ] },
   # Written by scripts/docs_reference.py on every build; not in git.
   { "Reference" = [
     { "Package Manager TUI" = [
@@ -23,7 +29,6 @@ nav = [
     ] },
     { "Repository scripts" = "reference/scripts.md" },
   ] },
-  { "Contributing" = "contributing.md" },
 ]
 # The theme loads mermaid@12 (any 12.x) from unpkg unless the page already has
 # Mermaid, so load one exact version first.
