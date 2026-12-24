@@ -180,6 +180,20 @@ def test_broken_site_link_on_a_page_is_reported(root: Path) -> None:
     ]
 
 
+def test_readme_links_to_the_site_are_checked(root: Path) -> None:
+    text = (
+        f"**Docs: <{SITE}>**, [setup]({SITE}guides/setup/). See {SITE}guides/setup/.\n"
+        "Another site: https://o.github.io/r-two/gone/\n"
+    )
+    (root / "README.md").write_text(text, encoding="utf-8")
+    assert check_docs_site.problems(root) == []
+    (root / "README.md").write_text(f"[x]({SITE}gone/) [y]({SITE}guides/setup/#gone)")
+    assert check_docs_site.problems(root) == [
+        f"README.md: {SITE}gone/: no such page on the site",
+        f"README.md: {SITE}guides/setup/#gone: no such heading on the page",
+    ]
+
+
 def test_relative_link_to_a_page_that_is_not_in_git(root: Path) -> None:
     text = (
         "[a](../index.md) [b](../reference/api.md#x) [c](#here) [d][d] `[e](gone.md)`\n"

@@ -80,20 +80,8 @@ update-catalog-fetcher --kb KB5034123 --os "Windows 11" --arch x64 --select 1
 
 ## Command-Line Options
 
-```text
-  --kb KB                  KB number to fetch (required)
-  --os OS                  Operating system filter
-  --arch {x64,x86,ARM64}   Architecture filter (default: x64)
-  --output PATH, -o PATH   Output directory (default: current directory)
-  --os-edition-id ID       Windows Edition ID (e.g., Professional)
-  --os-product-name NAME   Windows Product Name (e.g., 'Windows 10 Pro')
-  --os-build BUILD         Windows Build number (e.g., 22631)
-  --allow-restart          Allow automatic restart (default: disabled)
-  --verbose-install        Use verbose installation (default: quiet)
-                           (--verbose is accepted as an alias)
-  --list-only              Only list matching updates
-  --select INDEX           Select update by index (default: 0)
-```
+See the [command line reference](https://jesse-slaton.github.io/python/reference/cli/update-catalog-fetcher/),
+or run `update-catalog-fetcher --help`.
 
 ## Updates With Several Files
 
@@ -186,11 +174,8 @@ Example metadata:
 
 ## How It Works
 
-1. **Search**: Queries Microsoft Update Catalog using BeautifulSoup to parse HTML results
-2. **Filter**: Applies OS and architecture filters to find matching updates
-3. **Download**: Extracts download URLs using regex patterns and downloads the update file
-4. **Generate Scripts**: Creates PowerShell wrapper scripts for install/remove operations
-5. **Generate Metadata**: Creates Tanium Deploy metadata following best practices
+See the [diagram of the flow](https://jesse-slaton.github.io/python/guides/architecture/#update-catalog-fetcher)
+and the [API reference](https://jesse-slaton.github.io/python/reference/update-catalog-fetcher/).
 
 ## Requirements
 

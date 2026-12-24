@@ -1,6 +1,8 @@
 # Development Guide
 
 This document outlines the development workflow, tools, and best practices for the Python Utilities repository.
+For the short version, see [Contributing](https://jesse-slaton.github.io/python/guides/contributing/)
+on the documentation site.
 
 ## Prerequisites
 
@@ -403,28 +405,7 @@ python packagemanager_tui.py
 
 ## Project Structure
 
-```text
-python/
-├── packagemanager-tui/          # TUI application
-│   ├── packagemanager_tui.py    # Main application
-│   └── requirements.txt          # App-specific dependencies
-├── tests/                        # Test files
-├── requirements-dev.txt          # Development dependencies
-├── pyproject.toml                # Project metadata and tool config (incl. Ruff)
-├── sonar-project.properties      # SonarQube configuration
-└── DEVELOPMENT.md                # This file
-
-```
-
-## Continuous Integration
-
-All CI pipelines should run:
-
-1. Ruff linting and formatting checks
-2. mypy type checking
-3. pytest with coverage reporting
-4. Bandit security scanning
-5. SonarQube analysis (if configured)
+See [How it fits together](https://jesse-slaton.github.io/python/guides/architecture/).
 
 ## Troubleshooting
 
