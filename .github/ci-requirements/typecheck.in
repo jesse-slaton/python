@@ -7,5 +7,6 @@
 mypy==2.4.1
 types-requests==2.33.0.20261030
 -r nox.in
+types-regex==2026.12.8.20261209
 -r ../../update-catalog-fetcher/requirements.txt
 -r ../../packagemanager-tui/requirements.txt

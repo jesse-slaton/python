@@ -1,17 +1,114 @@
 """Package manager integration module for winget and other package sources."""
 
 import asyncio
+import re
+import unicodedata
 from dataclasses import dataclass
 from enum import Enum
 
-# winget prints whitespace-aligned columns, so rows are split into words and
-# read by position. Minimum words for a row to be read as a package:
-MIN_SEARCH_COLUMNS = 3
-MIN_INSTALLED_COLUMNS = 2
-MIN_UPGRADE_COLUMNS = 4
-# Minimum words for these fields to be read from a row:
-VERSION_COLUMNS = 3
-SOURCE_COLUMNS = 4
+import regex
+
+# winget's translations of its column headers (Localization/Resources in
+# microsoft/winget-cli). Name, Id and Version always come first, so only the
+# optional columns are looked up; an unknown one, such as Match, is ignored.
+AVAILABLE_HEADERS = frozenset(
+    [
+        "Available",
+        "Verfügbar",
+        "Disponible",
+        "Disponibile",
+        "Disponível",
+        "利用可能",
+        "사용 가능",
+        "Доступно",
+        "可用",
+    ]
+)
+SOURCE_HEADERS = frozenset(
+    ["Source", "Quelle", "Origen", "Origine", "Origem", "ソース", "원본", "Источник", "源", "來源"]
+)
+# One header each; the Korean ones are the only ones with a space in them.
+HEADER = re.compile(r"장치 ID|사용 가능|\S+")
+
+
+def _characters(text: str) -> list[tuple[str, int]]:
+    """Split text into visible characters, each with the columns winget gives it.
+
+    winget looks only at the first code point: two columns when it is East Asian
+    wide, else one, even for an invisible one. rich.cells differs for flags, emoji
+    variants and some Thai and Hindi text, so it cannot be used here.
+    """
+    wide = "FW"
+    return [
+        (character, 2 if unicodedata.east_asian_width(character[0]) in wide else 1)
+        for character in regex.findall(r"\X", text)
+    ]
+
+
+def _split_row(line: str, starts: list[int]) -> list[str] | None:
+    """Cut a line at the given terminal columns.
+
+    Returns:
+        The stripped cells, or None when text runs across a column start, which
+        means the line is a message and not a row
+    """
+    cells = [""] * len(starts)
+    column = index = 0
+    previous = " "
+    for text, width in _characters(line):
+        if index + 1 < len(starts) and column >= starts[index + 1]:
+            if not previous.isspace():
+                return None
+            index += 1
+        cells[index] += text
+        column += width
+        previous = text
+    return [cell.strip() for cell in cells]
+
+
+def parse_table(output: str) -> list[dict[str, str]]:
+    """Read the first table winget printed, one dictionary per row.
+
+    winget pads every column to a fixed width, so the header's positions are the
+    column positions.
+    """
+    # winget redraws its progress spinner with carriage returns.
+    lines = [line.rstrip().rsplit("\r", 1)[-1] for line in output.split("\n")]
+    rule = next((i for i, line in enumerate(lines) if i and re.fullmatch(r"-{3,}", line)), None)
+    if rule is None:
+        return []
+
+    header = lines[rule - 1]
+    headers = list(HEADER.finditer(header))
+    names = ["name", "id", "version"]
+    if len(headers) < len(names):
+        return []
+    for match in headers[len(names) :]:
+        text = match.group()
+        is_available = text in AVAILABLE_HEADERS
+        names.append("available" if is_available else "source" if text in SOURCE_HEADERS else "")
+
+    starts = [sum(w for _, w in _characters(header[: match.start()])) for match in headers]
+    rows = []
+    for line in lines[rule + 1 :]:
+        # Counts and notices can follow the rows directly. The first line that does
+        # not fit the columns ends the table: a later one could fit by chance.
+        cells = _split_row(line, starts)
+        if cells is None or not cells[1] or not cells[2]:
+            break
+        rows.append(dict(zip(names, cells, strict=True)))
+    return rows
+
+
+def _to_package(row: dict[str, str]) -> "Package":
+    """Build a package from a table row; absent fields keep their defaults."""
+    return Package(
+        id=row["id"],
+        name=row["name"] or row["id"],
+        version=row.get("version") or "Unknown",
+        available_version=row.get("available") or None,
+        source=row.get("source") or "winget",
+    )
 
 
 class PackageSource(Enum):
@@ -82,36 +179,7 @@ class WingetManager:
         if returncode != 0:
             return []
 
-        packages = []
-        lines = stdout.strip().split("\n")
-
-        # Skip header lines
-        data_started = False
-        for line in lines:
-            if not data_started:
-                if line.startswith("-"):
-                    data_started = True
-                continue
-
-            # Parse line - format: Name  Id  Version  Source
-            parts = line.split()
-            if len(parts) >= MIN_SEARCH_COLUMNS:
-                has_source = len(parts) >= SOURCE_COLUMNS
-                source = parts[-1] if has_source else "winget"
-                version = parts[-2]
-
-                # Get ID (usually second to last or third to last segment)
-                pkg_id = parts[-3] if has_source else parts[0]
-
-                # Name is everything before the ID
-                name_end = line.find(pkg_id)
-                name = line[:name_end].strip() if name_end > 0 else pkg_id
-
-                packages.append(
-                    Package(id=pkg_id, name=name, version=version, source=source, description="")
-                )
-
-        return packages
+        return [_to_package(row) for row in parse_table(stdout)]
 
     @staticmethod
     async def get_installed() -> list[Package]:
@@ -125,44 +193,7 @@ class WingetManager:
         if returncode != 0:
             return []
 
-        packages = []
-        lines = stdout.strip().split("\n")
-
-        # Skip header lines
-        data_started = False
-        for line in lines:
-            if not data_started:
-                if line.startswith("-"):
-                    data_started = True
-                continue
-
-            # Parse line similar to search
-            parts = line.split()
-            if len(parts) >= MIN_INSTALLED_COLUMNS:
-                source = "winget"
-                version = parts[-2] if len(parts) >= VERSION_COLUMNS else "Unknown"
-                available = None
-                pkg_id = parts[0]
-                if len(parts) >= SOURCE_COLUMNS:
-                    source = parts[-1]
-                    available = parts[-3] if parts[-3] != version else None
-                    pkg_id = parts[-4] if available else parts[-3]
-
-                # Get name
-                name_end = line.find(pkg_id)
-                name = line[:name_end].strip() if name_end > 0 else pkg_id
-
-                packages.append(
-                    Package(
-                        id=pkg_id,
-                        name=name,
-                        version=version,
-                        available_version=available,
-                        source=source,
-                    )
-                )
-
-        return packages
+        return [_to_package(row) for row in parse_table(stdout)]
 
     @staticmethod
     async def get_updates() -> list[Package]:
@@ -176,44 +207,7 @@ class WingetManager:
         if returncode != 0:
             return []
 
-        packages = []
-        lines = stdout.strip().split("\n")
-
-        # Skip header lines
-        data_started = False
-        for line in lines:
-            if not data_started:
-                if line.startswith("-"):
-                    data_started = True
-                continue
-
-            # Skip summary lines
-            if "upgrades available" in line.lower():
-                break
-
-            # Parse line - format: Name  Id  Version  Available  Source
-            parts = line.split()
-            if len(parts) >= MIN_UPGRADE_COLUMNS:
-                source = parts[-1]
-                available_version = parts[-2]
-                current_version = parts[-3]
-                pkg_id = parts[-4]
-
-                # Name is everything before the ID
-                name_end = line.find(pkg_id)
-                name = line[:name_end].strip() if name_end > 0 else pkg_id
-
-                packages.append(
-                    Package(
-                        id=pkg_id,
-                        name=name,
-                        version=current_version,
-                        available_version=available_version,
-                        source=source,
-                    )
-                )
-
-        return packages
+        return [p for p in map(_to_package, parse_table(stdout)) if p.available_version]
 
     @staticmethod
     async def install(package_id: str) -> bool:
