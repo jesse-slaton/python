@@ -308,8 +308,9 @@ try {{
             $_.ToString().Replace("Package Identity : ", "").Trim()
         }
 
-        # Find package matching KB
-        $TargetPackage = $Packages | Where-Object { $_ -match "KB$KBNumber" } | Select-Object -First 1
+        # Find the package for this KB, and not for a longer number that starts with it
+        $Pattern = "KB$KBNumber(?![0-9])"
+        $TargetPackage = $Packages | Where-Object { $_ -match $Pattern } | Select-Object -First 1
 
         if ($TargetPackage) {
             Write-Host "Found package: $TargetPackage"

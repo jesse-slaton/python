@@ -113,6 +113,45 @@ def test_a_failed_dism_listing_is_not_success(
     assert result.returncode == script_exit, result.stdout + result.stderr
 
 
+@pytest.mark.skipif(PWSH is None and "CI" not in os.environ, reason="PowerShell is not installed")
+@pytest.mark.parametrize(
+    ("packages", "removed"),
+    [
+        (["Package_for_KB50344410~1", "Package_for_KB5034441~2"], "Package_for_KB5034441~2"),
+        (["Package_for_KB50344410~1"], None),
+    ],
+)
+def test_only_the_package_of_this_kb_is_removed(
+    tmp_path: Path, packages: list[str], removed: str | None
+) -> None:
+    script = scripts()["remove-True-True"]
+    script = script.replace("[Security.Principal.WindowsIdentity]::GetCurrent().IsSystem", "$false")
+    remove, log = tmp_path / "remove.ps1", tmp_path / "calls.txt"
+    PowerShellScriptGenerator.save_script(script, remove)
+    log.touch()
+    listing = "; ".join(f"'Package Identity : {name}'" for name in packages)
+    stubs = (
+        "function Get-HotFix { }; "
+        f"function dism {{ $global:LASTEXITCODE = 0; {listing} }}; "
+        "function Start-Process { param($FilePath, $ArgumentList, [switch]$Wait, "
+        "[switch]$PassThru, [switch]$NoNewWindow) "
+        f"Add-Content -LiteralPath '{log}' $ArgumentList[2]; "
+        f"[pscustomobject]@{{ ExitCode = 0 }} }}; & '{remove}'"
+    )
+    assert PWSH is not None
+    result = subprocess.run(  # noqa: S603  fixed command; every Windows command is a stub
+        [PWSH, "-NoProfile", "-NonInteractive", "-Command", stubs],
+        env={**os.environ, "TEMP": str(tmp_path), "DOTNET_SYSTEM_GLOBALIZATION_INVARIANT": "1"},
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    expected = [f"/PackageName:{removed}"] if removed else []
+    assert log.read_text().splitlines() == expected
+
+
 def test_the_update_path_is_quoted_for_the_installers() -> None:
     script = scripts()["install-True-True"]
     assert '"`"$UpdateFile`""' in script
