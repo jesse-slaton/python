@@ -110,13 +110,25 @@ def test_no_match(session, monkeypatch, tmp_path, capsys):
     assert "Architecture: x64" in out
 
 
-def test_an_update_that_names_no_kb_anywhere_is_refused(session, monkeypatch, tmp_path, capsys):
+@pytest.mark.parametrize(
+    "path",
+    ["d/windows10.0-kb50344410-x64.msu", "kb5034441/other.msu", "d/other.msu?name=kb5034441"],
+    ids=["longer number", "folder", "query"],
+)
+def test_an_update_that_names_no_kb_is_refused(session, monkeypatch, tmp_path, capsys, path):
     session.search.text = results_page(row("id", "Update for x64"))
-    other = URL.format(ext=".msu").replace("kb5034441", "kb50344410")
-    session.post.return_value.text = f"url = '{other}';"
+    host = "https://catalog.s.download.windowsupdate.com"
+    session.post.return_value.text = f"url = '{host}/{path}';"
     assert run(monkeypatch, tmp_path) == 1
     assert "neither the title nor the file names KB5034441" in capsys.readouterr().out
     assert list((tmp_path / "KB5034441").iterdir()) == []
+
+
+def test_an_update_with_another_kb_is_refused(session, monkeypatch, tmp_path, capsys):
+    session.search.text = results_page(row("id", "2024-01 Update for x64 (KB5034275)"))
+    assert run(monkeypatch, tmp_path) == 1
+    assert "run again with --kb KB5034275" in capsys.readouterr().out
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_the_file_confirms_the_kb_when_the_title_has_none(session, monkeypatch, tmp_path):
