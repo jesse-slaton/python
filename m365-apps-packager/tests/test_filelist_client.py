@@ -127,6 +127,7 @@ def test_files_come_over_https_and_signed_files_first() -> None:
     assert last.path == f"office/data/{VERSION}/stream.x64.en-us.dat"
     assert (last.hash_cab, last.hash_file) == ("s641033.cab", "stream.x64.en-us.hash")
     assert file_list.total_size == 60
+    assert file_list.channel_id == "492350f6-3a01-4f97-b9c0-c7c6ddf67d60"
 
 
 def test_a_file_can_have_another_name_on_the_cdn() -> None:
