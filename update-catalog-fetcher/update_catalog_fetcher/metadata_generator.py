@@ -159,9 +159,10 @@ class MetadataGenerator:
         """Generate WQL query for install verification.
 
         Returns WQL query string for Win32_QuickFixEngineering.
-        Per Tanium best practices for hotfix packages.
+        Per Tanium best practices for hotfix packages. Empty when Windows will not
+        list the update there.
         """
-        if not update.kb:
+        if not update.kb or update.is_removal_tool:
             return ""
 
         validate_kb(update.kb)
@@ -212,6 +213,22 @@ class MetadataGenerator:
         if update.kb:
             validate_kb(update.kb)
         generated_on = datetime.now()
+        notes = ""
+        if update.is_removal_tool:
+            notes = """## About This Tool
+
+This tool scans the computer once and removes malware that it finds. Windows does
+not list it as an installed update, so there is no install verification, and the
+remove script has nothing to do. The scan's result is in `%windir%\\debug\\mrt.log`.
+
+"""
+        elif update_file_name.endswith(".exe"):
+            notes = """## Check the Installer's Switches
+
+This update is an `.exe` file, and those do not share their switches. The install
+script uses `/quiet /norestart`. Test it on one computer before you deploy it.
+
+"""
         required = "".join(
             f"- `{n}` - Required update, installed first\n" for n in update.required_files
         )
@@ -265,7 +282,7 @@ To remove manually:
 .\\{remove_script}
 ```
 
-## Requirements
+{notes}## Requirements
 
 - Windows operating system matching the update products
 - PowerShell 5.1 or later

@@ -8,6 +8,11 @@ from urllib.parse import unquote, urlsplit
 _KB_PATTERN = re.compile(r"(?:KB)?\d+", re.IGNORECASE | re.ASCII)
 
 
+# The Malicious Software Removal Tool runs once and leaves no installed update behind.
+# On Windows 11 it exits with 1 at once when it gets /norestart.
+REMOVAL_TOOL_KB = "890830"
+
+
 def validate_kb(kb: str) -> str:
     """Return ``kb`` unchanged if it is an optional KB prefix plus digits.
 
@@ -80,6 +85,11 @@ class WindowsUpdate:
     # KB numbers in the file names when each file is for other computers. Windows can
     # record such an update under its file's KB and not under the title's.
     file_kb_numbers: list[str] = field(default_factory=list)
+
+    @property
+    def is_removal_tool(self) -> bool:
+        """Whether this is the malware removal tool and not an update that gets installed."""
+        return self.kb_number == REMOVAL_TOOL_KB
 
     @property
     def kb_numbers(self) -> list[str]:

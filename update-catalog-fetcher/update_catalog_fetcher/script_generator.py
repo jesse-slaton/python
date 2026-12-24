@@ -63,6 +63,8 @@ class PowerShellScriptGenerator:
         """
         if update.kb:
             validate_kb(update.kb)
+        # The malware removal tool does not know /norestart, and never restarts
+        no_restart = no_restart and not update.is_removal_tool
         return f"""<#
 .SYNOPSIS
     Install {update.kb or "Windows Update"} via Tanium Deploy
@@ -208,6 +210,14 @@ catch {{
         if update.kb:
             validate_kb(update.kb)
         kb_numbers = [validate_kb(number) for number in update.kb_numbers] or ["UNKNOWN"]
+        nothing_to_remove = ""
+        if update.is_removal_tool:
+            nothing_to_remove = """
+    # This tool runs once and is not installed as an update
+    Write-Host "Nothing to remove: this tool is not installed as an update."
+    Stop-Transcript
+    exit 0
+"""
 
         return f"""<#
 .SYNOPSIS
@@ -236,7 +246,7 @@ $RestartNeeded = $false
 
 try {{
     Write-Host "Removing {update.kb or "update"}..."
-
+{nothing_to_remove}
     # Windows records the update under one of these. A computer can have several, such as
     # the updates for .NET Framework 3.5 and 4.8.
     $KBNumbers = @({", ".join(map(_literal, kb_numbers))})

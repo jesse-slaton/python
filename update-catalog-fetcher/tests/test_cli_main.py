@@ -221,6 +221,28 @@ def test_several_files_that_do_not_name_the_kb_are_refused(session, monkeypatch,
     assert list((tmp_path / "KB5034441").iterdir()) == []
 
 
+def test_an_exe_update_asks_to_check_its_switches(session, monkeypatch, tmp_path, capsys):
+    session.post.return_value.text = dialog(URL.format(ext=".exe"))
+    assert run(monkeypatch, tmp_path) == 0
+    assert "do not share their switches" in capsys.readouterr().out
+    readme = (tmp_path / "KB5034441" / "README.md").read_text(encoding="utf-8")
+    assert "## Check the Installer's Switches" in readme
+
+
+def test_the_removal_tool_has_no_install_check(session, monkeypatch, tmp_path, capsys):
+    title = "Windows Malicious Software Removal Tool x64 - v5.148 (KB890830)"
+    session.search.text = results_page(row("id", title))
+    session.post.return_value.text = dialog(URL.replace("5034441", "890830").format(ext=".exe"))
+    argv = ["fetcher", "--kb", "KB890830", "--output", str(tmp_path)]
+    monkeypatch.setattr("sys.argv", argv)
+    assert cli.main() == 0
+    package = tmp_path / "KB890830"
+    metadata = json.loads((package / "tanium-deploy-metadata.json").read_text(encoding="utf-8"))
+    assert metadata["installVerification"] == ""
+    assert "## About This Tool" in (package / "README.md").read_text(encoding="utf-8")
+    assert "do not share their switches" not in capsys.readouterr().out
+
+
 def test_a_changed_download_stops_the_run(session, monkeypatch, tmp_path, capsys):
     session.post.return_value.text = dialog(URL.format(ext=".msu"), payload=b"other")
     assert run(monkeypatch, tmp_path) == 1
