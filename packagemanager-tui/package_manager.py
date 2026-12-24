@@ -1,6 +1,7 @@
 """Package manager integration module for winget and other package sources."""
 
 import asyncio
+import contextlib
 import re
 import unicodedata
 from dataclasses import dataclass
@@ -156,6 +157,8 @@ class WingetManager:
     async def run_command(args: list[str]) -> tuple[str, str, int]:
         """Run a winget command asynchronously.
 
+        Cancelling the call stops winget: nobody would read its answer.
+
         Args:
             args: Command arguments to pass to winget
 
@@ -170,7 +173,13 @@ class WingetManager:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
-        stdout, stderr = await process.communicate()
+        try:
+            stdout, stderr = await process.communicate()
+        except asyncio.CancelledError:
+            with contextlib.suppress(ProcessLookupError):
+                process.kill()
+            await process.wait()
+            raise
         return (
             stdout.decode("utf-8", errors="ignore"),
             stderr.decode("utf-8", errors="ignore"),

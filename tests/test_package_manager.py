@@ -224,3 +224,26 @@ def test_winget_cannot_wait_for_input(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(asyncio, "create_subprocess_exec", stand_in)
     output, _, returncode = asyncio.run(WingetManager.run_command(["list"]))
     assert (output.strip(), returncode) == ("['list'] ''", 0)
+
+
+def test_giving_up_a_command_stops_winget(monkeypatch: pytest.MonkeyPatch) -> None:
+    start = asyncio.create_subprocess_exec
+    processes: list[asyncio.subprocess.Process] = []
+
+    async def stand_in(program: str, *args: str, **kwargs: Any) -> asyncio.subprocess.Process:
+        code = "import time; time.sleep(60)"
+        processes.append(await start(sys.executable, "-c", code, **kwargs))
+        return processes[0]
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", stand_in)
+
+    async def scenario() -> None:
+        task = asyncio.create_task(WingetManager.run_command(["list"]))
+        while not processes:
+            await asyncio.sleep(0.01)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(scenario())
+    assert processes[0].returncode not in (None, 0)
