@@ -15,6 +15,7 @@ from update_catalog_fetcher.metadata_generator import MetadataGenerator
         ("1,024.5 MB", 1024),
         ("1.5 GB", 1536),
         ("1 tb", 1048576),
+        ("1.5\u00a0GB", 1536),
         ("12 B", 100),
         ("500 \u212aB", 100),
         ("unknown", 100),

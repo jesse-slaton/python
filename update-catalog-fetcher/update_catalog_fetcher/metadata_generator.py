@@ -116,9 +116,9 @@ class MetadataGenerator:
         Returns:
             Size in whole megabytes, at least 1; DEFAULT_SIZE_MB when unreadable
         """
-        # ASCII: with IGNORECASE alone, [K] also matches the Kelvin sign.
+        # (?a:) keeps the unit ASCII: ignoring case, [K] also matches the Kelvin sign.
         text = size_str.replace(",", "").strip()
-        match = re.match(r"([\d.]+)\s*([KMGT]B)", text, re.IGNORECASE | re.ASCII)
+        match = re.match(r"([\d.]+)\s*((?a:[KMGT]B))", text, re.IGNORECASE)
         if not match:
             return DEFAULT_SIZE_MB
         try:
