@@ -78,6 +78,41 @@ def test_a_quote_cannot_end_the_file_name(quote: str) -> None:
     assert _literal(f"a{quote}; injected") == f"'a{quote}{quote}; injected'"
 
 
+def test_the_update_path_is_never_a_wildcard() -> None:
+    script = scripts()["install-True-True"]
+    for command in ("Test-Path", "Get-Item"):
+        assert f"{command} -LiteralPath $UpdateFile" in script
+        assert f"{command} $UpdateFile" not in script
+
+
+@pytest.mark.skipif(PWSH is None and "CI" not in os.environ, reason="PowerShell is not installed")
+@pytest.mark.parametrize(
+    ("dism_exit", "script_exit"), [(0, 0), (42, 1)], ids=["not installed", "DISM failed"]
+)
+def test_a_failed_dism_listing_is_not_success(
+    tmp_path: Path, dism_exit: int, script_exit: int
+) -> None:
+    """Run the remove script with every Windows command replaced by a stub."""
+    script = scripts()["remove-True-True"]
+    script = script.replace("[Security.Principal.WindowsIdentity]::GetCurrent().IsSystem", "$false")
+    remove = tmp_path / "remove.ps1"
+    PowerShellScriptGenerator.save_script(script, remove)
+    stubs = (
+        "function Get-HotFix { }; function Start-Process { throw 'must not run' }; "
+        f"function dism {{ $global:LASTEXITCODE = {dism_exit} }}; & '{remove}'"
+    )
+    assert PWSH is not None
+    result = subprocess.run(  # noqa: S603  fixed command; every Windows command is a stub
+        [PWSH, "-NoProfile", "-NonInteractive", "-Command", stubs],
+        env={**os.environ, "TEMP": str(tmp_path), "DOTNET_SYSTEM_GLOBALIZATION_INVARIANT": "1"},
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    assert result.returncode == script_exit, result.stdout + result.stderr
+
+
 def test_the_update_path_is_quoted_for_the_installers() -> None:
     script = scripts()["install-True-True"]
     assert '"`"$UpdateFile`""' in script

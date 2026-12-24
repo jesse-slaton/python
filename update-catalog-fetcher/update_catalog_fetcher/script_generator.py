@@ -92,12 +92,12 @@ try {{
     # Get the update file path
     $UpdateFile = Join-Path $PSScriptRoot {_literal(update_file_name)}
 
-    if (-not (Test-Path $UpdateFile)) {{
+    if (-not (Test-Path -LiteralPath $UpdateFile)) {{
         throw "Update file not found: $UpdateFile"
     }}
 
     Write-Host "Update file: $UpdateFile"
-    Write-Host "File size: $((Get-Item $UpdateFile).Length / 1MB) MB"
+    Write-Host "File size: $((Get-Item -LiteralPath $UpdateFile).Length / 1MB) MB"
 
     # Determine file type and install method
     $Extension = [System.IO.Path]::GetExtension($UpdateFile).ToLower()
@@ -300,7 +300,11 @@ try {{
         Write-Host "Attempting removal via DISM..."
 
         # Get installed packages
-        $Packages = dism /online /get-packages | Select-String "Package Identity" | ForEach-Object {
+        $DismOutput = dism /online /get-packages
+        if ($LASTEXITCODE -ne 0) {
+            throw "DISM could not list the installed packages: exit code $LASTEXITCODE"
+        }
+        $Packages = $DismOutput | Select-String "Package Identity" | ForEach-Object {
             $_.ToString().Replace("Package Identity : ", "").Trim()
         }
 
