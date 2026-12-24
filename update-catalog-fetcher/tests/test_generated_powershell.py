@@ -9,8 +9,9 @@ from pathlib import Path
 
 import pytest
 
+from tanium_common.powershell import literal
 from update_catalog_fetcher.models import WindowsUpdate
-from update_catalog_fetcher.script_generator import PowerShellScriptGenerator, _literal
+from update_catalog_fetcher.script_generator import PowerShellScriptGenerator
 
 PWSH = shutil.which("pwsh")
 HOSTILE = "Update #> injected <#"
@@ -95,7 +96,7 @@ def test_catalog_text_stays_inside_the_header_comment(name: str) -> None:
 
 @pytest.mark.parametrize("quote", ["'", "\u2018", "\u2019", "\u201a", "\u201b"])
 def test_a_quote_cannot_end_the_file_name(quote: str) -> None:
-    assert _literal(f"a{quote}; injected") == f"'a{quote}{quote}; injected'"
+    assert literal(f"a{quote}; injected") == f"'a{quote}{quote}; injected'"
 
 
 def test_the_update_path_is_never_a_wildcard() -> None:

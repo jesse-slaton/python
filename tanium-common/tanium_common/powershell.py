@@ -1,0 +1,57 @@
+"""Text for generated PowerShell scripts."""
+
+import re
+from pathlib import Path
+
+_LOG_SETUP_TEMPLATE = r"""# Set up logging: SUPPORT_LOGS_PATH (machine scope), else TEMP (machine TEMP as SYSTEM)
+$LogDir = [Environment]::GetEnvironmentVariable('SUPPORT_LOGS_PATH', 'Machine')
+if ([string]::IsNullOrWhiteSpace($LogDir)) {
+    $LogDir = $env:TEMP
+    if ([Security.Principal.WindowsIdentity]::GetCurrent().IsSystem) {
+        # Never the SYSTEM profile's temp: machine TEMP, else %SystemRoot%\Temp
+        $LogDir = Join-Path $env:SystemRoot 'Temp'
+        $MachineTemp = [Environment]::GetEnvironmentVariable('TEMP', 'Machine')
+        if (-not [string]::IsNullOrWhiteSpace($MachineTemp)) { $LogDir = $MachineTemp }
+    }
+}
+if (-not (Test-Path -LiteralPath $LogDir)) {
+    New-Item -ItemType Directory -Path $LogDir -Force | Out-Null
+}
+$LogPath = Join-Path $LogDir "__LOG_NAME__.log"
+Start-Transcript -Path $LogPath -Append"""
+
+
+def log_setup(name: str) -> str:
+    """Return the lines that start a transcript in ``<name>.log``."""
+    return _LOG_SETUP_TEMPLATE.replace("__LOG_NAME__", name)
+
+
+def in_comment(text: str) -> str:
+    """Make catalog text safe inside a ``<# #>`` comment: it cannot close it."""
+    return text.replace("#>", "# >")
+
+
+def literal(text: str) -> str:
+    """Quote text as a PowerShell string in which nothing is expanded.
+
+    PowerShell also accepts the curly single quotes as quote characters.
+    """
+    return "'" + re.sub("['\u2018\u2019\u201a\u201b]", r"\g<0>\g<0>", text) + "'"
+
+
+def save_script(script_content: str, output_path: Path) -> Path:
+    """Save a PowerShell script to disk.
+
+    Args:
+        script_content: The PowerShell script content
+        output_path: Path to save the script
+
+    Returns:
+        Path to the saved script
+    """
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    with output_path.open("w", encoding="utf-8-sig") as f:
+        f.write(script_content)
+
+    return output_path

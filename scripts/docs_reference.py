@@ -34,6 +34,7 @@ from pathlib import Path, PurePosixPath
 PROJECTS = {
     "packagemanager-tui": "Package Manager TUI",
     "update-catalog-fetcher": "Update Catalog Fetcher",
+    "tanium-common": "Shared Tanium code",
     "scripts": "Repository scripts",
 }
 # Python files that get no reference page.
@@ -84,11 +85,14 @@ def help_text(root: Path, project: str, module: str) -> str:
     """
     if module not in COMMANDS:
         raise ValueError(f"{module}: add the command it provides to COMMANDS")
-    sys.path.insert(0, str(root / project))
+    # The Tanium tools import the shared code, which is not installed here.
+    paths = [str(root / project), str(root / "tanium-common")]
+    sys.path[:0] = paths
     try:
         build_parser = getattr(importlib.import_module(module), "build_parser", None)
     finally:
-        sys.path.remove(str(root / project))
+        for path in paths:
+            sys.path.remove(path)
     if build_parser is None:
         raise ValueError(f"{module}: move its ArgumentParser into a build_parser() function")
     parser = build_parser()

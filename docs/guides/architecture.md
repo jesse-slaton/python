@@ -2,7 +2,8 @@
 
 ## The repository
 
-Two independent tools share one set of checks, tool versions and settings.
+The tools share one set of checks, tool versions and settings. `tanium-common/` holds the
+code that the tools for Tanium Deploy have in common.
 
 ```mermaid
 flowchart TB
@@ -14,6 +15,7 @@ flowchart TB
   subgraph code [Checked code]
     tui["packagemanager-tui/"]
     fetcher["update-catalog-fetcher/"]
+    common["tanium-common/"]
     rest["scripts/, tests/, docs/"]
   end
 ```

@@ -26,6 +26,7 @@ classifiers = [
 dependencies = [
     "beautifulsoup4>=4.12.0",
     "requests>=2.31.0",
+    "tanium-common==0.1.0+repo",  # ../tanium-common; not on PyPI
 ]
 
 [project.optional-dependencies]
@@ -58,6 +59,7 @@ python_version = "3.12"
 warn_return_any = true
 warn_unused_configs = true
 disallow_untyped_defs = false
+mypy_path = "$MYPY_CONFIG_FILE_DIR/../tanium-common"
 
 [tool.coverage.run]
 # Read when pytest runs from this folder (the root pyproject.toml is not). Count
