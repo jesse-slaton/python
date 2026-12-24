@@ -77,14 +77,17 @@ class PackageManagerTUI(App):
     }
 
     #search_box {
+        layout: horizontal;
         height: 3;
-        padding: 1;
         background: $panel;
-        border: solid $primary;
+    }
+
+    #search_box Label {
+        padding: 1;
     }
 
     #search_input {
-        width: 100%;
+        width: 1fr;
     }
 
     PackageTable {

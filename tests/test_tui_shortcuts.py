@@ -69,6 +69,8 @@ def test_typing_in_the_search_box(winget: Winget) -> None:
             await pilot.press("q", "space", "b", "left", "a", "right")
             box = app.query_one("#search_input", Input)
             assert (box.value, active(app)) == ("q ab", "discover")
+            screen = [line.text for line in app.screen._compositor.render_strips()]
+            assert any("Search:" in line and "q ab" in line for line in screen)
             # Ctrl+F does not delete a word, it selects the text for a new search.
             await pilot.press("home", "ctrl+f", "g", "i", "t", "enter")
             await settle(pilot)
