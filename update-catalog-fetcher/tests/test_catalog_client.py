@@ -35,9 +35,9 @@ class TestGetDownloadUrl(unittest.TestCase):
         )
 
     def test_returns_full_url_without_download_subdomain(self):
-        body = "url = 'http://www.windowsupdate.com/msdownload/a.cab';"
+        body = "url = 'https://www.windowsupdate.com/msdownload/a.cab';"
         url = make_client(body).get_download_url("abc")
-        self.assertEqual(url, "http://www.windowsupdate.com/msdownload/a.cab")
+        self.assertEqual(url, "https://www.windowsupdate.com/msdownload/a.cab")
 
     def test_returns_none_when_absent(self):
         self.assertIsNone(make_client("no links here").get_download_url("abc"))
@@ -70,9 +70,16 @@ def test_only_the_file_name_is_matched() -> None:
     assert UpdateCatalogClient.choose_download_url(urls, "12") == urls[2]
 
 
-@pytest.mark.parametrize("host", ["evilwindowsupdate.com", "windowsupdate.com.evil.test"])
-def test_other_hosts_are_ignored(host: str) -> None:
-    assert make_client(f"url = 'https://{host}/a.msu'").get_download_url("abc") is None
+@pytest.mark.parametrize(
+    "site",
+    [
+        "https://evilwindowsupdate.com",
+        "https://windowsupdate.com.evil.test",
+        "http://www.windowsupdate.com",
+    ],
+)
+def test_other_hosts_and_plain_http_are_ignored(site: str) -> None:
+    assert make_client(f"url = '{site}/a.msu'").get_download_url("abc") is None
 
 
 ROW = (

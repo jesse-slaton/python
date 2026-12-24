@@ -14,9 +14,10 @@ from .models import WindowsUpdate
 # Cells in a result row: icon, title, products, classification, date, version,
 # size and the Download button. Shorter rows are headers or notices.
 MIN_RESULT_CELLS = 8
-# The two services the catalog serves files from.
+# The two services the catalog serves files from. HTTPS only: nothing else checks yet
+# that a download is what the catalog offered.
 DOWNLOAD_LINK = re.compile(
-    r"https?://[a-zA-Z0-9.-]+\.(?:windowsupdate|delivery\.mp\.microsoft)\.com/[^\s'\"]+"
+    r"https://[a-zA-Z0-9.-]+\.(?:windowsupdate|delivery\.mp\.microsoft)\.com/[^\s'\"]+"
 )
 
 
