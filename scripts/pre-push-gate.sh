@@ -92,10 +92,17 @@ cleanup() {
     for p in ${pids[@]+"${pids[@]}"}; do
         if [ -n "$p" ]; then kill -- "-$p" 2>/dev/null || true; fi
     done
-    # Up to 5 seconds each, so no tool still writes to the folder being deleted.
+    # Wait up to 5 seconds, then force it: no tool may still write to the folder
+    # when it is deleted.
     for p in ${pids[@]+"${pids[@]}"}; do
         tries=50
         while [ -n "$p" ] && [ "$tries" -gt 0 ] && kill -0 -- "-$p" 2>/dev/null; do
+            sleep 0.1
+            tries=$((tries - 1))
+        done
+        # Bounded too: a dead process that nothing reaps still answers kill.
+        tries=20
+        while [ -n "$p" ] && [ "$tries" -gt 0 ] && kill -9 -- "-$p" 2>/dev/null; do
             sleep 0.1
             tries=$((tries - 1))
         done
