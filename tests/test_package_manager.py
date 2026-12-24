@@ -69,7 +69,7 @@ def test_installed(winget: Callable[..., None]) -> None:
         Package("Git.Git", "Git", "2.47.1", "2.52.0"),
         Package("Microsoft.Visual…", "Visual Studio Co…", "1.107.0"),
         Package("Tencent.WeChat", "微信", "3.9.12", "4.1.5"),
-        Package("ARP\\Machine\\X64\\…", "Local Tool 2.0", "1.0"),
+        Package("ARP\\Machine\\X64\\…", "Local Tool 2.0", "1.0", source=""),
         Package("9NBLGGH4NNS1", "Store App", "Unknown", source="msstore"),
     ]
 
@@ -124,10 +124,10 @@ def table(*rows: list[str]) -> str:
 @pytest.mark.parametrize("header", HEADERS)
 def test_every_language(winget: Callable[..., None], header: str) -> None:
     name, id_, version, available, match, source = header.split("|")
-    git = Package("Git.Git", "Git", "2.47.1", "2.52.0", source="winget")
     columns = [name, id_, version, available, source]
     for listed_source in ("winget", ""):
         winget(table(columns, ["Git", "Git.Git", "2.47.1", "2.52.0", listed_source]))
+        git = Package("Git.Git", "Git", "2.47.1", "2.52.0", source=listed_source)
         assert run(WingetManager.get_updates()) == [git]
         assert run(WingetManager.get_installed()) == [git]
 

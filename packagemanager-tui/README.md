@@ -72,7 +72,7 @@ python packagemanager_tui.py
 
 ### Keyboard Shortcuts
 
-- `Space` - Toggle package selection
+- `Space` - Toggle package selection. A row marked `[-]` cannot be selected: winget shortened its ID, so the package cannot be named
 - `Ctrl+A` - Select all packages
 - `Ctrl+D` - Deselect all packages
 - `Ctrl+R` - Refresh current tab
