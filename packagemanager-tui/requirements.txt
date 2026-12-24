@@ -1,3 +1,4 @@
 textual>=8.2.8
 rich>=15.0.0
 httpx>=0.29.0
+regex>=2026.10.0

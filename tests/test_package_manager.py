@@ -1,22 +1,55 @@
-"""Parsing of winget's column output (run_command replaced, no winget needed)."""
+"""Reading winget's tables (run_command replaced, no winget needed)."""
 
 import asyncio
 from collections.abc import Awaitable, Callable
 
 import pytest
+from rich.cells import cell_len
 
 from package_manager import Package, WingetManager
 
-RULE = "-" * 40
+# Laid out as winget prints them: each column padded to its widest value.
+INSTALLED = """\
+   - \r   \\ \r                         \rName              Id                Version  Available Source
+------------------------------------------------------------------
+Git               Git.Git           2.47.1   2.52.0    winget
+Visual Studio Co… Microsoft.Visual… 1.107.0            winget
+微信              Tencent.WeChat    3.9.12   4.1.5     winget
+Local Tool 2.0    ARP\\Machine\\X64\\… 1.0
+Store App         9NBLGGH4NNS1      Unknown            msstore
+2 upgrades available.
+"""
+SEARCH = """\
+Name    Id          Version Match     Source
+--------------------------------------------
+Git     Git.Git     2.52.0  Tag: vcs  winget
+Git GUI Example.Gui 1.0               winget
+"""
+NO_UPDATES = """\
+Name       Id      Version Source
+---------------------------------
+Git        Git.Git 2.52.0  winget
+"""
+UPDATES = """\
+Name Id      Version Available Source
+-------------------------------------
+Git  Git.Git 2.47.1  2.52.0    winget
+1 upgrades available.
+
+The following packages have an upgrade available, but require explicit targeting for upgrade:
+Name    Id              Version Available Source
+------------------------------------------------
+Discord Discord.Discord 1.0.1   1.0.2     winget
+"""
 
 
 @pytest.fixture
 def winget(monkeypatch: pytest.MonkeyPatch) -> Callable[..., None]:
-    """Make every winget command return the given rows under a header."""
+    """Make every winget command print the given output."""
 
-    def install(*rows: str, returncode: int = 0) -> None:
+    def install(output: str, returncode: int = 0) -> None:
         async def fake(args: list[str]) -> tuple[str, str, int]:
-            return "\n".join(["Header columns ignored here", RULE, *rows]), "", returncode
+            return output, "", returncode
 
         monkeypatch.setattr(WingetManager, "run_command", staticmethod(fake))
 
@@ -30,51 +63,121 @@ def run(call: Awaitable[list[Package]]) -> list[Package]:
     return asyncio.run(scenario())
 
 
-@pytest.mark.parametrize(
-    ("row", "expected"),
-    [
-        ("Git Tool  Git.Git  2.1  winget", Package("Git.Git", "Git Tool", "2.1")),
-        ("Edge  Ms.Edge  1.0  msstore", Package("Ms.Edge", "Edge", "1.0", source="msstore")),
-        # Known misread (#101), pinned as is: without a source the ID is read as the version.
-        ("Git  Git.Git  2.1", Package("Git", "Git", "Git.Git")),
-    ],
-)
-def test_search_rows(winget: Callable[..., None], row: str, expected: Package) -> None:
-    winget(row, "too short")
-    assert run(WingetManager.search("q")) == [expected]
-
-
-@pytest.mark.parametrize(
-    ("row", "expected"),
-    [
-        ("Tool", None),
-        ("Tool  1.0", Package("Tool", "Tool", "Unknown")),
-        # Known misreads (#101), pinned as is: the ID is read as the version (no
-        # source) or as an available version (no update).
-        ("Git  Git.Git  2.1", Package("Git", "Git", "Git.Git")),
-        ("Git  Git.Git  2.1  winget", Package("Git", "Git", "2.1", "Git.Git")),
-        # Third from the right differs from the version: read as an available version.
-        ("Git  Git.Git  2.2  2.1  x", Package("Git.Git", "Git", "2.1", "2.2", source="x")),
-        ("Git Tool  2.1  2.1  winget", Package("2.1", "Git Tool", "2.1")),
-    ],
-)
-def test_installed_rows(winget: Callable[..., None], row: str, expected: Package | None) -> None:
-    winget(row)
-    assert run(WingetManager.get_installed()) == ([expected] if expected else [])
-
-
-def test_update_rows_stop_at_the_summary(winget: Callable[..., None]) -> None:
-    winget(
-        "Git Tool  Git.Git  2.1  2.2  winget",
-        "Git.Git  2.1  2.2  msstore",
-        "too short row",
-        "1 upgrades available.",
-        "After  The.Summary  1.0  2.0  winget",
-    )
-    assert run(WingetManager.get_updates()) == [
-        Package("Git.Git", "Git Tool", "2.1", "2.2"),
-        Package("Git.Git", "Git.Git", "2.1", "2.2", source="msstore"),
+def test_installed(winget: Callable[..., None]) -> None:
+    winget(INSTALLED)
+    assert run(WingetManager.get_installed()) == [
+        Package("Git.Git", "Git", "2.47.1", "2.52.0"),
+        Package("Microsoft.Visual…", "Visual Studio Co…", "1.107.0"),
+        Package("Tencent.WeChat", "微信", "3.9.12", "4.1.5"),
+        Package("ARP\\Machine\\X64\\…", "Local Tool 2.0", "1.0"),
+        Package("9NBLGGH4NNS1", "Store App", "Unknown", source="msstore"),
     ]
+
+
+def test_installed_without_updates_has_no_available_version(winget: Callable[..., None]) -> None:
+    winget(NO_UPDATES)
+    [package] = run(WingetManager.get_installed())
+    assert package == Package("Git.Git", "Git", "2.52.0")
+    assert not package.has_update
+
+
+def test_search_ignores_the_match_column(winget: Callable[..., None]) -> None:
+    winget(SEARCH)
+    assert run(WingetManager.search("git")) == [
+        Package("Git.Git", "Git", "2.52.0"),
+        Package("Example.Gui", "Git GUI", "1.0"),
+    ]
+
+
+def test_updates_stop_at_the_summary(winget: Callable[..., None]) -> None:
+    winget(UPDATES)
+    assert run(WingetManager.get_updates()) == [Package("Git.Git", "Git", "2.47.1", "2.52.0")]
+
+
+# Name, Id, Version, Available, Match and Source in each language winget has.
+HEADERS = [
+    "Name|Id|Version|Available|Match|Source",
+    "Name|ID|Version|Verfügbar|Übereinstimmung|Quelle",
+    "Nombre|Id|Versión|Disponible|Coincidencia|Origen",
+    "Nom|ID|Version|Disponible|Correspondance|Source",
+    "Nome|Id|Versione|Disponibile|Corrispondenza|Origine",
+    "名前|ID|バージョン|利用可能|一致|ソース",
+    "이름|장치 ID|버전|사용 가능|일치|원본",
+    "Nome|ID|Versão|Disponível|Correspondência|Origem",
+    "Имя|ИД|Версия|Доступно|Совпадение|Источник",
+    "名称|ID|版本|可用|匹配|源",
+    "名稱|識別碼|版本|可用|相符|來源",
+]
+
+
+def table(*rows: list[str]) -> str:
+    """Lay out rows as winget does: padded columns, empty ones left out."""
+    columns = [c for c in zip(*rows, strict=True) if any(c[1:])]
+    widths = [max(map(cell_len, column)) for column in columns]
+    lines = [
+        " ".join(c + " " * (w - cell_len(c)) for c, w in zip(row, widths, strict=True)).rstrip()
+        for row in zip(*columns, strict=True)
+    ]
+    return "\n".join([lines[0], "-" * sum(widths), *lines[1:]]) + "\n"
+
+
+@pytest.mark.parametrize("header", HEADERS)
+def test_every_language(winget: Callable[..., None], header: str) -> None:
+    name, id_, version, available, match, source = header.split("|")
+    git = Package("Git.Git", "Git", "2.47.1", "2.52.0", source="winget")
+    columns = [name, id_, version, available, source]
+    for listed_source in ("winget", ""):
+        winget(table(columns, ["Git", "Git.Git", "2.47.1", "2.52.0", listed_source]))
+        assert run(WingetManager.get_updates()) == [git]
+        assert run(WingetManager.get_installed()) == [git]
+
+    winget(table([name, id_, version, match, source], ["Git", "Git.Git", "1", "Tag: g", "msstore"]))
+    assert run(WingetManager.search("g")) == [Package("Git.Git", "Git", "1", source="msstore")]
+
+
+@pytest.mark.parametrize(
+    "notice",
+    [
+        "<additional entries truncated due to result limit>",
+        "1 Aktualisierungen verfügbar.",
+        "Mindestens 1 Paket verfügt über Versionsnummern, die nicht ermittelt werden können.",
+    ],
+)
+def test_a_notice_right_after_the_rows_is_not_a_package(
+    winget: Callable[..., None], notice: str
+) -> None:
+    winget(f"{UPDATES.split('1 upgrades', maxsplit=1)[0]}{notice}\n")
+    assert run(WingetManager.get_updates()) == [Package("Git.Git", "Git", "2.47.1", "2.52.0")]
+
+
+@pytest.mark.parametrize(
+    ("name", "width"),
+    [
+        ("a\u200bbc", 4),
+        ("\U0001f468\u200d\U0001f469 x", 4),
+        ("Cafe\u0301", 4),
+        ("\U0001f1fa\U0001f1f8 xy", 4),
+        ("\u2764\ufe0f xy", 4),
+        ("\u0e17\u0e33\u0e07\u0e32\u0e19", 4),
+    ],
+    ids=["zero-width", "joined emoji", "accent", "flag", "emoji variant", "Thai"],
+)
+def test_unusual_characters_keep_the_columns(
+    winget: Callable[..., None], name: str, width: int
+) -> None:
+    # Every cell fills its column, so one column of difference breaks the row.
+    header = "Name".ljust(width + 1) + "Id  Version"
+    winget(f"{header}\n----------------\n{name} A.B 1.0\n{'x' * width} C.D 2.0\n")
+    assert [p.id for p in run(WingetManager.get_installed())] == ["A.B", "C.D"]
+
+
+@pytest.mark.parametrize(
+    "output",
+    ["", "No package found matching input criteria.", "---\n", "Name Id\n---\nGit Git.Git"],
+)
+def test_output_without_a_table(winget: Callable[..., None], output: str) -> None:
+    winget(output)
+    assert run(WingetManager.get_installed()) == []
 
 
 @pytest.mark.parametrize(
@@ -84,5 +187,5 @@ def test_update_rows_stop_at_the_summary(winget: Callable[..., None]) -> None:
 def test_a_failed_command_lists_nothing(
     winget: Callable[..., None], call: Callable[[], Awaitable[list[Package]]]
 ) -> None:
-    winget("Git  Git.Git  2.1  2.2  winget", returncode=1)
+    winget(UPDATES, returncode=1)
     assert run(call()) == []
