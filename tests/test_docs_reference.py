@@ -1,6 +1,7 @@
 """Tests for scripts/docs_reference.py, on a small repository and on this one."""
 
 import importlib.util
+import re
 import shutil
 import subprocess
 import sys
@@ -200,6 +201,9 @@ def test_parser_is_found_under_any_name(source: str) -> None:
 def test_other_calls_are_not_parsers() -> None:
     source = "from argparse import Namespace as Parser\nfrom x import ArgumentParser as P\n"
     assert not docs_reference.uses_argparse(source + "Parser()\nP()\n")
+    # A call without a name, in a module that imports the class without an alias.
+    source = "from argparse import ArgumentParser\n(lambda: None)()\n"
+    assert not docs_reference.uses_argparse(source)
 
 
 def check(root: Path) -> list[str]:
@@ -253,6 +257,25 @@ def test_text_the_docstring_parser_drops_is_reported(built: Path) -> None:
     dropped = "Tools for tests.\n\nClasses:\n    always  kept: one\n    strict  dropped\n"
     edit(built / "packagemanager-tui/box.py", "Tools for tests.", dropped)
     assert "strict  dropped" in check(built)[0]
+
+
+@needs_generator
+def test_the_site_settings_show_every_part_of_a_docstring(root: Path) -> None:
+    """Build with this repository's settings: --check cannot see what they always leave out."""
+    settings = (REPO_ROOT / "zensical.toml").read_text(encoding="utf-8")
+    settings = re.sub(r"(?ms)^nav = \[.*?^\]\n", "", settings)
+    raises = "Returns:\n            The box\n\n        Raises:\n            ValueError: Too heavy\n"
+    write(root, "zensical.toml", settings)
+    write(
+        root, "packagemanager-tui/box.py", MODULE.replace("Returns:\n            The box\n", raises)
+    )
+    docs_reference.write_pages(root, docs_reference.pages(root))
+    docs_reference.build(root)
+    page = docs_reference.built_page(root / "site", "packagemanager-tui.md")
+    html = page.read_text(encoding="utf-8")
+    for text in ("Tools for tests.", "A box.", "Shut the box.", "Pull harder"):
+        assert text in html
+    assert (html.count("The box"), html.count("Too heavy")) == (2, 2)
 
 
 @needs_generator

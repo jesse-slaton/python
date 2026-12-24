@@ -101,7 +101,7 @@ def uses_argparse(source: str) -> bool:
     """Tell whether a module creates an ArgumentParser, whatever name it imports it as."""
     nodes = list(ast.walk(ast.parse(source)))
     names = {"ArgumentParser"} | {
-        alias.asname
+        alias.asname or alias.name
         for node in nodes
         if isinstance(node, ast.ImportFrom) and node.module == "argparse"
         for alias in node.names
