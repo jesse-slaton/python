@@ -7,7 +7,7 @@ from pathlib import Path
 
 from .catalog_client import UpdateCatalogClient
 from .metadata_generator import MetadataGenerator
-from .models import WindowsUpdate
+from .models import WindowsUpdate, validate_kb
 from .script_generator import PowerShellScriptGenerator
 
 
@@ -18,6 +18,14 @@ def progress_callback(downloaded: int, total: int) -> None:
         print(f"\rDownloading: {percent:.1f}% ({downloaded}/{total} bytes)", end="")
     else:
         print(f"\rDownloading: {downloaded} bytes", end="")
+
+
+def _kb_argument(value: str) -> str:
+    """Accept only a KB number: it becomes part of file names and scripts."""
+    try:
+        return validate_kb(value)
+    except ValueError as e:
+        raise argparse.ArgumentTypeError(str(e)) from None
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -47,6 +55,7 @@ Examples:
     parser.add_argument(
         "--kb",
         required=True,
+        type=_kb_argument,
         help="KB number to fetch (e.g., KB5034441 or 5034441)",
     )
 
