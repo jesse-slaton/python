@@ -2,6 +2,7 @@
 
 import asyncio
 import hashlib
+import os
 import shutil
 import sys
 import tempfile
@@ -128,11 +129,22 @@ def test_an_interrupted_swap_leaves_an_executable(
     assert executable.read_bytes() == (NEW if swapped else b"old executable")
 
 
-def test_a_copy_that_starts_mid_update_keeps_the_backup(executable: Path) -> None:
-    old = executable.with_suffix(".exe.old")
-    executable.replace(old)
-    Updater.remove_old_executable()
-    assert old.read_bytes() == b"old executable"
+def test_cleanup_by_another_copy_never_takes_the_backup(
+    executable: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    replace = Path.replace
+
+    def with_cleanup(source: Path, target: Path) -> Path:
+        if source.suffix == ".new":
+            raise PermissionError("in use")
+        result = replace(source, target)
+        Updater.remove_old_executable()  # another copy starts right here
+        return result
+
+    (tmp_path / "new.exe").write_bytes(NEW)
+    monkeypatch.setattr(Path, "replace", with_cleanup)
+    assert not Updater.apply_update(tmp_path / "new.exe")
+    assert executable.read_bytes() == b"old executable"
 
 
 @pytest.mark.parametrize("restorable", [True, False])
@@ -153,7 +165,7 @@ def test_a_failed_swap_keeps_a_working_executable(
     (tmp_path / "new.exe").write_bytes(NEW)
     monkeypatch.setattr(Path, "replace", fail)
     assert not Updater.apply_update(tmp_path / "new.exe")
-    old = tmp_path / "packagemanager-tui.exe.old"
+    old = tmp_path / f"packagemanager-tui.exe.{os.getpid()}.old"
     assert (executable if restorable else old).read_bytes() == b"old executable"
     assert (f"previous version is at {old}" in capsys.readouterr().out) is not restorable
     assert list(tmp_path.glob("*.new")) == []

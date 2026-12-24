@@ -93,17 +93,17 @@ class Updater:
 
     @staticmethod
     def _old_executable() -> Path:
-        """Where the replaced executable is kept until the next start."""
+        """Where a finished update leaves the replaced executable until the next start."""
         return Path(sys.executable).with_suffix(".exe.old")
 
     @staticmethod
     def remove_old_executable() -> None:
         """Delete what an earlier update left; it could not delete itself while running.
 
-        Not while the normal path is empty: then another copy is in the middle of an
-        update and may still need the old executable back.
+        An update still in progress keeps its backup under another name, so this
+        never deletes a file that is still needed.
         """
-        if getattr(sys, "frozen", False) and Path(sys.executable).exists():
+        if getattr(sys, "frozen", False):
             with contextlib.suppress(OSError):
                 Updater._old_executable().unlink(missing_ok=True)
 
@@ -126,27 +126,28 @@ class Updater:
             return False
 
         current_exe = Path(sys.executable)
-        old_exe = Updater._old_executable()
-        # One name per process, so an update running at the same time cannot swap in
-        # or delete this one's checked file.
+        # One name per process, so another copy cannot swap in or delete these.
+        backup_exe = current_exe.with_suffix(f".exe.{os.getpid()}.old")
         staged_exe = current_exe.with_suffix(f".exe.{os.getpid()}.new")
         try:
             shutil.copy2(new_exe_path, staged_exe)
             try:
-                current_exe.replace(old_exe)
+                current_exe.replace(backup_exe)
                 staged_exe.replace(current_exe)
             except BaseException:  # Ctrl+C too: the normal path must not stay empty
                 if not current_exe.exists():
-                    old_exe.replace(current_exe)
+                    backup_exe.replace(current_exe)
                 raise
         except OSError as e:
             print(f"Error applying update: {e}")
             if not current_exe.exists():
-                print(f"The previous version is at {old_exe}; rename it to {current_exe.name}")
+                print(f"The previous version is at {backup_exe}; rename it to {current_exe.name}")
             return False
         finally:
             with contextlib.suppress(OSError):
                 staged_exe.unlink(missing_ok=True)
+        with contextlib.suppress(OSError):  # only a leftover file if this fails
+            backup_exe.replace(Updater._old_executable())
         print(f"{status_mark('ok')} Update applied successfully!")
         return True
 
