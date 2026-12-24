@@ -163,7 +163,7 @@ def base64_digest(algorithm: str, data: bytes) -> str:
 
 def download_client() -> UpdateCatalogClient:
     client = make_client("")
-    response = mock.Mock(headers={})
+    response = mock.Mock(headers={}, is_redirect=False)
     response.iter_content.return_value = [b"ab", b"c"]
     client.session.get.return_value = response  # type: ignore[attr-defined]
     return client
@@ -216,3 +216,66 @@ def test_an_interrupted_download_changes_nothing(
     with pytest.raises(type(error)):
         client.download_update(file, str(target))
     assert [path.read_bytes() for path in tmp_path.iterdir()] == ([earlier] if earlier else [])
+
+
+def test_overlapping_downloads_do_not_share_a_file(tmp_path: Path) -> None:
+    """A second run into the same folder must not change what the first one checked."""
+    target = str(tmp_path / "update.msu")
+    file = CatalogFile("u", sha256=base64_digest("sha256", b"abc"))
+    second = download_client()
+    second.session.get.return_value.iter_content.return_value = [b"changed"]  # type: ignore[attr-defined]
+
+    def overlapped(chunk_size: int) -> Iterator[bytes]:
+        yield b"abc"
+        with pytest.raises(ValueError, match="does not match"):
+            second.download_update(file, target)
+
+    first = download_client()
+    first.session.get.return_value.iter_content = overlapped  # type: ignore[attr-defined]
+    first.download_update(file, target)
+    assert [(p.name, p.read_bytes()) for p in tmp_path.iterdir()] == [("update.msu", b"abc")]
+
+
+def redirecting_client(*locations: str) -> UpdateCatalogClient:
+    """A client whose download is redirected to each location in turn."""
+    client = download_client()
+    hops = [mock.Mock(headers={"location": to}, is_redirect=True) for to in locations]
+    client.session.get.side_effect = [*hops, client.session.get.return_value]  # type: ignore[attr-defined]
+    return client
+
+
+def test_redirects_between_the_download_hosts_are_followed(tmp_path: Path) -> None:
+    other = "http://b.windowsupdate.com/d/update.msu"
+    client = redirecting_client("/c/update.msu", other)
+    file = CatalogFile(
+        "http://a.windowsupdate.com/update.msu", sha256=base64_digest("sha256", b"abc")
+    )
+    client.download_update(file, str(tmp_path / "update.msu"))
+    calls = client.session.get.call_args_list  # type: ignore[attr-defined]
+    assert [call.args[0] for call in calls] == [
+        file.url,
+        "http://a.windowsupdate.com/c/update.msu",
+        other,
+    ]
+    assert all(call.kwargs["allow_redirects"] is False for call in calls)
+
+
+@pytest.mark.parametrize(
+    ("locations", "message", "requests"),
+    [
+        (["http://127.0.0.1:8765/x"], "redirected to http://127.0.0.1:8765/x", 1),
+        (["//windowsupdate.com.example.org/x"], "redirected to http://windowsupdate.com.ex", 1),
+        (["/again"] * 6, "too many times", 6),
+    ],
+)
+def test_other_redirects_are_refused(
+    tmp_path: Path, locations: list[str], message: str, requests: int
+) -> None:
+    client = redirecting_client(*locations)
+    file = CatalogFile(
+        "http://a.windowsupdate.com/update.msu", sha256=base64_digest("sha256", b"abc")
+    )
+    with pytest.raises(ValueError, match=message):
+        client.download_update(file, str(tmp_path / "update.msu"))
+    assert client.session.get.call_count == requests  # type: ignore[attr-defined]
+    assert list(tmp_path.iterdir()) == []

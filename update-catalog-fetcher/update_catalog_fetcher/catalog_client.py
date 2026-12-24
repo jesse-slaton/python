@@ -6,6 +6,8 @@ import re
 from collections.abc import Callable, Iterator
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import urljoin
+from uuid import uuid4
 
 import requests
 from bs4 import BeautifulSoup
@@ -22,6 +24,7 @@ FILE_FIELD = re.compile(r"\.files\[(\d+)\]\.(url|digest|sha256) = '([^']*)'")
 DOWNLOAD_LINK = re.compile(
     r"https?://[a-zA-Z0-9.-]+\.(?:windowsupdate|delivery\.mp\.microsoft)\.com/[^\s'\"]+"
 )
+MAX_REDIRECTS = 5
 
 
 class UpdateCatalogClient:
@@ -230,6 +233,22 @@ class UpdateCatalogClient:
         named = [f for f in files if kb_number and re.search(pattern, f.name)]
         return next(iter(named or files), None)
 
+    def _open_download(self, url: str) -> requests.Response:
+        """Request a file, following redirects only to the services in DOWNLOAD_LINK.
+
+        The digest protects the file, but not the hosts that a redirect could reach.
+        """
+        for _ in range(MAX_REDIRECTS + 1):
+            response = self.session.get(url, stream=True, allow_redirects=False)
+            if not response.is_redirect:
+                response.raise_for_status()
+                return response
+            response.close()
+            url = urljoin(url, response.headers["location"])
+            if not DOWNLOAD_LINK.fullmatch(url):
+                raise ValueError(f"The download was redirected to {url}")
+        raise ValueError("The download was redirected too many times")
+
     def download_update(
         self,
         file: CatalogFile,
@@ -248,11 +267,11 @@ class UpdateCatalogClient:
 
         Raises:
             ValueError: If the catalog gives no digest, or the download does not
-                match it. After any error no new file is left behind
+                match it or is redirected to another service. After any error no new
+                file is left behind
         """
         algorithm, expected = file.digest
-        response = self.session.get(file.url, stream=True)
-        response.raise_for_status()
+        response = self._open_download(file.url)
 
         total_size = int(response.headers.get("content-length", 0))
         downloaded = 0
@@ -260,10 +279,11 @@ class UpdateCatalogClient:
 
         # Under another name until it is checked, so that neither a partial nor a
         # wrong download is ever taken for the update, and an earlier good one stays.
+        # The name is this download's own: another run may write to the same folder.
         path = Path(output_path)
-        partial = path.with_name(f"{path.name}.partial")
+        partial = path.with_name(f"{path.name}.{uuid4().hex}.partial")
         try:
-            with partial.open("wb") as f:
+            with partial.open("xb") as f:
                 for chunk in response.iter_content(chunk_size=8192):
                     if chunk:
                         f.write(chunk)

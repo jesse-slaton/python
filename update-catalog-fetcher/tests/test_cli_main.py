@@ -54,7 +54,7 @@ def session(monkeypatch: pytest.MonkeyPatch) -> mock.Mock:
     """A requests session that serves TWO_UPDATES and an .msu download."""
     fake = mock.Mock(headers={})
     search = mock.Mock(text=TWO_UPDATES)
-    download = mock.Mock(headers={"content-length": str(len(PAYLOAD))})
+    download = mock.Mock(headers={"content-length": str(len(PAYLOAD))}, is_redirect=False)
     download.iter_content.return_value = [PAYLOAD[:8192], b"", PAYLOAD[8192:]]
     fake.get.side_effect = lambda url, **_: search if "Search.aspx" in url else download
     fake.post.return_value = mock.Mock(text=dialog(URL.format(ext=".msu")))
