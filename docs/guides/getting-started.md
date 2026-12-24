@@ -17,7 +17,7 @@ It runs on Windows 10 or later and needs
 ```powershell
 cd packagemanager-tui
 python -m venv .venv
-.venv\Scripts\activate
+.\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 python packagemanager_tui.py
 ```
@@ -45,12 +45,14 @@ add a single executable that needs no Python to the
 
 ## Update Catalog Fetcher
 
-It runs on any system with Python; the packages it builds are for Windows.
+It runs on any system with Python; the packages it builds are for Windows. Start in
+the repository's root folder. If you just ran the package manager, leave its environment
+with `deactivate` and go back with `cd ..`.
 
 ```bash
 cd update-catalog-fetcher
 python -m venv .venv
-source .venv/bin/activate    # on Windows: .venv\Scripts\activate
+source .venv/bin/activate    # in PowerShell: .\.venv\Scripts\Activate.ps1
 pip install -e .
 ```
 
@@ -60,9 +62,10 @@ First list the updates that match a KB number. This downloads nothing:
 update-catalog-fetcher --kb KB5034123 --os "Windows 11" --list-only
 ```
 
-Each match has an index in brackets. Here index 0 is the update for version 23H2 and
-index 1 the one for 22H2. The same command without `--list-only` downloads the first
-match, a file of several hundred megabytes; add `--select 1` for the second:
+Each match has an index in brackets. This KB has one update for each version of
+Windows 11, and the catalog decides their order, so read the titles and note the index of
+yours. The same command without `--list-only` downloads the first match, a file of
+several hundred megabytes. For another one, add its index, for example `--select 1`:
 
 ```bash
 update-catalog-fetcher --kb KB5034123 --os "Windows 11" --output packages
