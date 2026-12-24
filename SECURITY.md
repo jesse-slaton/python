@@ -154,7 +154,7 @@ How `packagemanager-tui.exe` can be trusted, and why each layer is or is not use
 | Layer | What it proves | Status |
 | --- | --- | --- |
 | Sigstore build-provenance attestation | This repository's release workflow built the file, and from which commit | Made for every release |
-| Authenticode signature through SignPath Foundation | The publisher, to Windows and SmartScreen | Planned in [#107](https://github.com/jesse-slaton/python/issues/107) |
+| Authenticode signature | The publisher, to Windows and SmartScreen | Not used: SignPath Foundation, the free service, is not available to this project. Paid options are in [#107](https://github.com/jesse-slaton/python/issues/107) |
 | cosign signature on a checksum file | Nothing more than the attestation, for a release with one file | Not used |
 
 Check a download with the [GitHub CLI](https://cli.github.com/):
@@ -168,7 +168,7 @@ Rules for changes to `.github/workflows/release.yml`:
 
 - No signing key or other secret is stored. The attestation uses the workflow's own short-lived identity (OIDC).
 - The job that builds is read-only. Only the publish job can attest or write a release, and it runs no build code.
-- Attest the exact file that is published. Signing changes a file's digest, so once Authenticode is added, sign first and attest the signed file.
+- Attest the exact file that is published. Signing changes a file's digest, so if Authenticode is added, sign first and attest the signed file.
 - An unsigned or unattested file must fail the release, not publish with a warning, once that layer is required.
 
 ## Security Best Practices
