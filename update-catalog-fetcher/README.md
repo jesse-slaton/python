@@ -95,6 +95,12 @@ update-catalog-fetcher --kb KB5034123 --os "Windows 11" --arch x64 --select 1
   --select INDEX           Select update by index (default: 0)
 ```
 
+## Download Check
+
+Every download is compared with the SHA-256 digest the catalog publishes, or with
+its SHA-1 digest when the catalog gives no SHA-256. When it does not match, the
+file is deleted and the run stops.
+
 ## Updates With Several Files
 
 Some updates, such as those for Windows 11 24H2, need another update first, and

@@ -1,6 +1,8 @@
 """Tests for UpdateCatalogClient with the HTTP session replaced."""
 
-import unittest
+import base64
+import hashlib
+from collections.abc import Iterator
 from datetime import datetime
 from pathlib import Path
 from unittest import mock
@@ -8,14 +10,7 @@ from unittest import mock
 import pytest
 
 from update_catalog_fetcher.catalog_client import UpdateCatalogClient
-from update_catalog_fetcher.models import WindowsUpdate
-
-DIALOG_HTML = (
-    "var downloadInformation = new Array();\n"
-    "downloadInformation[0].files[0].url = "
-    "'https://catalog.s.download.windowsupdate.com/d/msdownload/update/software/"
-    "secu/2024/01/windows10.0-kb5034441-x64_abc123.msu';\n"
-)
+from update_catalog_fetcher.models import CatalogFile, WindowsUpdate
 
 
 def make_client(body: str) -> UpdateCatalogClient:
@@ -25,40 +20,33 @@ def make_client(body: str) -> UpdateCatalogClient:
     return UpdateCatalogClient(session=session)
 
 
-class TestGetDownloadUrl(unittest.TestCase):
-    def test_returns_full_url(self):
-        url = make_client(DIALOG_HTML).get_download_url("abc")
-        self.assertEqual(
-            url,
-            "https://catalog.s.download.windowsupdate.com/d/msdownload/update/software/"
-            "secu/2024/01/windows10.0-kb5034441-x64_abc123.msu",
-        )
-
-    def test_returns_full_url_without_download_subdomain(self):
-        body = "url = 'https://www.windowsupdate.com/msdownload/a.cab';"
-        url = make_client(body).get_download_url("abc")
-        self.assertEqual(url, "https://www.windowsupdate.com/msdownload/a.cab")
-
-    def test_returns_none_when_absent(self):
-        self.assertIsNone(make_client("no links here").get_download_url("abc"))
-
-
 FILES = "https://catalog.sf.dl.delivery.mp.microsoft.com/filestreamingservice/files"
-PREREQUISITE = f"{FILES}/d8b7/public/windows11.0-kb5043080-x64_9534.msu"
-REQUESTED = f"{FILES}/7c0d/public/windows11.0-kb5066835-x64_2f19.msu"
-TWO_FILES = "".join(
-    f"downloadInformation[0].files[{i}].url = '{url}';\n"
-    for i, url in enumerate((PREREQUISITE, REQUESTED))
+PREREQUISITE = CatalogFile(f"{FILES}/d8b7/public/windows11.0-kb5043080-x64_9534.msu", "c2hhMg==")
+REQUESTED = CatalogFile(
+    f"{FILES}/7c0d/public/windows11.0-kb5066835-x64_2f19.msu", "c2hhMg==", "c2hhMQ=="
 )
+
+
+def dialog(*files: CatalogFile) -> str:
+    """The download dialog's script, with the fields of each file."""
+    return "".join(
+        f"downloadInformation[0].files[{i}] = new Object();\n"
+        f"downloadInformation[0].files[{i}].url = '{file.url}';\n"
+        f"downloadInformation[0].files[{i}].digest = '{file.sha1}';\n"
+        f"downloadInformation[0].files[{i}].sha256 = '{file.sha256}';\n"
+        f"downloadInformation[0].files[{i}].fileName = 'x';\n"
+        for i, file in enumerate(files)
+    )
 
 
 @pytest.mark.parametrize(
-    ("kb_number", "url"), [("5066835", REQUESTED), ("506683", PREREQUISITE), (None, PREREQUISITE)]
+    ("kb_number", "file"), [("5066835", REQUESTED), ("506683", PREREQUISITE), (None, PREREQUISITE)]
 )
-def test_the_file_named_after_the_kb_wins(kb_number: str | None, url: str) -> None:
-    client = make_client(TWO_FILES)
-    assert client.get_download_urls("abc") == [PREREQUISITE, REQUESTED]
-    assert client.get_download_url("abc", kb_number) == url
+def test_the_file_named_after_the_kb_wins(kb_number: str | None, file: CatalogFile) -> None:
+    client = make_client(dialog(PREREQUISITE, REQUESTED))
+    files = client.get_files("abc")
+    assert files == [PREREQUISITE, REQUESTED]
+    assert client.choose_file(files, kb_number) == file
 
 
 def test_only_the_file_name_is_matched() -> None:
@@ -67,19 +55,28 @@ def test_only_the_file_name_is_matched() -> None:
         "https://x.test/a-kb12%30.msu",
         "https://x.test/a-KB12.msu",
     ]
-    assert UpdateCatalogClient.choose_download_url(urls, "12") == urls[2]
+    files = [CatalogFile(url) for url in urls]
+    assert UpdateCatalogClient.choose_file(files, "12") == files[2]
+
+
+def test_an_update_without_files() -> None:
+    client = make_client("no links here")
+    assert client.get_files("abc") == []
+    assert client.choose_file([], "1") is None
 
 
 @pytest.mark.parametrize(
-    "site",
+    ("site", "accepted"),
     [
-        "https://evilwindowsupdate.com",
-        "https://windowsupdate.com.evil.test",
-        "http://www.windowsupdate.com",
+        ("https://catalog.s.download.windowsupdate.com", True),
+        ("http://www.download.windowsupdate.com", True),
+        ("https://evilwindowsupdate.com", False),
+        ("https://windowsupdate.com.evil.test", False),
     ],
 )
-def test_other_hosts_and_plain_http_are_ignored(site: str) -> None:
-    assert make_client(f"url = '{site}/a.msu'").get_download_url("abc") is None
+def test_only_microsoft_hosts_are_used(site: str, accepted: bool) -> None:
+    files = make_client(dialog(CatalogFile(f"{site}/a.msu"))).get_files("abc")
+    assert bool(files) is accepted
 
 
 ROW = (
@@ -160,33 +157,62 @@ def test_filters_and_unreadable_rows() -> None:
     assert [update.update_id for update in found] == ["match", "no-arch"]
 
 
-def test_download_looks_up_a_missing_url(tmp_path: Path) -> None:
-    [update] = search_client({}).search(query="q")
-    client = make_client(DIALOG_HTML)
+def base64_digest(algorithm: str, data: bytes) -> str:
+    return base64.b64encode(hashlib.new(algorithm, data).digest()).decode()
+
+
+def download_client() -> UpdateCatalogClient:
+    client = make_client("")
     response = mock.Mock(headers={})
     response.iter_content.return_value = [b"ab", b"c"]
     client.session.get.return_value = response  # type: ignore[attr-defined]
+    return client
 
+
+@pytest.mark.parametrize(
+    "file",
+    [
+        CatalogFile("u", sha256=base64_digest("sha256", b"abc"), sha1="ignored"),
+        CatalogFile("u", sha1=base64_digest("sha1", b"abc")),
+    ],
+)
+def test_a_matching_download_is_kept(tmp_path: Path, file: CatalogFile) -> None:
     target = str(tmp_path / "update.msu")
-    assert client.download_update(update, target) == target
+    assert download_client().download_update(file, target) == target
     assert (tmp_path / "update.msu").read_bytes() == b"abc"
-    assert update.download_url is not None
-    assert update.download_url.endswith("_abc123.msu")
 
 
-def test_a_redirected_download_is_refused(tmp_path: Path) -> None:
-    [update] = search_client({}).search(query="q")
-    client = make_client(DIALOG_HTML)
-    response = mock.Mock(status_code=302, headers={"location": "http://www.windowsupdate.com/a"})
-    client.session.get.return_value = response  # type: ignore[attr-defined]
-    with pytest.raises(ValueError, match="The download was redirected: https://"):
-        client.download_update(update, str(tmp_path / "update.msu"))
-    assert client.session.get.call_args.kwargs["allow_redirects"] is False  # type: ignore[attr-defined]
+@pytest.mark.parametrize(
+    ("file", "message"),
+    [
+        (CatalogFile("u", sha256=base64_digest("sha256", b"other")), "does not match .* sha256"),
+        (CatalogFile("u", sha1=base64_digest("sha1", b"other")), "does not match .* sha1"),
+        (CatalogFile("u"), "gives no digest for u"),
+    ],
+)
+def test_an_unverified_download_is_not_kept(
+    tmp_path: Path, file: CatalogFile, message: str
+) -> None:
+    with pytest.raises(ValueError, match=message):
+        download_client().download_update(file, str(tmp_path / "update.msu"))
     assert list(tmp_path.iterdir()) == []
 
 
-def test_download_without_a_url_writes_nothing(tmp_path: Path) -> None:
-    [update] = search_client({}).search(query="q")
-    with pytest.raises(ValueError, match="No download URL found for update id-1"):
-        make_client("no links").download_update(update, str(tmp_path / "update.msu"))
-    assert list(tmp_path.iterdir()) == []
+@pytest.mark.parametrize("error", [OSError("connection lost"), KeyboardInterrupt()])
+@pytest.mark.parametrize("earlier", [b"an earlier good file", None])
+def test_an_interrupted_download_changes_nothing(
+    tmp_path: Path, error: BaseException, earlier: bytes | None
+) -> None:
+    def cut_off(chunk_size: int) -> Iterator[bytes]:
+        yield b"ab"
+        raise error
+
+    client = download_client()
+    client.session.get.return_value.iter_content = cut_off  # type: ignore[attr-defined]
+    target = tmp_path / "update.msu"
+    if earlier:
+        target.write_bytes(earlier)
+    file = CatalogFile("u", sha256=base64_digest("sha256", b"abc"))
+    with pytest.raises(type(error)):
+        client.download_update(file, str(target))
+    assert [path.read_bytes() for path in tmp_path.iterdir()] == ([earlier] if earlier else [])
