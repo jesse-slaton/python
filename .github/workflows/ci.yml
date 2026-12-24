@@ -126,6 +126,50 @@ jobs:
           PYTHON_VERSION: ${{ matrix.python-version }}
         run: nox -s "tests-${PYTHON_VERSION}"
 
+      # One leg is enough: both measure the same code.
+      - name: Keep the coverage report for the upload job
+        if: matrix.python-version == '3.12'
+        # `Test` is required and coverage is not: an artifact failure must not fail it.
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-update-catalog-fetcher
+          path: update-catalog-fetcher/coverage.xml
+          if-no-files-found: error
+          retention-days: 5
+
+  # Not a required check, and codecov/* must not be one either: the coverage floor
+  # in update-catalog-fetcher/pyproject.toml is what fails a build. A job of its
+  # own, so the tests never hold the token.
+  coverage:
+    name: Coverage upload
+    needs: [test-leg]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # the OIDC identity Codecov accepts instead of a stored token
+    steps:
+      # Codecov matches the report's paths against the repository's files.
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download the coverage report
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: coverage-update-catalog-fetcher
+          path: update-catalog-fetcher
+
+      - name: Upload to Codecov
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
+        with:
+          use_oidc: true
+          files: update-catalog-fetcher/coverage.xml
+          flags: update-catalog-fetcher
+          disable_search: true
+          fail_ci_if_error: true
+
   # Required check: `Test`. Summary of every leg; fails unless all succeeded.
   test:
     name: Test
