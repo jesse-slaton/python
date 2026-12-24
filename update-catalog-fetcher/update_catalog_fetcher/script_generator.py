@@ -54,7 +54,7 @@ class PowerShellScriptGenerator:
 
         Args:
             update: The WindowsUpdate object
-            update_file_name: Name of the update file (e.g., 'windows10.0-kb5034441-x64.msu')
+            update_file_name: Name of the update file (e.g., 'windows11.0-kb5034123-x64.msu')
             quiet: Use quiet installation
             no_restart: Prevent automatic restart
 

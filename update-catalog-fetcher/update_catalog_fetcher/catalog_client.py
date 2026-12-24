@@ -10,9 +10,13 @@ from bs4 import BeautifulSoup
 
 from .models import WindowsUpdate
 
-# Cells a result row needs to be parsed: checkbox, title, products,
-# classification, date, version and size. Shorter rows are headers or notices.
-MIN_RESULT_CELLS = 7
+# Cells in a result row: icon, title, products, classification, date, version,
+# size and the Download button. Shorter rows are headers or notices.
+MIN_RESULT_CELLS = 8
+# The two services the catalog serves files from.
+DOWNLOAD_LINK = re.compile(
+    r"https?://[a-zA-Z0-9.-]+\.(?:windowsupdate|delivery\.mp\.microsoft)\.com/[^\s'\"]+"
+)
 
 
 class UpdateCatalogClient:
@@ -43,9 +47,9 @@ class UpdateCatalogClient:
         """Search for updates in the Microsoft Update Catalog.
 
         Args:
-            kb: KB number to search for (e.g., 'KB5034441' or '5034441')
+            kb: KB number to search for (e.g., 'KB5034123' or '5034123')
             query: Free-text search query
-            os_filter: OS filter (e.g., 'Windows 10', 'Windows Server 2022')
+            os_filter: OS filter (e.g., 'Windows 10', 'Server operating system-21H2')
             arch_filter: Architecture filter (e.g., 'x64', 'x86', 'ARM64')
 
         Yields:
@@ -129,14 +133,17 @@ class UpdateCatalogClient:
             last_updated = datetime.strptime(date_str, "%m/%d/%Y")
 
             # Extract version
-            version = cells[5].get_text(strip=True) or None
+            version = cells[5].get_text(strip=True)
+            if version.lower() == "n/a":
+                version = ""
 
             # Extract size
-            size = cells[6].get_text(strip=True)
+            # The cell's second span is hidden and holds the size in bytes
+            size = (cells[6].find("span") or cells[6]).get_text(strip=True)
 
-            # Extract update ID from the input element
-            input_elem = cells[0].find("input")
-            update_id = input_elem.get("id", "").replace("_checkbox", "") if input_elem else ""
+            # The Download button's ID is the update ID
+            button = cells[7].find("input")
+            update_id = button.get("id", "") if button else ""
 
             # Try to extract architecture from title
             arch = self._extract_architecture(title)
@@ -147,7 +154,7 @@ class UpdateCatalogClient:
                 products=products,
                 classification=classification,
                 last_updated=last_updated,
-                version=version,
+                version=version or None,
                 size=size,
                 update_id=update_id,
                 architecture=arch,
@@ -183,34 +190,41 @@ class UpdateCatalogClient:
             and arch_filter.lower() != update.architecture.lower()
         )
 
-    def get_download_url(self, update_id: str) -> str | None:
-        """Get the download URL for a specific update.
+    def get_download_urls(self, update_id: str) -> list[str]:
+        """Get the URL of every file the catalog lists for an update.
 
         Args:
             update_id: The update ID from the catalog
 
         Returns:
-            Download URL or None if not found
+            The URLs in the catalog's order; empty when there are none
         """
-        # Post request to get download dialog
         response = self.session.post(
             self.DOWNLOAD_URL,
             data={"updateIDs": f'[{{"size":0,"updateID":"{update_id}","uidInfo":"{update_id}"}}]'},
             headers={"Content-Type": "application/x-www-form-urlencoded"},
         )
         response.raise_for_status()
+        return list(dict.fromkeys(DOWNLOAD_LINK.findall(response.text)))
 
-        # Extract download URL using regex
-        # Pattern matches URLs from various Microsoft download domains
-        # The group must be non-capturing: re.findall() with a capturing group
-        # returns the group text, not the URL.
-        url_pattern = r"https?://[a-zA-Z0-9\-\.]+\.?(?:download\.)?windowsupdate\.com/[^\s'\"]+"
-        match = re.search(url_pattern, response.text)
+    def get_download_url(self, update_id: str, kb_number: str | None = None) -> str | None:
+        """Get the download URL for a specific update.
 
-        if match:
-            return match.group(0)
+        Args:
+            update_id: The update ID from the catalog
+            kb_number: The KB number without its prefix. An update can list the
+                updates it depends on first, so the file named after this KB wins
 
-        return None
+        Returns:
+            Download URL or None if not found
+        """
+        return self.choose_download_url(self.get_download_urls(update_id), kb_number)
+
+    @staticmethod
+    def choose_download_url(urls: list[str], kb_number: str | None) -> str | None:
+        """Pick the file named after the KB, else the first; None when there are none."""
+        named = [u for u in urls if kb_number and re.search(rf"kb{kb_number}(?!\d)", u.lower())]
+        return next(iter(named or urls), None)
 
     def download_update(
         self,
@@ -230,7 +244,7 @@ class UpdateCatalogClient:
         """
         # Get download URL if not already set
         if not update.download_url:
-            update.download_url = self.get_download_url(update.update_id)
+            update.download_url = self.get_download_url(update.update_id, update.kb_number)
 
         if not update.download_url:
             raise ValueError(f"No download URL found for update {update.update_id}")

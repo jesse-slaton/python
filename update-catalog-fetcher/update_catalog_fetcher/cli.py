@@ -37,17 +37,17 @@ def build_parser() -> argparse.ArgumentParser:
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
-  # Fetch a specific KB for Windows 10 x64
-  %(prog)s --kb KB5034441 --os "Windows 10" --arch x64
+  # Fetch a specific KB for Windows 11 x64
+  %(prog)s --kb KB5034123 --os "Windows 11" --arch x64
 
-  # Fetch a KB for Windows 11
-  %(prog)s --kb 5034441 --os "Windows 11" --arch x64 --output ./packages
+  # Choose the output folder
+  %(prog)s --kb 5034123 --os "Windows 11" --arch x64 --output ./packages
 
   # Fetch for Windows Server 2022
-  %(prog)s --kb KB5034129 --os "Windows Server 2022" --arch x64
+  %(prog)s --kb KB5034129 --os "Server operating system-21H2" --arch x64
 
   # Specify OS requirements for Tanium Deploy
-  %(prog)s --kb KB5034441 --os "Windows 10" --arch x64 \\
+  %(prog)s --kb KB5034123 --os "Windows 11" --arch x64 \\
            --os-edition-id Professional \\
            --os-product-name "Windows 10 Pro" \\
            --os-build 19045
@@ -58,12 +58,12 @@ Examples:
         "--kb",
         required=True,
         type=_kb_argument,
-        help="KB number to fetch (e.g., KB5034441 or 5034441)",
+        help="KB number to fetch (e.g., KB5034123 or 5034123)",
     )
 
     parser.add_argument(
         "--os",
-        help='Operating system filter (e.g., "Windows 10", "Windows 11", "Windows Server 2022")',
+        help='Operating system filter (e.g., "Windows 10", "Windows 11", "Server operating system-21H2")',
     )
 
     parser.add_argument(
@@ -168,7 +168,8 @@ def _download(
         update cannot be tied to the requested KB
     """
     print("\nRetrieving download URL...")
-    download_url = client.get_download_url(update.update_id)
+    urls = client.get_download_urls(update.update_id)
+    download_url = client.choose_download_url(urls, kb_safe)
     if not download_url:
         print("Error: Could not retrieve download URL")
         return None
@@ -184,6 +185,12 @@ def _download(
 
     update.download_url = download_url
     print(f"Download URL: {download_url}")
+    others = [url for url in urls if url != download_url]
+    if others:
+        print("Warning: the catalog lists more files, which this update may need first.")
+        print("They are not part of the package:")
+        for url in others:
+            print(f"  {url}")
 
     file_ext = _file_extension(download_url)
     file_name = f"{args.os or 'windows'}-KB{kb_safe}-{args.arch}{file_ext}"

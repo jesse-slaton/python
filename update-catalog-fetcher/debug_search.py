@@ -38,11 +38,11 @@ else:
         print(f"Number of cells: {len(cells)}")
 
         if len(cells) >= 1:
-            # Look at first cell for checkbox/input
-            first_cell = cells[0]
-            print(f"\nFirst cell HTML: {first_cell.prettify()[:500]}")
+            # The last cell holds the Download button, whose ID is the update ID
+            last_cell = cells[-1]
+            print(f"\nLast cell HTML: {last_cell.prettify()[:500]}")
 
-            input_elem = first_cell.find("input")
+            input_elem = last_cell.find("input")
             if input_elem:
                 print("Input found!")
                 print(f"  ID: {input_elem.get('id')}")

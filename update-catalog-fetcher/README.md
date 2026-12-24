@@ -30,28 +30,22 @@ pip install -e .
 
 ### Basic Usage
 
-Fetch a specific KB for Windows 10 x64:
-
-```bash
-update-catalog-fetcher --kb KB5034441 --os "Windows 10" --arch x64
-```
-
-### Specifying Output Directory
-
-```bash
-update-catalog-fetcher --kb 5034441 --os "Windows 10" --arch x64 --output ./packages
-```
-
-### Windows 11 Example
+Fetch a specific KB for Windows 11 x64:
 
 ```bash
 update-catalog-fetcher --kb KB5034123 --os "Windows 11" --arch x64
 ```
 
+### Specifying Output Directory
+
+```bash
+update-catalog-fetcher --kb 5034123 --os "Windows 11" --arch x64 --output ./packages
+```
+
 ### Windows Server Example
 
 ```bash
-update-catalog-fetcher --kb KB5034129 --os "Windows Server 2022" --arch x64
+update-catalog-fetcher --kb KB5034129 --os "Server operating system-21H2" --arch x64
 ```
 
 ### With OS Requirements
@@ -59,7 +53,7 @@ update-catalog-fetcher --kb KB5034129 --os "Windows Server 2022" --arch x64
 Specify OS requirements for Tanium Deploy using registry values:
 
 ```bash
-update-catalog-fetcher --kb KB5034441 --os "Windows 10" --arch x64 \
+update-catalog-fetcher --kb KB5034123 --os "Windows 11" --arch x64 \
     --os-edition-id Professional \
     --os-product-name "Windows 10 Pro" \
     --os-build 19045
@@ -70,7 +64,7 @@ update-catalog-fetcher --kb KB5034441 --os "Windows 10" --arch x64 \
 List updates without downloading:
 
 ```bash
-update-catalog-fetcher --kb KB5034441 --os "Windows 10" --arch x64 --list-only
+update-catalog-fetcher --kb KB5034123 --os "Windows 11" --arch x64 --list-only
 ```
 
 ### Select Specific Update
@@ -78,7 +72,7 @@ update-catalog-fetcher --kb KB5034441 --os "Windows 10" --arch x64 --list-only
 If multiple updates match, select by index:
 
 ```bash
-update-catalog-fetcher --kb KB5034441 --os "Windows 10" --arch x64 --select 1
+update-catalog-fetcher --kb KB5034123 --os "Windows 11" --arch x64 --select 1
 ```
 
 ## Command-Line Options
@@ -98,15 +92,22 @@ update-catalog-fetcher --kb KB5034441 --os "Windows 10" --arch x64 --select 1
   --select INDEX           Select update by index (default: 0)
 ```
 
+## Updates With Several Files
+
+Some updates, such as those for Windows 11 24H2, need another update first, and
+the catalog lists both files. The package gets the file named after the requested
+KB, and the tool prints a warning with the others. Deploy those separately first
+([#112](https://github.com/jesse-slaton/python/issues/112)).
+
 ## Generated Package Structure
 
 When you run the tool, it creates a package directory with the following structure:
 
 ```text
-KB5034441/
-├── windows10-kb5034441-x64.msu    # Update file
-├── Install-KB5034441.ps1           # Install wrapper script
-├── Remove-KB5034441.ps1            # Remove wrapper script
+KB5034123/
+├── windows-11-kb5034123-x64.msu  # Update file
+├── Install-KB5034123.ps1           # Install wrapper script
+├── Remove-KB5034123.ps1            # Remove wrapper script
 ├── tanium-deploy-metadata.json    # Tanium Deploy metadata
 └── README.md                       # Package documentation
 ```
@@ -118,13 +119,13 @@ KB5034441/
 2. **Configure install operation**:
 
    ```powershell
-   powershell.exe -ExecutionPolicy Bypass -File ".\Install-KB5034441.ps1"
+   powershell.exe -ExecutionPolicy Bypass -File ".\Install-KB5034123.ps1"
    ```
 
 3. **Configure remove operation**:
 
    ```powershell
-   powershell.exe -ExecutionPolicy Bypass -File ".\Remove-KB5034441.ps1"
+   powershell.exe -ExecutionPolicy Bypass -File ".\Remove-KB5034123.ps1"
    ```
 
 4. **Import metadata**: Use `tanium-deploy-metadata.json` for suggested package settings
@@ -150,23 +151,33 @@ Example metadata:
 ```json
 {
   "vendor": "Microsoft",
-  "productName": "Windows 10 Security Update",
-  "productVersion": "KB5034441",
+  "productName": "2024-01 Cumulative Update for Windows 11 Version 23H2 for x64-based Systems",
+  "productVersion": "KB5034123",
   "architecture": "x64",
-  "diskSpaceMB": 200,
+  "diskSpaceMB": 1276,
   "memoryMB": 512,
   "installOperation": {
-    "command": "powershell.exe -ExecutionPolicy Bypass -File \".\\Install-KB5034441.ps1\"",
+    "command": "powershell.exe -ExecutionPolicy Bypass -File \".\\Install-KB5034123.ps1\"",
     "timeout": 1800,
     "successCodes": [0, 3010]
   },
   "removeOperation": {
-    "command": "powershell.exe -ExecutionPolicy Bypass -File \".\\Remove-KB5034441.ps1\"",
+    "command": "powershell.exe -ExecutionPolicy Bypass -File \".\\Remove-KB5034123.ps1\"",
     "timeout": 1200,
     "successCodes": [0, 3010]
   },
-  "installVerification": "SELECT HotFixID FROM Win32_QuickFixEngineering WHERE HotFixID=\"KB5034441\"",
-  "installRequirements": "Registry Path exists \"HKLM:\\\\Software\\\\Tanium\\\\Deploy\\\\BogusPath\""
+  "osRequirements": {
+    "editionId": null,
+    "productName": null,
+    "build": null
+  },
+  "selfService": {
+    "name": "KB5034123 - Security Updates",
+    "icon": null
+  },
+  "requirements": "Registry Path exists \"HKLM:\\Software\\Tanium\\Deploy\\BogusPath\"",
+  "updateDetection": null,
+  "installVerification": "SELECT HotFixID FROM Win32_QuickFixEngineering WHERE HotFixID=\"KB5034123\""
 }
 ```
 

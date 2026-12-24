@@ -43,9 +43,34 @@ class TestGetDownloadUrl(unittest.TestCase):
         self.assertIsNone(make_client("no links here").get_download_url("abc"))
 
 
+FILES = "https://catalog.sf.dl.delivery.mp.microsoft.com/filestreamingservice/files"
+PREREQUISITE = f"{FILES}/d8b7/public/windows11.0-kb5043080-x64_9534.msu"
+REQUESTED = f"{FILES}/7c0d/public/windows11.0-kb5066835-x64_2f19.msu"
+TWO_FILES = "".join(
+    f"downloadInformation[0].files[{i}].url = '{url}';\n"
+    for i, url in enumerate((PREREQUISITE, REQUESTED))
+)
+
+
+@pytest.mark.parametrize(
+    ("kb_number", "url"), [("5066835", REQUESTED), ("506683", PREREQUISITE), (None, PREREQUISITE)]
+)
+def test_the_file_named_after_the_kb_wins(kb_number: str | None, url: str) -> None:
+    client = make_client(TWO_FILES)
+    assert client.get_download_urls("abc") == [PREREQUISITE, REQUESTED]
+    assert client.get_download_url("abc", kb_number) == url
+
+
+@pytest.mark.parametrize("host", ["evilwindowsupdate.com", "windowsupdate.com.evil.test"])
+def test_other_hosts_are_ignored(host: str) -> None:
+    assert make_client(f"url = 'https://{host}/a.msu'").get_download_url("abc") is None
+
+
 ROW = (
-    "<tr><td><input id='{id}_checkbox'></td><td>{title}</td><td>{products}</td>"
-    "<td>Security Updates</td><td>{date}</td><td></td><td>10 MB</td><td></td></tr>"
+    "<tr><td> </td><td><a>{title}</a></td><td>{products}</td>"
+    "<td>Security Updates</td><td>{date}</td><td> n/a </td>"
+    '<td><span id="{id}_size">10 MB</span> <span class="noDisplay">10485760</span></td>'
+    '<td><input id="{id}" type="button" value="Download"/></td></tr>'
 )
 
 
