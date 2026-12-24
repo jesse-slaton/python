@@ -10,9 +10,12 @@ permissions:
 
 jobs:
   build:
+    name: Build
     runs-on: windows-latest
+    # Read-only on purpose: this job runs third-party build code. Only the
+    # publish job, which runs none, can sign or write to the repository.
     permissions:
-      contents: write # softprops/action-gh-release creates the release
+      contents: read
 
     steps:
       - name: Checkout code
@@ -51,22 +54,64 @@ jobs:
           cd packagemanager-tui
           pyinstaller build.spec
 
+      # PyInstaller succeeds even when a module it missed keeps the result from starting.
+      - name: Check that the executable starts
+        shell: bash
+        run: ./packagemanager-tui/dist/packagemanager-tui.exe --version
+
+      - name: Upload executable
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: packagemanager-tui
+          path: packagemanager-tui/dist/packagemanager-tui.exe
+          if-no-files-found: error
+          retention-days: 5
+
+  publish:
+    name: Attest and publish
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # softprops/action-gh-release creates the release
+      id-token: write # the OIDC identity Sigstore signs the attestation for
+      attestations: write # stores the attestation on this repository
+
+    steps:
+      - name: Download executable
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: packagemanager-tui
+          path: dist
+
+      # Before the release, so an executable is never published unattested.
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/packagemanager-tui.exe
+
       - name: Get version from tag
         id: get_version
         run: echo "VERSION=${GITHUB_REF#refs/tags/v}" >> "$GITHUB_OUTPUT"
-        shell: bash
 
       - name: Create Release
-        # SHA-pinned to v2.6.2 (moved from the v1 line by the Dependabot actions group, #27).
         # Swapping to `gh release` is a behavior change, out of scope for the baseline.
-        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v2.6.2 # zizmor: ignore[superfluous-actions]
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6 # zizmor: ignore[superfluous-actions]
         with:
-          files: packagemanager-tui/dist/packagemanager-tui.exe
+          files: dist/packagemanager-tui.exe
+          fail_on_unmatched_files: true
           body: |
             Package Manager TUI ${{ steps.get_version.outputs.VERSION }}
 
             ## Installation
             Download `packagemanager-tui.exe` and run it.
+
+            ## Verification
+            Check that this repository's release workflow built the download
+            (needs the [GitHub CLI](https://cli.github.com/)):
+
+            ```
+            gh attestation verify packagemanager-tui.exe -R ${{ github.repository }} --signer-workflow ${{ github.repository }}/.github/workflows/release.yml
+            ```
 
             ## Updates
             Run with `-U` flag to update: `packagemanager-tui.exe -U`

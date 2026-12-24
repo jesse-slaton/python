@@ -11,3 +11,4 @@ extend-exclude = [
 [default.extend-words]
 # Words that look like typos but are correct here, for example:
 # teh = "teh"
+datas = "datas" # PyInstaller Analysis attribute (packagemanager-tui/build.spec)

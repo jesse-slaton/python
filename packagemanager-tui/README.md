@@ -33,7 +33,7 @@ Modern terminal user interface for managing Windows packages via winget and othe
 1. Install build dependencies:
 
    ```bash
-   pip install pyinstaller
+   pip install -r requirements.txt pyinstaller
    ```
 
 2. Build the executable:
@@ -43,6 +43,20 @@ Modern terminal user interface for managing Windows packages via winget and othe
    ```
 
 The executable will be created in the `dist/` directory as `packagemanager-tui.exe`.
+
+### Verifying a Release Download
+
+Each release executable has a Sigstore build-provenance attestation. With the
+[GitHub CLI](https://cli.github.com/), check that this repository's release
+workflow built the file you downloaded:
+
+```bash
+gh attestation verify packagemanager-tui.exe -R jesse-slaton/python \
+  --signer-workflow jesse-slaton/python/.github/workflows/release.yml
+```
+
+This proves where the file came from. It is not an Authenticode signature, so
+Windows SmartScreen can still warn about an unknown publisher.
 
 ## Usage
 
