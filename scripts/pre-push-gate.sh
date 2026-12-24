@@ -79,16 +79,35 @@ export TMPDIR="$TMP"
 names=()
 titles=()
 pids=()
-trap 'rm -rf "$TMP"' EXIT
-# Background jobs ignore SIGINT, so stop them when the gate is interrupted.
-stop_steps() {
-    local p
+
+# cleanup
+#   Stop every step still running, then delete the temporary files. Runs on any
+#   exit: background jobs ignore SIGINT and do not notice a closed output pipe.
+# Arguments: none.
+# Globals set: none (reads pids and TMP).
+# Exit: keeps the script's exit status.
+cleanup() {
+    local rc=$? p tries
+    trap '' INT TERM HUP PIPE
     for p in ${pids[@]+"${pids[@]}"}; do
         if [ -n "$p" ]; then kill -- "-$p" 2>/dev/null || true; fi
     done
+    # Up to 5 seconds each, so no tool still writes to the folder being deleted.
+    for p in ${pids[@]+"${pids[@]}"}; do
+        tries=50
+        while [ -n "$p" ] && [ "$tries" -gt 0 ] && kill -0 -- "-$p" 2>/dev/null; do
+            sleep 0.1
+            tries=$((tries - 1))
+        done
+    done
+    rm -rf "$TMP"
+    exit "$rc"
 }
-trap 'stop_steps; exit 130' INT
-trap 'stop_steps; exit 143' TERM
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 141' PIPE
+trap 'exit 143' TERM
 
 # start_step NAME TITLE COMMAND...
 #   Start COMMAND in the background with its output buffered; report_steps
@@ -294,6 +313,7 @@ if have uv; then
 else skip_step "CI lock freshness" "CI lock freshness" "uv not installed"; fi
 
 report_steps
+pids=() # all finished: nothing left for cleanup to stop
 
 echo ""
 if [ "${#skipped[@]}" -gt 0 ]; then
