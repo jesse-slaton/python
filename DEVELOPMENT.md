@@ -51,8 +51,8 @@ python --version
 ## Task runner (nox)
 
 `noxfile.py` is the one entry point for installing dependencies, linting and
-testing, and `ci.yml` calls the same sessions. Each session builds its own
-environment under `.nox/` and installs only from the hash locks, with
+testing, and `ci.yml` and `docs.yml` call the same sessions. Each session builds
+its own environment under `.nox/` and installs only from the hash locks, with
 `--require-hashes`. With [uv](https://docs.astral.sh/uv/) installed, nox needs no
 install of its own:
 
@@ -76,6 +76,7 @@ and run `nox -s full`. The examples below shorten either form to `nox`.
 | `security` | bandit, pip-audit of the requirements files and CI locks | `Security` |
 | `zizmor` | zizmor on the workflows | `Security` |
 | `audit-locks` | pip-audit of the CI locks only | `Security (Windows locks)` |
+| `docs` | Builds the documentation site into `site/` in strict mode and checks it | `Build site` |
 | `full` | Every session above except `deps` and `audit-locks` (the default) | all of them |
 
 `full` fails when any session fails, and a missing interpreter is a failure, not
@@ -386,9 +387,9 @@ directory or a global one, because the installer owns only `pre-commit`,
 The gate runs the static checks of `.github/workflows/ci.yml`: ruff check and
 format, pre-commit (including typos, markdownlint-cli2, check-chars and
 actionlint), bandit, pip-audit, zizmor, mypy and CI lock freshness. It does NOT
-run the tests: CI runs them on every pull request, and `nox -s tests` runs them
-locally. The steps run concurrently and print in a fixed order. Run it by hand
-with:
+run the tests or build the documentation site: CI does both on every pull request,
+and `nox -s tests docs` does them locally. The steps run concurrently and print in
+a fixed order. Run it by hand with:
 
 ```bash
 bash scripts/pre-push-gate.sh
@@ -433,7 +434,8 @@ pin a stable release instead.
 
 `nox.in` pins only nox, which CI installs on the runner itself; `typecheck.in`
 includes it so mypy can check `noxfile.py`. pre-commit is pinned in
-`precommit.in`, and zizmor in `security.in`.
+`precommit.in`, zizmor in `security.in`, and the site generator in `docs.in`.
+Mermaid, which the site loads in the browser, is pinned in `zensical.toml`.
 
 The Lint job's ruff comes from `lint.in`, while the test legs get the ruff that
 `test.lock` resolves, which comes from `update-catalog-fetcher/requirements-dev.txt`

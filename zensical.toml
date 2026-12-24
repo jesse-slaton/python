@@ -1,0 +1,40 @@
+# Documentation site (issue #84). Build and check it with `nox -s docs`.
+[project]
+site_name = "Python Utilities"
+site_description = "Package Manager TUI, Update Catalog Fetcher and the repository's shared tooling"
+site_url = "https://jesse-slaton.github.io/python/"
+repo_url = "https://github.com/jesse-slaton/python"
+repo_name = "jesse-slaton/python"
+docs_dir = "docs"
+site_dir = "site"
+# Zensical takes an entry it cannot find for a URL and still exits 0, so
+# scripts/check_docs_site.py checks this list.
+nav = [
+  { "Home" = "index.md" },
+  { "Contributing" = "contributing.md" },
+]
+# The theme loads mermaid@12 (any 12.x) from unpkg unless the page already has
+# Mermaid, so load one exact version first.
+extra_javascript = ["https://unpkg.com/mermaid@12.4.1/dist/mermaid.min.js"]
+
+# Leave markdown_extensions unset: setting it replaces Zensical's whole default
+# set, which already includes the Mermaid fence.
+
+# Color scheme: follow the system by default; the header button cycles
+# system -> light -> dark.
+[[project.theme.palette]]
+media = "(prefers-color-scheme)"
+toggle.icon = "lucide/sun-moon"
+toggle.name = "Switch to light mode"
+
+[[project.theme.palette]]
+media = "(prefers-color-scheme: light)"
+scheme = "default"
+toggle.icon = "lucide/sun"
+toggle.name = "Switch to dark mode"
+
+[[project.theme.palette]]
+media = "(prefers-color-scheme: dark)"
+scheme = "slate"
+toggle.icon = "lucide/moon"
+toggle.name = "Switch to system preference"

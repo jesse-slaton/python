@@ -1,0 +1,17 @@
+# Python Utilities
+
+Two tools for managing Windows software, and the tooling they share:
+
+- **Package Manager TUI**: a terminal interface to search, install, update and
+  remove packages with winget.
+- **Update Catalog Fetcher**: a command-line tool that downloads a Windows update
+  from the Microsoft Update Catalog and builds a Tanium Deploy package around it.
+
+## In the repository
+
+- [README](https://github.com/jesse-slaton/python/blob/main/README.md): what the
+  repository contains.
+- [Development guide](https://github.com/jesse-slaton/python/blob/main/DEVELOPMENT.md):
+  setup, checks, git hooks and dependency locks.
+- [Security policy](https://github.com/jesse-slaton/python/blob/main/SECURITY.md):
+  how to report a vulnerability.
