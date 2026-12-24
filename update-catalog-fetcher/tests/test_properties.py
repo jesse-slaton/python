@@ -65,18 +65,20 @@ def test_validate_kb_accepts_only_ascii_kb_numbers(text: str) -> None:
 
 @given(st.text(), st.from_regex(r"[Kk][Bb][0-9]+", fullmatch=True), st.text())
 @example("KB\u0663 ", "KB1", "")
+@example("KB12\u0663", "KB1", "")
 def test_a_kb_in_the_title_is_found_and_valid(before: str, kb: str, after: str) -> None:
     title = html.escape(f"{before} {kb} {after}")
     [update] = search(page("", title, "", "", "1/9/2024", "", "1 MB"))
     assert update.kb is not None
     assert validate_kb(update.kb) == update.kb
+    assert re.search(rf"{update.kb}(?!\d)", title)
 
 
 @given(st.lists(st.text(), max_size=9), st.booleans())
 def test_any_result_row_is_parsed_or_skipped(cells: list[str], dated: bool) -> None:
     if dated:
         cells[4:5] = ["1/9/2024"]
-    assert len(search(page(*cells))) <= 1
+    assert len(search(page(*map(html.escape, cells)))) <= 1
 
 
 words = st.text(st.characters(categories=["L", "N", "P", "S"]))

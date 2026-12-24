@@ -110,6 +110,16 @@ def test_no_match(session, monkeypatch, tmp_path, capsys):
     assert "Architecture: x64" in out
 
 
+def test_the_requested_kb_is_used_when_the_title_has_none(session, monkeypatch, tmp_path):
+    session.search.text = results_page(row("id", "Update for x64"))
+    assert run(monkeypatch, tmp_path) == 0
+    package = tmp_path / "KB5034441"
+    metadata = json.loads((package / "tanium-deploy-metadata.json").read_text(encoding="utf-8"))
+    assert 'HotFixID="KB5034441"' in metadata["installVerification"]
+    remove = (package / "Remove-KB5034441.ps1").read_text(encoding="utf-8-sig")
+    assert '$KBNumber = "5034441"' in remove
+
+
 def test_no_download_url(session, monkeypatch, tmp_path, capsys):
     session.post.return_value.text = "nothing"
     assert run(monkeypatch, tmp_path) == 1

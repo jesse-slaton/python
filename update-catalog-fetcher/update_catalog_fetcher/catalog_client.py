@@ -114,7 +114,8 @@ class UpdateCatalogClient:
             title = title_cell.get_text(strip=True)
 
             # Extract KB number from title or ID
-            kb_match = re.search(r"KB\d+", title, re.IGNORECASE | re.ASCII)
+            # Whole numbers only: never the ASCII start of a longer one
+            kb_match = re.search(r"(?a:KB\d+)(?!\d)", title, re.IGNORECASE)
             kb = kb_match.group(0) if kb_match else None
 
             # Extract products

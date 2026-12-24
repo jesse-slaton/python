@@ -276,6 +276,10 @@ def _run(args: argparse.Namespace) -> int:
     print(f"\nSelected: {selected_update.title}")
 
     kb_safe = args.kb.upper().replace("KB", "")
+    if selected_update.kb is None:
+        # The install check and the remove script need a KB to look for
+        selected_update.kb = f"KB{kb_safe}"
+        print(f"The title names no KB; using the requested {selected_update.kb}")
     package_dir = args.output / f"KB{kb_safe}"
     package_dir.mkdir(parents=True, exist_ok=True)
     print(f"\nOutput directory: {package_dir}")
