@@ -20,6 +20,12 @@ To read the site while you write:
 .nox/docs/bin/zensical serve
 ```
 
+On Windows:
+
+```powershell
+.nox\docs\Scripts\zensical.exe serve
+```
+
 ## Add a page
 
 1. Write the page under `docs/`.
