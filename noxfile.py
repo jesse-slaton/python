@@ -1,8 +1,8 @@
 """Task entry point for local runs and CI (see DEVELOPMENT.md, "Task runner").
 
 Every session installs its tools only from the hash locks under .github/ with
---require-hashes. ci.yml calls these sessions, so a change to a check is made
-here once. scripts/pre-push-gate.sh runs the static subset on push.
+--require-hashes. ci.yml and docs.yml call these sessions, so a change to a check
+is made here once. scripts/pre-push-gate.sh runs the static subset on push.
 """
 
 import os
@@ -137,9 +137,18 @@ def audit_locks(session: nox.Session) -> None:
     audit_lock_files(session)
 
 
+@nox.session(python=PYTHON)
+def docs(session: nox.Session) -> None:
+    """Build the documentation site into site/ and check it (the Docs workflow's session)."""
+    install(session, lock("docs"))
+    # --clean drops Zensical's page cache, so every page comes from the current sources.
+    session.run("zensical", "build", "--clean", "--strict")
+    session.run("python", "scripts/check_docs_site.py")
+
+
 @nox.session(
     venv_backend="none",
-    requires=["lint", "locks", "characters", "typecheck", "tests", "security", "zizmor"],
+    requires=["lint", "locks", "characters", "typecheck", "tests", "security", "zizmor", "docs"],
 )
 def full(session: nox.Session) -> None:
     """Every check and test CI runs (audit-locks is part of security)."""
