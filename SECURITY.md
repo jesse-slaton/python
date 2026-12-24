@@ -144,8 +144,32 @@ This tool downloads Windows updates and generates deployment packages:
 
 - **Work in Progress**: Projects are under active development
 - **Limited Input Validation**: Some user inputs may not be fully validated
-- **No Code Signing**: Scripts and packages are not currently signed
+- **No Authenticode Signing**: Scripts and executables carry no publisher signature yet; see [Release Signing](#release-signing)
 - **Dependency Scanning**: Automated dependency vulnerability scanning not yet implemented
+
+## Release Signing
+
+How `packagemanager-tui.exe` can be trusted, and why each layer is or is not used:
+
+| Layer | What it proves | Status |
+| --- | --- | --- |
+| Sigstore build-provenance attestation | This repository's release workflow built the file, and from which commit | Made for every release |
+| Authenticode signature through SignPath Foundation | The publisher, to Windows and SmartScreen | Planned in [#107](https://github.com/jesse-slaton/python/issues/107) |
+| cosign signature on a checksum file | Nothing more than the attestation, for a release with one file | Not used |
+
+Check a download with the [GitHub CLI](https://cli.github.com/):
+
+```bash
+gh attestation verify packagemanager-tui.exe -R jesse-slaton/python \
+  --signer-workflow jesse-slaton/python/.github/workflows/release.yml
+```
+
+Rules for changes to `.github/workflows/release.yml`:
+
+- No signing key or other secret is stored. The attestation uses the workflow's own short-lived identity (OIDC).
+- The job that builds is read-only. Only the publish job can attest or write a release, and it runs no build code.
+- Attest the exact file that is published. Signing changes a file's digest, so once Authenticode is added, sign first and attest the signed file.
+- An unsigned or unattested file must fail the release, not publish with a warning, once that layer is required.
 
 ## Security Best Practices
 
