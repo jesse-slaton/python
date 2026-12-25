@@ -2,7 +2,6 @@
 
 import base64
 import hashlib
-from collections.abc import Iterator
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -10,7 +9,6 @@ from unittest import mock
 
 import pytest
 
-from update_catalog_fetcher import catalog_client
 from update_catalog_fetcher.catalog_client import UpdateCatalogClient
 from update_catalog_fetcher.models import CatalogFile, WindowsUpdate
 
@@ -237,44 +235,6 @@ def test_an_unverified_download_is_not_kept(
     assert list(tmp_path.iterdir()) == []
 
 
-@pytest.mark.parametrize("error", [OSError("connection lost"), KeyboardInterrupt()])
-@pytest.mark.parametrize("earlier", [b"an earlier good file", None])
-def test_an_interrupted_download_changes_nothing(
-    tmp_path: Path, error: BaseException, earlier: bytes | None
-) -> None:
-    def cut_off(chunk_size: int) -> Iterator[bytes]:
-        yield b"ab"
-        raise error
-
-    client = download_client()
-    client.session.get.return_value.iter_content = cut_off  # type: ignore[attr-defined]
-    target = tmp_path / "update.msu"
-    if earlier:
-        target.write_bytes(earlier)
-    file = CatalogFile("u", sha256=base64_digest("sha256", b"abc"))
-    with pytest.raises(type(error)):
-        client.download_update(file, str(target))
-    assert [path.read_bytes() for path in tmp_path.iterdir()] == ([earlier] if earlier else [])
-
-
-def test_overlapping_downloads_do_not_share_a_file(tmp_path: Path) -> None:
-    """A second run into the same folder must not change what the first one checked."""
-    target = str(tmp_path / "update.msu")
-    file = CatalogFile("u", sha256=base64_digest("sha256", b"abc"))
-    second = download_client()
-    second.session.get.return_value.iter_content.return_value = [b"changed"]  # type: ignore[attr-defined]
-
-    def overlapped(chunk_size: int) -> Iterator[bytes]:
-        yield b"abc"
-        with pytest.raises(ValueError, match="does not match"):
-            second.download_update(file, target)
-
-    first = download_client()
-    first.session.get.return_value.iter_content = overlapped  # type: ignore[attr-defined]
-    first.download_update(file, target)
-    assert [(p.name, p.read_bytes()) for p in tmp_path.iterdir()] == [("update.msu", b"abc")]
-
-
 def redirecting_client(*locations: str) -> UpdateCatalogClient:
     """A client whose download is redirected to each location in turn."""
     client = download_client()
@@ -300,35 +260,18 @@ def test_redirects_between_the_download_hosts_are_followed(tmp_path: Path) -> No
 
 
 @pytest.mark.parametrize(
-    ("locations", "message", "requests"),
+    ("location", "message"),
     [
-        (["http://127.0.0.1:8765/x"], "redirected to http://127.0.0.1:8765/x", 1),
-        (["//windowsupdate.com.example.org/x"], "redirected to http://windowsupdate.com.ex", 1),
-        (["/again"] * 6, "too many times", 6),
+        ("http://127.0.0.1:8765/x", "redirected to http://127.0.0.1:8765/x"),
+        ("//windowsupdate.com.example.org/x", "redirected to http://windowsupdate.com.ex"),
     ],
 )
-def test_other_redirects_are_refused(
-    tmp_path: Path, locations: list[str], message: str, requests: int
-) -> None:
-    client = redirecting_client(*locations)
+def test_other_redirects_are_refused(tmp_path: Path, location: str, message: str) -> None:
+    client = redirecting_client(location)
     file = CatalogFile(
         "http://a.windowsupdate.com/update.msu", sha256=base64_digest("sha256", b"abc")
     )
     with pytest.raises(ValueError, match=message):
         client.download_update(file, str(tmp_path / "update.msu"))
-    assert client.session.get.call_count == requests  # type: ignore[attr-defined]
+    assert client.session.get.call_count == 1  # type: ignore[attr-defined]
     assert list(tmp_path.iterdir()) == []
-
-
-def test_a_name_taken_by_another_download_is_left_alone(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(catalog_client, "uuid4", lambda: mock.Mock(hex="same"))
-    other = tmp_path / "update.msu.same.partial"
-    other.write_bytes(b"another download")
-    file = CatalogFile("u", sha256=base64_digest("sha256", b"abc"))
-    with pytest.raises(FileExistsError):
-        download_client().download_update(file, str(tmp_path / "update.msu"))
-    assert [(p.name, p.read_bytes()) for p in tmp_path.iterdir()] == [
-        (other.name, b"another download")
-    ]

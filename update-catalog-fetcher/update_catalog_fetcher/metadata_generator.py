@@ -4,6 +4,7 @@ import re
 from datetime import datetime
 
 from tanium_common.metadata import TaniumDeployMetadata, save_metadata
+from tanium_common.powershell import script_command
 
 from .models import WindowsUpdate, validate_kb
 
@@ -62,14 +63,14 @@ class MetadataGenerator:
         architecture = update.architecture or "x64"
 
         # Install operation
-        install_command = f'powershell.exe -ExecutionPolicy Bypass -File ".\\{install_script}"'
+        install_command = script_command(install_script)
         # 30 minutes for each file the install script may run
         other_files = len(update.required_files) + len(update.alternative_files)
         install_timeout = 1800 * (1 + other_files)
         install_success_codes = [0, 3010]  # Success and success with reboot
 
         # Remove operation
-        remove_command = f'powershell.exe -ExecutionPolicy Bypass -File ".\\{remove_script}"'
+        remove_command = script_command(remove_script)
         remove_timeout = 1200  # 20 minutes
         remove_success_codes = [0, 3010]  # Success and success with reboot
 

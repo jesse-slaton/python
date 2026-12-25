@@ -2,7 +2,7 @@
 
 import json
 
-from tanium_common.powershell import literal, log_setup
+from tanium_common.powershell import literal, log_setup, script_end
 
 from .filelist_client import FileList
 
@@ -145,16 +145,7 @@ function Remove-Stage {
 }
 """
 
-_FOOTER = r"""    Stop-Transcript
-    exit 0
-}
-catch {
-    # Continue: with Stop, Write-Error would end the script before the cleanup
-    Write-Error "__ACTION__ failed: $_" -ErrorAction Continue
-    Stop-Transcript
-    exit 1
-}
-finally {
+_UNLOCK = r"""finally {
     if ($Lock) { $Lock.Dispose() }
 }
 """
@@ -323,7 +314,7 @@ try {
 
 
 def _fill(template: str, action: str, product: str, setup_sha256: str, **values: str) -> str:
-    """Put the values of a package into a script template."""
+    """Put the values of a package into a script template, and end the script."""
     values |= {
         "action": action,
         "log_setup": log_setup(f"{action}-M365Apps"),
@@ -336,7 +327,7 @@ def _fill(template: str, action: str, product: str, setup_sha256: str, **values:
     }
     for name, value in values.items():
         template = template.replace(f"__{name.upper()}__", value)
-    return template
+    return template + script_end(action) + _UNLOCK
 
 
 def generate_install_script(
@@ -360,7 +351,7 @@ def generate_install_script(
     """
     missing = 'throw "$Product is not installed"\n'
     return _fill(
-        _HEADER + _INSTALL + _FOOTER,
+        _HEADER + _INSTALL,
         "Update" if update else "Install",
         product,
         setup_sha256,
@@ -376,7 +367,7 @@ def generate_install_script(
 
 def generate_remove_script(product: str, setup_sha256: str) -> str:
     """Generate the script that removes the product and leaves other Office products."""
-    return _fill(_HEADER + _REMOVE + _FOOTER, "Remove", product, setup_sha256)
+    return _fill(_HEADER + _REMOVE, "Remove", product, setup_sha256)
 
 
 def generate_file_list(file_list: FileList) -> str:

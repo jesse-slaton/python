@@ -21,9 +21,31 @@ $LogPath = Join-Path $LogDir "__LOG_NAME__.log"
 Start-Transcript -Path $LogPath -Append"""
 
 
+_SCRIPT_END = r"""    Stop-Transcript
+    exit 0
+}
+catch {
+    # Continue: with Stop, Write-Error would end the script before the cleanup
+    Write-Error "__ACTION__ failed: $_" -ErrorAction Continue
+    Stop-Transcript
+    exit 1
+}
+"""
+
+
 def log_setup(name: str) -> str:
     """Return the lines that start a transcript in ``<name>.log``."""
     return _LOG_SETUP_TEMPLATE.replace("__LOG_NAME__", name)
+
+
+def script_end(action: str) -> str:
+    """Return the lines that end a script whose work is in an open ``try`` block."""
+    return _SCRIPT_END.replace("__ACTION__", action)
+
+
+def script_command(script: str) -> str:
+    """Return the command that runs a script of the package."""
+    return f'powershell.exe -ExecutionPolicy Bypass -File ".\\{script}"'
 
 
 def in_comment(text: str) -> str:

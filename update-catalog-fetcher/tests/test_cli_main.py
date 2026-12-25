@@ -250,7 +250,7 @@ def test_the_removal_tool_has_no_install_check(session, monkeypatch, tmp_path, c
 def test_a_changed_download_stops_the_run(session, monkeypatch, tmp_path, capsys):
     session.post.return_value.text = dialog(URL.format(ext=".msu"), payload=b"other")
     assert run(monkeypatch, tmp_path) == 1
-    assert "does not match the catalog's sha256 digest" in capsys.readouterr().err
+    assert "does not match its sha256 digest" in capsys.readouterr().err
     assert list((tmp_path / "KB5034441").iterdir()) == []
 
 

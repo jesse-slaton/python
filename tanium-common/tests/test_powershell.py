@@ -4,7 +4,14 @@ from pathlib import Path
 
 import pytest
 
-from tanium_common.powershell import in_comment, literal, log_setup, save_script
+from tanium_common.powershell import (
+    in_comment,
+    literal,
+    log_setup,
+    save_script,
+    script_command,
+    script_end,
+)
 
 
 @pytest.mark.parametrize("quote", ["'", "\u2018", "\u2019", "\u201a", "\u201b"])
@@ -24,3 +31,9 @@ def test_scripts_have_a_byte_order_mark(tmp_path: Path) -> None:
     """Windows PowerShell reads a script without one in the local code page."""
     path = save_script("Write-Host '\u00e9'", tmp_path / "new" / "script.ps1")
     assert path.read_bytes().startswith(b"\xef\xbb\xbfWrite-Host")
+
+
+def test_the_end_names_the_action_and_the_command_the_script() -> None:
+    assert '"Install failed: $_" -ErrorAction Continue' in script_end("Install")
+    expected = 'powershell.exe -ExecutionPolicy Bypass -File ".\\Install-X.ps1"'
+    assert script_command("Install-X.ps1") == expected
