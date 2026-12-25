@@ -1,7 +1,8 @@
-"""Package manager integration module for winget and other package sources."""
+"""Packages and where they come from, and the winget integration."""
 
 import asyncio
 import contextlib
+import os
 import re
 import unicodedata
 from dataclasses import dataclass
@@ -113,11 +114,10 @@ def _to_package(row: dict[str, str]) -> "Package":
 
 
 class PackageSource(Enum):
-    """Package source types."""
+    """The tools that packages come from; the value is the name shown to the user."""
 
     WINGET = "winget"
-    CHOCOLATEY = "chocolatey"
-    SCOOP = "scoop"
+    PSGALLERY = "PowerShell Gallery"
 
 
 @dataclass
@@ -128,8 +128,15 @@ class Package:
     name: str
     version: str
     available_version: str | None = None
-    source: str = "winget"
+    source: str = "winget"  # the tool's own source, "msstore" or "PSGallery" for example
     description: str = ""
+    manager: PackageSource = PackageSource.WINGET
+    scope: str = ""  # of a PowerShell module: CurrentUser, AllUsers or unknown
+
+    @property
+    def shown_source(self) -> str:
+        """The source, and whether the package is there for all users, if that is known."""
+        return f"{self.source} (all users)" if self.scope == "AllUsers" else self.source
 
     @property
     def id_is_shortened(self) -> bool:
@@ -140,6 +147,42 @@ class Package:
     def has_update(self) -> bool:
         """Check if package has an update available."""
         return self.available_version is not None and self.available_version != self.version
+
+
+async def run_process(
+    program: str, args: list[str], variables: dict[str, str] | None = None
+) -> tuple[str, str, int]:
+    """Run a program without input and wait for it.
+
+    Cancelling the call stops the program: nobody would read its answer.
+
+    Args:
+        program: The program to run
+        args: Its arguments
+        variables: Environment variables to add for the program
+
+    Returns:
+        Tuple of (stdout, stderr, return_code)
+    """
+    process = await asyncio.create_subprocess_exec(
+        program,
+        *args,
+        env=os.environ | (variables or {}),
+        # Never the TUI's own input: a question would wait there forever.
+        stdin=asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        stdout, stderr = await process.communicate()
+    except asyncio.CancelledError:
+        await _stop(process)
+        raise
+    return (
+        stdout.decode("utf-8", errors="ignore"),
+        stderr.decode("utf-8", errors="ignore"),
+        process.returncode or 0,
+    )
 
 
 # winget's exit code for "no installed package found matching input criteria"
@@ -185,32 +228,13 @@ class WingetManager:
     async def run_command(args: list[str]) -> tuple[str, str, int]:
         """Run a winget command asynchronously.
 
-        Cancelling the call stops winget: nobody would read its answer.
-
         Args:
             args: Command arguments to pass to winget
 
         Returns:
             Tuple of (stdout, stderr, return_code)
         """
-        process = await asyncio.create_subprocess_exec(
-            "winget",
-            *args,
-            # Never the TUI's own input: a winget question would wait there forever.
-            stdin=asyncio.subprocess.DEVNULL,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        try:
-            stdout, stderr = await process.communicate()
-        except asyncio.CancelledError:
-            await _stop(process)
-            raise
-        return (
-            stdout.decode("utf-8", errors="ignore"),
-            stderr.decode("utf-8", errors="ignore"),
-            process.returncode or 0,
-        )
+        return await run_process("winget", args)
 
     @staticmethod
     async def _list(args: list[str]) -> list[Package]:
