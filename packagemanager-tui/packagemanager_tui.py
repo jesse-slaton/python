@@ -74,7 +74,8 @@ class MainScreen(Screen[None]):
         Binding("down", "app.focus_list", "Go to the list", show=False),
         Binding("escape", "app.escape", "Quit", show=False),
         # Priority: handled before the next letter is sent to the widget with the focus.
-        # The other keys must not have it, or they would overtake an earlier Enter.
+        # It also overtakes keys pressed just before it, which is harmless here: an Enter
+        # then starts the search again. With priority for Tab, it would act on another tab.
         Binding("ctrl+f", "app.find", "Search", priority=True),
     ]
 
