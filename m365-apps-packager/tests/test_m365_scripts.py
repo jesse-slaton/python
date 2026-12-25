@@ -105,6 +105,10 @@ function Start-Process {
     elseif ($env:RESULT) { Set-Installed $env:RESULT }
     [pscustomobject]@{ ExitCode = [int]$env:SETUP_EXIT }
 }
+if ($env:STAGE_STAYS) {
+    function Remove-Item { [CmdletBinding()] param($LiteralPath, [switch]$Recurse, [switch]$Force)
+        Write-Error "$LiteralPath is in use" }
+}
 if ($env:OTHER_RUNS) {
     $Other = New-Object IO.FileStream "$env:ProgramFiles/M365AppsStage.lock", 'Create', 'Write', 'None'
 }
@@ -430,6 +434,15 @@ def test_remove_without_the_product_clears_old_downloads(computer: Computer, pro
     computer.stage.mkdir()
     computer.succeeds("nothing to do", REMOVE)
     assert computer.calls == [CANCEL]
+
+
+@needs_powershell
+def test_downloads_that_cannot_be_deleted_are_reported(computer: Computer) -> None:
+    computer.stage.mkdir()
+    result = computer.run(REMOVE, STAGE_STAYS=1)
+    assert result.returncode == 0
+    assert "WARNING: Office is done, but" in result.stdout
+    assert "could not be deleted" in result.stdout
 
 
 @pytest.mark.parametrize("script", [INSTALL, UPDATE, REMOVE], ids=["install", "update", "remove"])

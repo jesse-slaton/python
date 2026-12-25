@@ -26,6 +26,14 @@ Python tool to fetch Windows updates from Microsoft Update Catalog and generate 
 - WQL-based install verification using Win32_QuickFixEngineering
 - Support for OS requirements using registry values
 
+### Microsoft 365 Apps Packager
+
+Python tool to build Tanium Deploy packages that install, update and remove Microsoft 365 Apps.
+
+- Choose the channel, version, architecture and languages from Microsoft's file list API
+- Small packages: each computer downloads the files from Microsoft and checks every one
+- Detection rules that use the registry values Microsoft documents
+
 ## Requirements
 
 Python 3.12 or later. [Getting started](https://jesse-slaton.github.io/python/guides/getting-started/)

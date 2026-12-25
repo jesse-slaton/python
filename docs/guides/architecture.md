@@ -15,6 +15,7 @@ flowchart TB
   subgraph code [Checked code]
     tui["packagemanager-tui/"]
     fetcher["update-catalog-fetcher/"]
+    m365["m365-apps-packager/"]
     common["tanium-common/"]
     rest["scripts/, tests/, docs/"]
   end

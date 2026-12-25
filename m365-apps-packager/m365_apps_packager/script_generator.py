@@ -138,6 +138,9 @@ function Remove-Stage {
     Stop-OldDownload
     if (Test-Path -LiteralPath $StageRoot) {
         Remove-Item -LiteralPath $StageRoot -Recurse -Force -ErrorAction Continue
+        if (Test-Path -LiteralPath $StageRoot) {
+            Write-Warning "Office is done, but $StageRoot could not be deleted. The remove script tries again."
+        }
     }
 }
 """
