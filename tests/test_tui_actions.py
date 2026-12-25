@@ -742,14 +742,89 @@ def test_an_installed_package_is_no_longer_selected(monkeypatch: pytest.MonkeyPa
 
             # Refreshing repeats the last search.
             await pilot.press("ctrl+r")
-            assert winget.started == ["upgrade"]
+            assert winget.started == ["upgrade"] * 2  # at the start and after the installation
             app.query_one(SearchBox).post_message(SearchBox.SearchSubmitted("git"))
             await settle(pilot)
             await pilot.press("ctrl+r")
             await settle(pilot)
-            assert winget.started == ["upgrade", "git", "git"]
+            assert winget.started[2:] == ["git", "git"]
 
     asyncio.run(scenario())
+
+
+def test_a_change_refreshes_the_other_tabs(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Updates(Winget):
+        async def run(self, args: list[str]) -> tuple[str, str, int]:
+            answer = await super().run(args)
+            if args[0] != "upgrade" or "li" in self.started:  # the uninstalled package
+                return answer
+            return (
+                "Name Id Version Available Source\n-----\nTool li 1.0     2.0       winget\n",
+                "",
+                0,
+            )
+
+    winget = Updates(monkeypatch)
+
+    async def scenario() -> None:
+        app = PackageManagerTUI()
+        async with app.run_test(size=(120, 40)) as pilot:
+            await settle(pilot)
+            await press(pilot, "load_installed")
+            updates = app.query_one("#updates_table", PackageTable)
+            installed = app.query_one("#installed_table", PackageTable)
+            updates.action_select_all()
+            assert [p.id for p in updates.get_selected_packages()] == ["li"]
+            installed.action_select_all()
+            winget.started.clear()
+            winget.hold("upgrade")
+            app.query_one("#uninstall_button", Button).press()
+            await pilot.pause()
+            await pilot.click("#uninstall")
+            for _ in range(5):  # the check, the removal, and the start of both listings
+                await pilot.pause()
+
+            # The old rows are gone, and nothing can be updated until the new ones are there.
+            assert (updates.row_count, updates.get_selected_packages()) == (0, [])
+            app.query_one("#update_all_button", Button).press()
+            await pilot.pause()
+            # The tab of the action does not wait for the other one.
+            assert shown(app, "installed") == "Successfully uninstalled 1 package(s)"
+            assert installed.row_count == 1
+            installed.action_select_all()
+            assert app._is_ready("installed", installed.get_selected_packages())
+            assert winget.started == ["list", "li", "list", "upgrade"]
+
+            winget.release("upgrade")
+            await settle(pilot)
+            assert updates.row_count == 0
+            assert not app.loading["updates"]
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("filled", [True, False])
+def test_an_installation_refreshes_the_tabs_that_were_filled(
+    monkeypatch: pytest.MonkeyPatch, filled: bool
+) -> None:
+    winget = Winget(monkeypatch)
+
+    async def scenario() -> None:
+        app = PackageManagerTUI()
+        async with app.run_test() as pilot:
+            await settle(pilot)
+            if filled:
+                await press(pilot, "load_installed")
+            table = app.query_one("#discover_table", PackageTable)
+            table.load_packages([GIT])
+            table.action_select_all()
+            winget.started.clear()
+            await press(pilot, "install_selected")
+            assert table.row_count == 1
+            assert app.query_one("#installed_table", PackageTable).row_count == filled
+
+    asyncio.run(scenario())
+    assert winget.started == [GIT.id, "upgrade", *(["list"] if filled else [])]
 
 
 def test_a_package_that_cannot_be_changed_does_not_stop_the_others(

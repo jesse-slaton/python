@@ -102,6 +102,8 @@ The last answer counts: **Keep running** also takes back an earlier **Finish pac
 
 After an update or a removal the result is shown at once and the list is refreshed. The
 result stays while the list fills again; a problem with the refresh is a notification.
+The Updates and Installed tabs are also refreshed after a change on another tab, each on its
+own. An Installed tab that was never filled stays empty.
 
 ### Package Sources
 

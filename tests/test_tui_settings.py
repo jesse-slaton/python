@@ -344,7 +344,7 @@ def test_turning_a_source_off_stops_its_part_of_an_action(
     result = asyncio.run(scenario([*modules, GIT]))
     skipped = "2 skipped because the source was turned off"
     assert result == f"Successfully installed 2 package(s), {skipped}"
-    assert (installed, winget.started) == (["A"], ["upgrade", "Git.Git"])
+    assert (installed, winget.started) == (["A"], ["upgrade", "Git.Git", "upgrade"])
 
 
 def test_turning_a_source_off_before_its_first_package(
