@@ -42,10 +42,19 @@ _DEFAULT_SWITCHES = {
         "Log": '/LOG="<LOGPATH>"',
     },
 }
+# Only the exit codes that the scripts treat in another way than any other failure
 _MSI_CODES = {3010: "rebootRequiredToFinish", 1641: "rebootInitiated", 1618: "installInProgress"}
 _DEFAULT_CODES = {
     **dict.fromkeys(("burn", "wix", "msi"), _MSI_CODES),
     "inno": {8: "rebootRequiredForInstall"},
+}
+# An installer inherits these also when it has them without content
+_NEVER_EMPTY = {
+    "AppsAndFeaturesEntries",
+    "Dependencies",
+    "NestedInstallerFiles",
+    "NestedInstallerType",
+    "ProductCode",
 }
 
 
@@ -104,11 +113,14 @@ class Package:
     icon_sha256: str = ""
 
 
-def _text(value: Any) -> str:
-    """Return a manifest value as one line of text without control characters."""
+def _text(value: Any, spaces: bool = False) -> str:
+    """Return a manifest value as one line of text without control characters.
+
+    Several spaces become one, unless ``spaces`` says that they count, as in a path.
+    """
     if isinstance(value, dict | list):
         raise ValueError(f"The manifest has {type(value).__name__} instead of text")
-    text = " ".join(str(value or "").split())
+    text = re.sub(r"[^\S ]+" if spaces else r"\s+", " ", str(value or "")).strip()
     if not text.isprintable():
         raise ValueError(f"The manifest has control characters in {text!r}")
     return text
@@ -139,22 +151,35 @@ def _is_true(value: Any) -> bool:
     return str(value).lower() == "true"
 
 
+def _own(entry: dict[str, Any]) -> dict[str, Any]:
+    """Return the fields that an installer has itself: false and an empty list count too."""
+    own = {name: value for name, value in entry.items() if value not in (None, "")}
+    for name in _NEVER_EMPTY & own.keys():
+        value = own[name]
+        if not (any(value.values()) if isinstance(value, dict) else value):
+            del own[name]
+    return own
+
+
 def _inherit(manifest: dict[str, Any], entry: dict[str, Any]) -> dict[str, Any]:
     """Add the fields of the whole manifest that an installer does not have itself.
 
     winget does this for each switch, and for every other field as a whole.
     """
-    fields = {**manifest, **{name: value for name, value in entry.items() if value}}
-    fields["InstallerSwitches"] = (manifest.get("InstallerSwitches") or {}) | (
-        entry.get("InstallerSwitches") or {}
-    )
+    fields = {**manifest, **_own(entry)}
+    fields["InstallerSwitches"] = {
+        name: value
+        for part in (manifest, entry)
+        for name, value in (part.get("InstallerSwitches") or {}).items()
+        if value is not None
+    }
     return fields
 
 
 def _nested_file(fields: dict[str, Any]) -> str:
     """Return the path of the one installer in a ZIP file."""
     files = _list(fields.get("NestedInstallerFiles"))
-    path = _text(files[0]["RelativeFilePath"]) if len(files) == 1 else ""
+    path = _text(files[0]["RelativeFilePath"], spaces=True) if len(files) == 1 else ""
     parts = PureWindowsPath(path).parts
     if not parts or ".." in parts or ":" in path or path.startswith(("\\", "/")):
         raise ValueError(f"The manifest has an unexpected file in a ZIP file: {path!r}")
@@ -194,9 +219,13 @@ def _parse_installer(fields: dict[str, Any]) -> Installer:
         kind = _text(fields.get("NestedInstallerType")).lower()
 
     switches = _DEFAULT_SWITCHES.get(kind, {}) | {
-        name: _text(value) for name, value in (fields.get("InstallerSwitches") or {}).items()
+        name: _text(value, spaces=True) for name, value in fields["InstallerSwitches"].items()
     }
-    silent = switches.get("Silent") or switches.get("SilentWithProgress", "")
+    modes = _list(fields.get("InstallModes"))
+    order = ["Silent", "SilentWithProgress"]
+    if "silentWithProgress" in modes and "silent" not in modes:
+        order.reverse()
+    silent = next(filter(None, map(switches.get, order)), "")
     arguments = [silent, switches.get("Log", ""), switches.get("Custom", "")]
     problem = _find_problem(fields, kind, silent)
 
@@ -208,6 +237,8 @@ def _parse_installer(fields: dict[str, Any]) -> Installer:
     ]
     codes = [_text(e.get("ProductCode")) for e in own] + [_text(fields.get("ProductCode"))]
     entry = own[0] if own else {}
+    success_codes = tuple(map(_exit_code, _list(fields.get("InstallerSuccessCodes"))))
+    default_codes = _DEFAULT_CODES.get(kind, {})
     dependencies = fields.get("Dependencies") or {}
     build = re.fullmatch(r"10\.0\.([0-9]+)(?:\.[0-9]+)?", str(fields.get("MinimumOSVersion")))
     return Installer(
@@ -221,8 +252,8 @@ def _parse_installer(fields: dict[str, Any]) -> Installer:
         nested_file=_nested_file(fields) if in_zip and not problem else "",
         arguments=" ".join(filter(None, arguments)),
         upgrade_arguments=switches.get("Upgrade", ""),
-        success_codes=tuple(map(_exit_code, _list(fields.get("InstallerSuccessCodes")))),
-        codes=_DEFAULT_CODES.get(kind, {})
+        success_codes=success_codes,
+        codes={code: default_codes[code] for code in default_codes if code not in success_codes}
         | {
             _exit_code(code["InstallerReturnCode"]): _text(code["ReturnResponse"])
             for code in _list(fields.get("ExpectedReturnCodes"))

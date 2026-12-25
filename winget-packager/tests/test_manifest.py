@@ -87,6 +87,96 @@ def test_silent_with_progress_is_the_second_choice() -> None:
     assert parse_one(InstallerType="exe", InstallerSwitches=switches).arguments == "/q"
 
 
+@pytest.mark.parametrize(
+    ("modes", "arguments"),
+    [
+        ([], "/q"),
+        (["interactive", "silent", "silentWithProgress"], "/q"),
+        (["interactive", "silentWithProgress"], "/passive"),
+    ],
+)
+def test_the_switch_is_of_a_mode_that_the_installer_has(modes: list[str], arguments: str) -> None:
+    switches = {"Silent": "/q", "SilentWithProgress": "/passive"}
+    installer = parse_one(InstallerType="exe", InstallModes=modes, InstallerSwitches=switches)
+    assert (installer.arguments, installer.problem) == (arguments, "")
+
+
+def test_a_switch_without_a_value_is_no_switch() -> None:
+    assert parse_one(InstallerSwitches={"Silent": None}) == parse_one()
+    package = parse_package(
+        make_manifest(
+            {"InstallerType": "exe", "InstallerSwitches": {"Silent": None}},
+            InstallerSwitches={"Silent": "/all"},
+        )
+    )
+    assert package.installers[0].arguments == "/all"
+
+
+def test_an_installer_can_undo_what_it_would_inherit() -> None:
+    whole: dict[str, Any] = {
+        "DownloadCommandProhibited": True,
+        "InstallLocationRequired": True,
+        "InstallerSuccessCodes": [5],
+        "ExpectedReturnCodes": [{"InstallerReturnCode": 6, "ReturnResponse": "diskFull"}],
+    }
+    own: dict[str, Any] = {
+        "InstallerType": "nullsoft",
+        "DownloadCommandProhibited": False,
+        "InstallLocationRequired": False,
+        "InstallerSuccessCodes": [],
+        "ExpectedReturnCodes": [],
+    }
+    nothing = {"InstallerType": "nullsoft", **dict.fromkeys(whole)}
+    undone, inherited = parse_package(make_manifest(own, nothing, **whole)).installers
+    assert (undone.problem, undone.success_codes, undone.codes) == ("", (), {})
+    assert inherited.problem == "its publisher does not allow offline downloads"
+    assert (inherited.success_codes, inherited.codes) == ((5,), {6: "diskFull"})
+
+
+def test_what_an_installer_inherits_also_when_it_is_empty() -> None:
+    whole: dict[str, Any] = {
+        "ProductCode": "{A}",
+        "AppsAndFeaturesEntries": [{"DisplayName": "Listed"}],
+        "Dependencies": {"PackageDependencies": [{"PackageIdentifier": "Vendor.Lib"}]},
+        "NestedInstallerType": "wix",
+        "NestedInstallerFiles": [{"RelativeFilePath": "a.msi"}],
+    }
+    empty = {
+        "InstallerType": "zip",
+        "ProductCode": "",
+        "AppsAndFeaturesEntries": [],
+        "Dependencies": {"PackageDependencies": []},
+        "NestedInstallerType": "",
+        "NestedInstallerFiles": [],
+    }
+    first, second = parse_package(
+        make_manifest(empty, {"InstallerType": "zip"}, **whole)
+    ).installers
+    assert first == second
+    assert (first.display_name, first.product_codes, first.nested_file, first.dependencies) == (
+        *("Listed", ("{A}",), "a.msi"),
+        (("Vendor.Lib", ""),),
+    )
+
+
+def test_spaces_count_in_paths_and_switches() -> None:
+    installer = parse_one(
+        InstallerType="zip",
+        NestedInstallerType="exe",
+        NestedInstallerFiles=[{"RelativeFilePath": "app  files/setup.exe"}],
+        InstallerSwitches={"Silent": '/S\n/DIR="C:\\Acme  Tools" ', "Upgrade": "/a  b"},
+    )
+    assert installer.nested_file == "app  files\\setup.exe"
+    assert installer.arguments == '/S /DIR="C:\\Acme  Tools"'
+    assert installer.upgrade_arguments == "/a  b"
+
+
+def test_a_code_that_means_success_has_no_other_meaning() -> None:
+    installer = parse_one(InstallerSuccessCodes=[1618])
+    assert installer.success_codes == (1618,)
+    assert sorted(installer.codes) == [1641, 3010]
+
+
 def test_exit_codes_are_signed_numbers() -> None:
     installer = parse_one(
         InstallerSuccessCodes=["-5", "4294967291", "0x8004070B", 5],
