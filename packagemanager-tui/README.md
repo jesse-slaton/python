@@ -10,6 +10,7 @@ Modern terminal user interface for managing Windows packages via winget and othe
 - **Settings Tab**: Application information and keyboard shortcuts
 - **Async Operations**: The screen stays usable while winget runs: an animated indicator shows that something runs, and bulk operations show which package of how many is being changed
 - **Multi-Select**: Use checkboxes to select multiple packages for bulk operations
+- **Adapts to the Terminal**: Column widths follow the window. When it is narrow, the longest names and IDs are cut with `…` first
 - **Self-Updating**: Built-in update mechanism via `-U` flag
 
 ## Installation

@@ -2,10 +2,13 @@
 
 from typing import Any, ClassVar
 
+from rich.cells import cell_len
 from rich.text import Text
+from textual import events
 from textual.app import ComposeResult
 from textual.binding import Binding, BindingType
 from textual.containers import Container, Horizontal, Vertical, VerticalScroll
+from textual.geometry import Size
 from textual.message import Message
 from textual.screen import ModalScreen
 from textual.widgets import (
@@ -29,9 +32,47 @@ CHECKED = Text("[x]")
 UNCHECKED = Text("[ ]")
 UNAVAILABLE = Text("[-]")  # shortened ID: winget could not find the package by it
 
+NARROWEST = 6  # no column with text is cut to less than this
+STRETCHED = ("Name", "ID")  # these columns share the space that is left over
+
+
+def fit_widths(wanted: dict[str, int], available: int) -> dict[str, int]:
+    """Choose the column widths for a terminal.
+
+    When the columns do not fit, the widest ones are cut first, to a common width, so
+    a long name cannot push the version and the source off the screen.
+
+    Args:
+        wanted: The width each column needs to show everything, by its header
+        available: The cells there are for all columns together
+
+    Returns:
+        The width of each column; more than available when even the narrowest do not fit
+    """
+    cut = max(wanted.values())
+    while cut > NARROWEST and sum(min(width, cut) for width in wanted.values()) > available:
+        cut -= 1
+    widths = {header: min(width, cut) for header, width in wanted.items()}
+    spare = max(0, available - sum(widths.values()))
+    if cut < max(wanted.values()):
+        # Less than one cell for each column that was cut: the first ones get it.
+        cut_columns = [header for header, width in wanted.items() if width > cut]
+        for header in cut_columns[:spare]:
+            widths[header] += 1
+        return widths
+    for index, header in enumerate(STRETCHED):
+        widths[header] += (spare + index) // len(STRETCHED)
+    return widths
+
 
 class PackageTable(DataTable):
     """Data table for displaying packages with checkbox selection."""
+
+    DEFAULT_CSS = """
+    PackageTable {
+        scrollbar-gutter: stable;
+    }
+    """
 
     BINDINGS: ClassVar[list[BindingType]] = [
         ("space", "toggle_selection", "Toggle Selection"),
@@ -54,19 +95,43 @@ class PackageTable(DataTable):
         self.show_updates = show_updates
         self.selected_rows: set[int] = set()  # indexes in packages; an ID can repeat
         self.packages: list[Package] = []
+        # The width each column needs to show everything, by its header
+        self.wanted = {header: cell_len(header) for header in self._cells(Package("", "", ""))}
         self.cursor_type = "row"
 
     def on_mount(self) -> None:
         """Set up the table when mounted."""
-        self.add_column("Sel", width=3, key="checkbox")
-        self.add_column("Name", width=30, key="name")
-        self.add_column("ID", width=25, key="id")
-        self.add_column("Version", width=12, key="version")
+        for header, width in self._widths().items():
+            self.add_column(header, width=width, key="checkbox" if header == "Sel" else header)
 
+    def on_resize(self, _: events.Resize) -> None:
+        """Fit the columns to the new width."""
+        self._fit()
+
+    def _cells(self, package: Package) -> dict[str, str]:
+        """Return the texts of a package's row by column header."""
+        cells = {"Name": package.name, "ID": package.id, "Version": package.version}
         if self.show_updates:
-            self.add_column("Available", width=12, key="available")
+            cells["Available"] = package.available_version or ""
+        return cells | {"Source": package.source}
 
-        self.add_column("Source", width=10, key="source")
+    def _widths(self) -> dict[str, int]:
+        """Return the column widths that suit the packages and the terminal."""
+        # Every column has padding on both sides, the one with the check boxes too.
+        padding = 2 * self.cell_padding * (len(self.wanted) + 1)
+        available = self.scrollable_content_region.width - padding - CHECKED.cell_len
+        return {"Sel": CHECKED.cell_len, **fit_widths(self.wanted, available)}
+
+    def _fit(self) -> None:
+        """Change the column widths in place: the rows, the cursor and the scrolling stay."""
+        widths = list(self._widths().values())
+        columns = self.ordered_columns
+        if widths == [column.width for column in columns]:
+            return
+        for column, width in zip(columns, widths, strict=True):
+            column.width = width
+        total = sum(column.get_render_width(self) for column in columns)
+        self.virtual_size = Size(total, self.virtual_size.height)
 
     def load_packages(self, packages: list[Package]) -> None:
         """Load packages into the table.
@@ -75,20 +140,21 @@ class PackageTable(DataTable):
             packages: List of packages to display
         """
         self.packages = packages
-        self.clear()
         self.selected_rows.clear()
+        self.clear()
+        self.wanted = {header: cell_len(header) for header in self._cells(Package("", "", ""))}
 
-        for index, pkg in enumerate(packages):
-            checkbox = UNAVAILABLE if pkg.id_is_shortened else UNCHECKED
-            texts = [pkg.name, pkg.id, pkg.version]
-
-            if self.show_updates:
-                texts.append(pkg.available_version or "")
-
-            texts.append(pkg.source)
-
-            # Text, not str: as markup, "[beta]" in a name disappears and "[/x]" is an error.
-            self.add_row(checkbox, *map(Text, texts), key=str(index))
+        for index, package in enumerate(packages):
+            cells = self._cells(package)
+            for header, text in cells.items():
+                self.wanted[header] = max(self.wanted[header], cell_len(text))
+            self.add_row(
+                UNAVAILABLE if package.id_is_shortened else UNCHECKED,
+                # Text, not str: as markup, "[beta]" in a name disappears and "[/x]" is an error.
+                *(Text(text, no_wrap=True, overflow="ellipsis") for text in cells.values()),
+                key=str(index),
+            )
+        self._fit()
 
     def _select(self, index: int, selected: bool) -> None:
         """Select or deselect a row; a package with a shortened ID stays unselected."""
