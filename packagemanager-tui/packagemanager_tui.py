@@ -8,7 +8,7 @@ Built with Textual framework for async operations and rich UI.
 import argparse
 import asyncio
 import sys
-from collections.abc import Awaitable, Callable, Collection, Iterable
+from collections.abc import Awaitable, Callable, Collection
 from typing import Any, ClassVar
 
 from rich.text import Text
@@ -184,6 +184,12 @@ class PackageManagerTUI(App):
         self.asked: dict[str, set[PackageSource]] = {tab: set() for tab in TABS}
         # What kept each tab's list from being complete
         self.problems: dict[str, dict[PackageSource, str]] = {tab: {} for tab in TABS}
+        # For each tab that was listed: how a failure is introduced, and what to add for a source
+        self.listings: dict[str, tuple[str, dict[PackageSource, str]]] = {}
+        # The sources turned off since the last action began. It leaves them alone, also when
+        # they are on again
+        self.turned_off: set[PackageSource] = set()
+        self.checks: dict[PackageSource, asyncio.Task[list[Package]]] = {}  # of an uninstallation
         # Tabs whose status shows an action or its result: a listing does not replace it
         self.quiet: set[str] = set()
         self.settings_file = settings.settings_path()
@@ -306,33 +312,38 @@ class PackageManagerTUI(App):
             return  # the switch shows its first value
         self.enabled ^= {source}
         if not event.value:
-            self._drop_rows(source)
+            self._drop(source)
+        for tab in self.listings:
+            self._show_listing(tab)
         status_bar = self.query_one("#settings_status", StatusBar)
         try:
-            settings.save_sources(self.settings_file, self.enabled)
+            settings.save_sources(self.settings_file, {source: event.value})
         except settings.SettingsError as e:
             status_bar.set_error(f"Only changed until you quit: {e!s}")
             return
         effect = "on: refresh a list to see its packages" if event.value else "off"
         status_bar.set_success(f"Saved, {source.value} is {effect}")
 
-    def _drop_rows(self, source: PackageSource) -> None:
-        """Take a source's packages out of every list, so that nothing can act on them.
+    def _drop(self, source: PackageSource) -> None:
+        """Take a source out of every list and out of the running action.
 
         A list that still waits for the source is complete without it.
         """
+        self.turned_off.add(source)
+        if check := self.checks.get(source):
+            check.cancel()
         for tab, waiting in self.loading.items():
             waiting.discard(source)
             self.asked[tab].discard(source)
             self.problems[tab].pop(source, None)
             if request := self.requests[tab].pop(source, None):
                 request.cancel()
-                self._show_waiting(tab)
             for table in self.query(TABS[tab]).results(PackageTable):
-                status_bar = self.query_one(f"#{tab}_status", StatusBar)
-                # The result of an action, or a progress, says more than the new count.
-                if table.remove_source(source) and status_bar.ready:
-                    status_bar.set_ready(len(table.packages))
+                table.remove_source(source)
+
+    def _is_left_out(self, source: PackageSource) -> bool:
+        """Check whether the running action must leave a source alone."""
+        return source in self.turned_off or source not in self.enabled
 
     def on_search_box_search_submitted(self, message: SearchBox.SearchSubmitted) -> None:
         """Handle search submission.
@@ -414,6 +425,7 @@ class PackageManagerTUI(App):
 
         if self._is_ready(tab, packages):
             self.quiet.add(tab)
+            self.turned_off.clear()
             self.run_worker(work(), name=tab, group=ACTIONS)
 
     async def action_quit(self) -> None:
@@ -557,47 +569,63 @@ class PackageManagerTUI(App):
         Args:
             query: What to search for
         """
-        sources, note = list(MANAGERS), ""
+        sources, notes = list(MANAGERS), {}
         if len(query.strip()) < GALLERY_LETTERS:
-            sources.remove(PackageSource.PSGALLERY)
-            note = f"the PowerShell Gallery needs {GALLERY_LETTERS} letters or more"
+            gallery = PackageSource.PSGALLERY
+            sources.remove(gallery)
+            notes[gallery] = f"the {gallery.value} needs {GALLERY_LETTERS} letters or more"
         await self._load(
             "discover",
             (f"Searching for '{query}'...", "Search failed"),
             lambda manager: manager.search(query),
             sources,
-            note,
+            notes,
         )
 
-    @staticmethod
-    async def _list(
-        sources: Iterable[PackageSource], listing: Callable[[Manager], Awaitable[list[Package]]]
+    async def _check_installed(
+        self, sources: Collection[PackageSource]
     ) -> tuple[list[Package], str]:
-        """Ask several sources and wait for all of them.
+        """Ask sources what is installed, and wait for all that are not turned off meanwhile.
 
         Returns:
             The packages of the sources that answered, and what the others reported
         """
-        sources = list(sources)
-        results = await asyncio.gather(
-            *(listing(MANAGERS[source]) for source in sources), return_exceptions=True
-        )
+        self.checks = {
+            source: asyncio.create_task(MANAGERS[source].get_installed()) for source in sources
+        }
+        results = await asyncio.gather(*self.checks.values(), return_exceptions=True)
         packages: list[Package] = []
         errors = []
-        for source, result in zip(sources, results, strict=True):
+        for source, result in zip(self.checks, results, strict=True):
+            if self._is_left_out(source):
+                continue
             if isinstance(result, BaseException):
                 errors.append(f"{source.value}: {result!s}")
             else:
                 packages += result
         return packages, "; ".join(errors)
 
-    def _show_waiting(self, tab: str) -> None:
-        """Show which sources a list still waits for, unless an action has the status bar."""
-        if self.loading[tab] and tab not in self.quiet:
-            count = len(self.query_one(TABS[tab], PackageTable).packages)
-            names = " and ".join(source.value for source in self.loading[tab])
-            status_bar = self.query_one(f"#{tab}_status", StatusBar)
-            status_bar.show_loading(f"{count} package(s), waiting for {names}...")
+    def _show_listing(self, tab: str) -> None:
+        """Show how a tab's list stands: what it waits for, what failed, or how much it has.
+
+        The progress or the result of an action says more than that, so it stays.
+        """
+        if tab in self.quiet:
+            return
+        failed, notes = self.listings[tab]
+        status_bar = self.query_one(f"#{tab}_status", StatusBar)
+        count = len(self.query_one(TABS[tab], PackageTable).packages)
+        problems = "; ".join(self.problems[tab].values())
+        if waiting := [source.value for source in MANAGERS if source in self.loading[tab]]:
+            status_bar.show_loading(f"{count} package(s), waiting for {' and '.join(waiting)}...")
+        elif not self.enabled:
+            status_bar.set_error(f"{failed}: every source is off, turn one on in the Settings tab")
+        elif problems:
+            listed = f" ({count} package(s) listed)" if count else ""
+            status_bar.set_error(f"{failed}: {problems}{listed}")
+        else:
+            shown = (text for source, text in notes.items() if source in self.enabled)
+            status_bar.set_ready(count, "; ".join(shown))
 
     async def _load(
         self,
@@ -605,7 +633,7 @@ class PackageManagerTUI(App):
         texts: tuple[str, str],
         listing: Callable[[Manager], Awaitable[list[Package]]],
         sources: Collection[PackageSource] = tuple(MANAGERS),
-        note: str = "",
+        notes: dict[PackageSource, str] | None = None,
     ) -> None:
         """Fill a tab's table with what the sources list, each as soon as it answers.
 
@@ -616,7 +644,7 @@ class PackageManagerTUI(App):
             texts: The status while loading, and what a failure is introduced with
             listing: Gets the packages of one source
             sources: The sources to ask
-            note: More to tell when all is done
+            notes: What to add for a source when all is done
         """
         table = self.query_one(TABS[tab], PackageTable)
         status_bar = self.query_one(f"#{tab}_status", StatusBar)
@@ -627,10 +655,9 @@ class PackageManagerTUI(App):
         # The same dictionary: a source that is turned off is taken out of it.
         errors: dict[PackageSource, str] = {}
         self.problems[tab] = errors
+        self.listings[tab] = texts[1], notes or {}
         if not self.enabled:
-            if tab not in self.quiet:
-                reason = "every source is off, turn one on in the Settings tab"
-                status_bar.set_error(f"{texts[1]}: {reason}")
+            self._show_listing(tab)
             return
         if tab in self.quiet:
             status_bar.spinner.display = True  # next to the result of the action
@@ -647,7 +674,7 @@ class PackageManagerTUI(App):
             waiting.discard(source)
             self.asked[tab].add(source)
             table.add_packages(packages)
-            self._show_waiting(tab)
+            self._show_listing(tab)
 
         requests = {source: asyncio.create_task(ask(source)) for source in sources}
         self.requests[tab] = requests
@@ -659,11 +686,7 @@ class PackageManagerTUI(App):
             status_bar.spinner.display = self._is_changing(tab)
             for error in errors.values():
                 self.notify(error, title=texts[1], severity="error", timeout=15, markup=False)
-        elif errors:
-            listed = f" ({len(table.packages)} package(s) listed)" if table.packages else ""
-            status_bar.set_error(f"{texts[1]}: {'; '.join(errors.values())}{listed}")
-        else:
-            status_bar.set_ready(len(table.packages), note)
+        self._show_listing(tab)
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         """Handle button press events.
@@ -716,7 +739,7 @@ class PackageManagerTUI(App):
         for package in packages:
             if self.leaving:
                 break
-            if package.manager not in self.enabled:
+            if self._is_left_out(package.manager):
                 skipped += 1
                 continue
             position = tried + skipped
@@ -905,8 +928,7 @@ class PackageManagerTUI(App):
         # an ID and a version, so copies that share both (an x86 and an x64 one, say) can
         # be removed together but not one of them. A PowerShell module has a scope too, and
         # another one of the same name can have taken its place from another repository.
-        sources = dict.fromkeys(pkg.manager for pkg in selected)
-        current, error = await self._list(sources, lambda manager: manager.get_installed())
+        current, error = await self._check_installed({pkg.manager for pkg in selected})
         if error:
             status_bar.set_error(f"Nothing uninstalled, could not list the packages: {error}")
             return
@@ -916,7 +938,7 @@ class PackageManagerTUI(App):
             return pkg.id, pkg.version, pkg.scope, repository, pkg.manager
 
         installed = [identify(pkg) for pkg in current]
-        chosen = [identify(pkg) for pkg in selected]
+        chosen = [identify(pkg) for pkg in selected if not self._is_left_out(pkg.manager)]
         for key in chosen:
             if chosen.count(key) > installed.count(key):
                 changed = "is no longer listed as you confirmed it: refresh the list"

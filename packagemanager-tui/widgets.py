@@ -189,24 +189,20 @@ class PackageTable(DataTable):
         for index in range(len(self.packages)):
             self._select(index, False)
 
-    def remove_source(self, source: PackageSource) -> bool:
+    def remove_source(self, source: PackageSource) -> None:
         """Remove a source's packages; the others stay selected.
 
         Args:
             source: The source to remove
-
-        Returns:
-            True if there were any
         """
         kept = [package for package in self.packages if package.manager is not source]
         if len(kept) == len(self.packages):
-            return False
+            return
         selected = {id(package) for package in self.get_selected_packages()}
         self.load_packages(kept)
         for index, package in enumerate(kept):
             if id(package) in selected:
                 self._select(index, True)
-        return True
 
     def deselect(self, package: Package) -> None:
         """Deselect one package, if it is still in the table.
@@ -350,7 +346,6 @@ class StatusBar(Horizontal):
     def _show(self, status: str, busy: bool = False, total: int | None = None) -> None:
         """Show a text, with the spinner when busy and the progress bar when there is a total."""
         self.status_text = status
-        self.ready = False
         self.spinner.display = busy
         self.progress.display = busy and total is not None
         # Text, not str: Textual parses a str as markup and would drop "[OK]".
@@ -388,7 +383,6 @@ class StatusBar(Horizontal):
             note: More to tell
         """
         self.update_status(f"Ready ({note})" if note else "Ready", count)
-        self.ready = True  # nothing better to show than the count
 
     def set_error(self, message: str) -> None:
         """Set status to error state.

@@ -7,7 +7,7 @@ import re
 import shutil
 import sys
 import tomllib
-from collections.abc import Collection
+from collections.abc import Mapping
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
@@ -60,17 +60,18 @@ def load_sources(path: Path) -> set[PackageSource]:
     return {source for source, key in KEYS.items() if sources.get(key, True)}
 
 
-def save_sources(path: Path, sources: Collection[PackageSource]) -> None:
-    """Save which sources are on.
+def save_sources(path: Path, changes: Mapping[PackageSource, bool]) -> None:
+    """Save which sources were turned on or off.
 
     Args:
         path: The settings file; it and its folder are created when needed
-        sources: The sources that are on
+        changes: The new state of each source that was changed. The others stay as they are
+            in the file, where another running application can have changed them.
 
     Raises:
         SettingsError: If the file cannot be changed
     """
-    _change(path, "sources", {key: source in sources for source, key in KEYS.items()})
+    _change(path, "sources", {KEYS[source]: on for source, on in changes.items()})
 
 
 def _change(path: Path, table: str, values: dict[str, bool | str]) -> None:

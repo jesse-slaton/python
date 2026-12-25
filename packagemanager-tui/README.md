@@ -154,13 +154,15 @@ winget = true
 powershell_gallery = false
 ```
 
-The application changes only these lines, so other settings and your comments stay. It
+The application changes only the line of the switch that you change, so other settings and
+your comments stay, and so does what another running copy of the application has saved. It
 reports a file that it cannot read at the start, turns every source on, and does not
 change the file until you have corrected or deleted it. When only a value is wrong, such
-as `winget = "no"`, the next switch that you change replaces it.
+as `winget = "no"`, every source is on too, and changing that switch replaces the value.
 
 Turning a source off during an action skips the packages of that source that are still to
-come; the one being changed is completed.
+come, also when you turn it on again before the action ends; the one being changed is
+completed. Packages of the other source are not affected.
 
 ### Command Line Options
 

@@ -6,6 +6,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from test_settings import only
 from test_tui_actions import GIT, Winget, press, settle, shown, start_updating
 from test_tui_shortcuts import burst
 from textual.widgets import Button, Switch
@@ -57,7 +58,7 @@ def test_turning_a_source_off_and_on(
             await pilot.pause()
             assert app.focused and app.focused.id == "source_psgallery"
             assert tomllib.loads(settings_file.read_text()) == {
-                "sources": {"winget": True, "powershell_gallery": False}
+                "sources": {"powershell_gallery": False}
             }
             assert shown(app, "settings") == "Saved, PowerShell Gallery is off"
             # Its packages are gone at once, and the others stay selected.
@@ -73,7 +74,7 @@ def test_turning_a_source_off_and_on(
             assert [p.id for p in table.packages] == ["li", "Pester"]
 
         # The next start uses the file.
-        settings.save_sources(settings_file, {PackageSource.WINGET})
+        settings.save_sources(settings_file, only({PackageSource.WINGET}))
         app = PackageManagerTUI()
         async with app.run_test() as pilot:
             await settle(pilot)
@@ -251,7 +252,7 @@ def test_the_gallery_is_not_asked_when_it_is_off(
 ) -> None:
     """The scan would send it the names of the installed modules."""
     Winget(monkeypatch)
-    settings.save_sources(settings_file, {PackageSource.WINGET})
+    settings.save_sources(settings_file, only({PackageSource.WINGET}))
 
     async def scenario() -> None:
         app = PackageManagerTUI()
@@ -378,25 +379,182 @@ def test_turning_a_source_off_before_its_first_package(
     assert result == "Nothing uninstalled, 1 skipped because the source was turned off"
 
 
-def test_turning_a_source_off_keeps_a_result(
-    monkeypatch: pytest.MonkeyPatch, gallery: list[str]
-) -> None:
-    Winget(monkeypatch)
+async def failing() -> list[Package]:
+    raise GalleryError("timeout")
+
+
+async def git() -> list[Package]:
+    return [GIT]
+
+
+async def worked(*_: str) -> bool:
+    return True
+
+
+def test_turning_a_source_off_and_on_updates_the_status(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(WingetManager, "get_updates", staticmethod(git))
+    monkeypatch.setattr(PowerShellGallery, "get_updates", staticmethod(failing))
+    monkeypatch.setattr(WingetManager, "search", staticmethod(lambda _: git()))
 
     async def scenario() -> None:
         app = PackageManagerTUI()
         async with app.run_test(size=(120, 40)) as pilot:
             await settle(pilot)
-            for tab in ("discover", "installed"):
-                app.query_one(f"#{tab}_table", PackageTable).load_packages([GIT, PESTER])
-            app.query_one("#discover_status", StatusBar).set_error("Installed 0/1 package(s)")
-            app.query_one("#installed_status", StatusBar).set_ready(2)
+            await app.search("go")
+            failed = "Failed to load updates"
+            error = f"{failed}: PowerShell Gallery: timeout (1 package(s) listed)"
+            assert shown(app, "updates") == error
+            letters = "(the PowerShell Gallery needs 3 letters or more) | 1 packages"
+            assert shown(app, "discover") == letters
+
+            # Its error and its note go with it.
             switch(app, "psgallery")
             await pilot.pause()
-            assert shown(app, "discover") == "Installed 0/1 package(s)"
-            assert shown(app, "installed") == "| 1 packages"
+            assert shown(app, "updates") == shown(app, "discover") == "| 1 packages"
+            switch(app, "winget")
+            await pilot.pause()
+            off = "every source is off, turn one on in the Settings tab"
+            assert shown(app, "updates") == f"{failed}: {off}"
+            switch(app, "winget")
+            await pilot.pause()
+            assert shown(app, "updates") == "Ready"
+            # A list that nobody asked for has nothing to tell.
+            assert shown(app, "installed") == "Ready"
 
     asyncio.run(scenario())
+
+
+def test_turning_a_source_off_leaves_an_action_and_its_result(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    winget = Winget(monkeypatch)
+    monkeypatch.setattr(PowerShellGallery, "get_updates", staticmethod(failing))
+
+    async def scenario() -> None:
+        winget.hold("up")
+        app = PackageManagerTUI()
+        async with app.run_test(size=(120, 40)) as pilot:
+            await start_updating(pilot, "up")
+            for text in ("Updating package 1 of 1: up", "Successfully updated 1 package(s)"):
+                for _ in range(2):
+                    switch(app, "psgallery")
+                    await pilot.pause()
+                    assert shown(app, "updates").startswith(text)
+                winget.release("up")
+                await settle(pilot)
+
+    asyncio.run(scenario())
+
+
+def test_a_source_turned_off_and_on_stays_out_of_the_action(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    going = asyncio.Event()
+    installed: list[str] = []
+
+    async def install(name: str, version: str) -> bool:
+        installed.append(name)
+        await going.wait()
+        return True
+
+    monkeypatch.setattr(WingetManager, "get_updates", staticmethod(nothing))
+    monkeypatch.setattr(PowerShellGallery, "install", staticmethod(install))
+
+    async def scenario() -> None:
+        app = PackageManagerTUI()
+        async with app.run_test(size=(120, 40)) as pilot:
+            await settle(pilot)
+            table = app.query_one("#discover_table", PackageTable)
+            modules = [replace(PESTER, id=name, name=name) for name in "ABC"]
+            table.load_packages(modules)
+            table.action_select_all()
+            app.query_one("#install_button", Button).press()
+            await pilot.pause()
+            for _ in range(2):
+                switch(app, "psgallery")
+                await pilot.pause()
+            going.set()
+            await settle(pilot)
+            skipped = "2 skipped because the source was turned off"
+            assert shown(app, "discover") == f"Successfully installed 1 package(s), {skipped}"
+            # The next action is a new one.
+            table.load_packages(modules[1:])
+            table.action_select_all()
+            await press(pilot, "install_selected")
+            assert shown(app, "discover") == "Successfully installed 2 package(s)"
+
+    asyncio.run(scenario())
+    assert installed == ["A", "B", "C"]
+
+
+@pytest.mark.parametrize("on_again", [False, True])
+@pytest.mark.parametrize("answer", ["none", "error", "another version"])
+def test_a_source_turned_off_does_not_stop_the_others_from_uninstalling(
+    monkeypatch: pytest.MonkeyPatch, answer: str, on_again: bool
+) -> None:
+    going = asyncio.Event()
+    removed: list[str] = []
+
+    async def installed() -> list[Package]:
+        if answer == "none":
+            await asyncio.sleep(60)
+        if answer == "error":
+            raise GalleryError("broken")
+        return [replace(PESTER, version="7.0")]
+
+    async def slow() -> list[Package]:
+        await going.wait()
+        return [GIT]
+
+    async def uninstall(package_id: str, *_: str) -> bool:
+        removed.append(package_id)
+        return True
+
+    for manager in (WingetManager, PowerShellGallery):
+        monkeypatch.setattr(manager, "get_updates", staticmethod(nothing))
+        monkeypatch.setattr(manager, "uninstall", staticmethod(uninstall))
+    monkeypatch.setattr(WingetManager, "get_installed", staticmethod(slow))
+    monkeypatch.setattr(PowerShellGallery, "get_installed", staticmethod(installed))
+
+    async def scenario() -> None:
+        app = PackageManagerTUI()
+        async with app.run_test(size=(120, 40)) as pilot:
+            await settle(pilot)
+            table = app.query_one("#installed_table", PackageTable)
+            table.load_packages([PESTER, GIT])
+            table.action_select_all()
+            app.query_one("#uninstall_button", Button).press()
+            await pilot.pause()
+            await pilot.click("#uninstall")
+            await pilot.pause()
+            for _ in range(1 + on_again):
+                switch(app, "psgallery")
+                await pilot.pause()
+            monkeypatch.setattr(PowerShellGallery, "get_installed", staticmethod(nothing))
+            going.set()
+            await settle(pilot)
+            skipped = "1 skipped because the source was turned off"
+            assert shown(app, "installed") == f"Successfully uninstalled 1 package(s), {skipped}"
+
+    asyncio.run(asyncio.wait_for(scenario(), 30))
+    assert removed == ["Git.Git"]
+
+
+def test_two_applications_do_not_undo_each_other(
+    monkeypatch: pytest.MonkeyPatch, settings_file: Path
+) -> None:
+    monkeypatch.setattr(WingetManager, "get_updates", staticmethod(nothing))
+
+    async def scenario() -> None:
+        first, second = PackageManagerTUI(), PackageManagerTUI()
+        for app, source in ((first, "psgallery"), (second, "winget")):
+            async with app.run_test() as pilot:
+                await settle(pilot)
+                switch(app, source)
+                await pilot.pause()
+
+    asyncio.run(scenario())
+    assert settings.load_sources(settings_file) == set()
 
 
 @pytest.mark.parametrize("folder", ["[red]x", "a[/foo]b"])
@@ -414,7 +572,7 @@ def test_the_path_is_shown_literally(monkeypatch: pytest.MonkeyPatch, folder: st
 
 
 def test_every_source_off(settings_file: Path) -> None:
-    settings.save_sources(settings_file, set())
+    settings.save_sources(settings_file, only(set()))
 
     async def scenario() -> None:
         app = PackageManagerTUI()
