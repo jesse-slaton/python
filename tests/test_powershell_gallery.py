@@ -80,6 +80,10 @@ def test_search_puts_the_best_names_first(powershell: PowerShell) -> None:
         (["1.0"], "1.0.0.0", None),
         (["1.0.0-beta4"], "1.0.0", "1.0.0-beta4"),
         (["2.0.0-beta1"], "1.0.0", None),
+        (["1.0.0-alpha", "1.0.0-beta"], "1.0.0", "1.0.0-beta"),
+        (["1.0.0-RC2", "1.0.0-beta9", "1.0.0-rc1"], "1.0.0", "1.0.0-RC2"),
+        (["1.0.0-preview.10", "1.0.0-preview.9"], "1.0.0", "1.0.0-preview.10"),
+        (["1.0.0-1", "1.0.0-a", "1.0.0-a.1"], "1.0.0", "1.0.0-a.1"),
         (["1.0.0"], None, None),
     ],
 )
@@ -113,6 +117,17 @@ def test_failures_say_what_happened(
     expect("out of memory")
     monkeypatch.setattr(powershell_gallery, "find_powershell", lambda: None)
     expect("PowerShell was not found")
+
+
+def test_a_powershell_that_does_not_start_is_reported(
+    powershell: PowerShell, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def fail(*_: object) -> tuple[str, str, int]:
+        raise PermissionError(13, "Permission denied", "pwsh")
+
+    monkeypatch.setattr(powershell_gallery, "run_process", fail)
+    with pytest.raises(GalleryError, match=r"^PowerShell could not be started: .*denied"):
+        run(PowerShellGallery.get_installed())
 
 
 def test_one_name_that_fails_leaves_the_other_updates(powershell: PowerShell) -> None:
@@ -326,6 +341,27 @@ def test_updates_with_the_real_script(real: RealPowerShell) -> None:
     updates, calls = real.run(PowerShellGallery.get_updates(), **FALLBACK)
     assert brief(updates) == [("Tool", "2.0.0", "AllUsers")]
     assert calls[-1][2:4] == ("Tool", "PSGallery")
+
+
+def test_a_name_without_any_answer_is_a_problem(real: RealPowerShell) -> None:
+    """PowerShellGet answers each name with a module or an error; else only a warning tells."""
+    stubs = """
+    function Get-InstalledModule { param($Name, [switch]$AllVersions, $ErrorAction)
+        foreach ($one in $(if ($Name) { $Name } else { 'Tool', 'Absent', 'Quiet' })) {
+            New-Module $one '1.0.0' '/home/me/Modules' }
+    }
+    function Find-Module { [CmdletBinding()] param([string[]]$Name, $Repository)
+        Write-Warning 'Unable to reach the gallery'
+        if ($Name -contains 'Absent') { Write-Error 'Not there' -ErrorId NoMatchFoundForCriteria }
+        New-Module Tool '2.0.0'
+        if (-not $env:SILENT) { New-Module Quiet '1.0.0' }
+    }
+    """
+    updates, _ = real.run(PowerShellGallery.get_updates(), stubs, **FALLBACK)
+    assert brief(updates) == [("Tool", "2.0.0", "CurrentUser")]
+    (message, updates), _ = real.run(PowerShellGallery.get_updates(), stubs, SILENT="1", **FALLBACK)
+    assert message == "Unable to reach the gallery"
+    assert brief(updates) == [("Tool", "2.0.0", "CurrentUser")]
 
 
 def test_only_a_missing_execution_policy_is_changed(real: RealPowerShell) -> None:

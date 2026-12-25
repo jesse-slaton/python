@@ -61,8 +61,11 @@ function Find-InGallery([string[]]$names) {
             $_ -isnot [Management.Automation.WarningRecord]
         })
         $problems = @($errors | Where-Object FullyQualifiedErrorId -notlike 'NoMatchFound*')
-        # Without a connection it finds nothing and only warns.
-        if (-not $modules) { $problems += $warnings }
+        # Every name gets a module or an error. When one got neither, for example without a
+        # connection, only the warnings tell why. Otherwise they do not matter.
+        if (-not $modules -or $modules.Count + $errors.Count -lt $names.Count) {
+            $problems += $warnings
+        }
         $modules
     }
     # One name can fail and the others not, so this does not stop the script.
@@ -161,11 +164,19 @@ def _checked(records: list[dict[str, Any]], packages: list[Package]) -> list[Pac
     return packages
 
 
-def _order(version: str) -> tuple[list[int], bool]:
-    """Return a key to compare versions: 1.0 equals 1.0.0, and follows 1.0-beta."""
+def _order(version: str) -> tuple[list[int], bool, list[tuple[bool, int, str]]]:
+    """Return a key to compare versions as PowerShell does, which follows semver.org.
+
+    1.0 equals 1.0.0 and follows 1.0-beta. Labels are compared part by part, without case:
+    numbers by value and before words, so alpha, beta.9, beta.10, rc.
+    """
     numbers, _, label = version.partition("-")
     parts = [int(part) for part in numbers.split(".")]
-    return parts + [0] * (4 - len(parts)), not label
+    words = [
+        (False, int(word), "") if word.isdecimal() else (True, 0, word.lower())
+        for word in label.split(".")
+    ]
+    return parts + [0] * (4 - len(parts)), not label, words
 
 
 def _to_package(record: dict[str, Any], available_version: str | None = None) -> Package:
@@ -212,6 +223,8 @@ class PowerShellGallery:
                 )
         except TimeoutError as e:
             raise GalleryError(f"no answer within {limit:.0f} seconds") from e
+        except OSError as e:
+            raise GalleryError(f"PowerShell could not be started: {e.strerror or e}") from e
         records: list[dict[str, Any]] = []
         for line in stdout.splitlines():
             try:
