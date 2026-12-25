@@ -12,10 +12,15 @@ BOTH = set(PackageSource)
 SETTINGS_PATH = settings.settings_path  # conftest.py replaces it for every test
 
 
+def only(sources: set[PackageSource]) -> dict[PackageSource, bool]:
+    """Return the changes that turn these sources on and the others off."""
+    return {source: source in sources for source in PackageSource}
+
+
 @pytest.mark.parametrize("sources", [BOTH, {PackageSource.WINGET}, set()])
 def test_what_is_saved_is_loaded(settings_file: Path, sources: set[PackageSource]) -> None:
     assert settings.load_sources(settings_file) == BOTH  # no file yet
-    settings.save_sources(settings_file, sources)
+    settings.save_sources(settings_file, only(sources))
     assert settings.load_sources(settings_file) == sources
     assert [p.name for p in settings_file.parent.iterdir()] == ["settings.toml"]
 
@@ -61,7 +66,7 @@ powershell_gallery = "not this one"
 def test_saving_keeps_what_the_file_has_besides(settings_file: Path) -> None:
     settings_file.parent.mkdir()
     settings_file.write_text(OWN, encoding="utf-8")
-    settings.save_sources(settings_file, {PackageSource.WINGET})
+    settings.save_sources(settings_file, only({PackageSource.WINGET}))
     assert settings_file.read_text(encoding="utf-8") == OWN.replace(
         "[sources]\nwinget = false", "[sources]\npowershell_gallery = false\nwinget = true"
     )
@@ -87,15 +92,23 @@ def test_a_file_that_cannot_be_changed_safely_stays(settings_file: Path, text: s
     settings_file.parent.mkdir()
     settings_file.write_text(text, encoding="utf-8")
     with pytest.raises(settings.SettingsError, match="cannot change"):
-        settings.save_sources(settings_file, set())
+        settings.save_sources(settings_file, only(set()))
     assert settings_file.read_text(encoding="utf-8") == text
+
+
+def test_only_the_changed_source_is_saved(settings_file: Path) -> None:
+    settings.save_sources(settings_file, {PackageSource.PSGALLERY: False})
+    assert "winget" not in settings_file.read_text(encoding="utf-8").replace("tui", "")
+    settings.save_sources(settings_file, {PackageSource.WINGET: False})
+    settings.save_sources(settings_file, {PackageSource.WINGET: True})
+    assert settings.load_sources(settings_file) == {PackageSource.WINGET}
 
 
 def test_saving_the_same_value_keeps_its_comment(settings_file: Path) -> None:
     text = "[sources]\nwinget = true  # needed\npowershell_gallery = true  # slow\n"
     settings_file.parent.mkdir()
     settings_file.write_text(text, encoding="utf-8")
-    settings.save_sources(settings_file, {PackageSource.WINGET})
+    settings.save_sources(settings_file, only({PackageSource.WINGET}))
     assert settings_file.read_text(encoding="utf-8") == text.replace(
         "true  # slow", "false  # slow"
     )
@@ -106,7 +119,7 @@ def test_saving_replaces_only_a_wrong_value(settings_file: Path, wrong: str) -> 
     text = f"[sources]\nwinget = {wrong} # old = false\nother = [2]\n"
     settings_file.parent.mkdir()
     settings_file.write_text(text, encoding="utf-8")
-    settings.save_sources(settings_file, BOTH)
+    settings.save_sources(settings_file, only(BOTH))
     assert settings.load_sources(settings_file) == BOTH
     assert settings_file.read_text(encoding="utf-8") == text.replace(
         f"[sources]\nwinget = {wrong}", "[sources]\npowershell_gallery = true\nwinget = true"
@@ -123,16 +136,16 @@ def test_saving_keeps_the_kind_of_text_file(
     before += f"powershell_gallery = true{newline}{last.format(newline)}"
     settings_file.parent.mkdir()
     settings_file.write_bytes(before.format("true").encode())
-    settings.save_sources(settings_file, {PackageSource.PSGALLERY})
+    settings.save_sources(settings_file, only({PackageSource.PSGALLERY}))
     assert settings_file.read_bytes() == before.format("false").encode()
     # A new table goes to the end, with the same line endings.
     settings_file.write_bytes(f"{mark}x = 1".encode())
-    settings.save_sources(settings_file, BOTH)
+    settings.save_sources(settings_file, only(BOTH))
     table = "[sources]\npowershell_gallery = true\nwinget = true\n"
     assert settings_file.read_bytes().decode() == f"{mark}x = 1\n\n{table}".rstrip()
     # The mark can be right in front of the table.
     settings_file.write_bytes(f"{mark}{table}".encode())
-    settings.save_sources(settings_file, {PackageSource.WINGET})
+    settings.save_sources(settings_file, only({PackageSource.WINGET}))
     assert settings_file.read_bytes().decode() == mark + table.replace("y = true", "y = false")
 
 
@@ -141,7 +154,7 @@ def test_a_change_by_somebody_else_is_not_lost(
     monkeypatch: pytest.MonkeyPatch, settings_file: Path, exists: bool
 ) -> None:
     if exists:
-        settings.save_sources(settings_file, BOTH)
+        settings.save_sources(settings_file, only(BOTH))
     edited = "[sources]\nwinget = true\nmine = 1\n"
     write = Path.write_bytes
 
@@ -151,17 +164,17 @@ def test_a_change_by_somebody_else_is_not_lost(
 
     monkeypatch.setattr(Path, "write_bytes", edit)
     with pytest.raises(settings.SettingsError, match="changed meanwhile"):
-        settings.save_sources(settings_file, set())
+        settings.save_sources(settings_file, only(set()))
     assert settings_file.read_text(encoding="utf-8") == edited
 
 
 @pytest.mark.skipif(not hasattr(os, "chown"), reason="needs owners as on Unix")
 def test_the_owner_of_the_file_stays(monkeypatch: pytest.MonkeyPatch, settings_file: Path) -> None:
-    settings.save_sources(settings_file, BOTH)
+    settings.save_sources(settings_file, only(BOTH))
     info = settings_file.stat()
     calls = []
     monkeypatch.setattr("os.chown", lambda path, uid, gid: calls.append((uid, gid)))
-    settings.save_sources(settings_file, set())
+    settings.save_sources(settings_file, only(set()))
     assert calls == [(info.st_uid, info.st_gid)]
 
     def refuse(*_: object) -> None:
@@ -169,17 +182,17 @@ def test_the_owner_of_the_file_stays(monkeypatch: pytest.MonkeyPatch, settings_f
 
     monkeypatch.setattr("os.chown", refuse)
     with pytest.raises(settings.SettingsError, match="not permitted"):
-        settings.save_sources(settings_file, BOTH)
+        settings.save_sources(settings_file, only(BOTH))
     assert settings.load_sources(settings_file) == set()
 
 
 def test_saving_leaves_other_files_and_the_permissions_alone(settings_file: Path) -> None:
-    settings.save_sources(settings_file, BOTH)
+    settings.save_sources(settings_file, only(BOTH))
     settings_file.chmod(0o640)
     mode = settings_file.stat().st_mode  # Windows only knows "read-only"
     own = settings_file.with_name("settings.new")
     own.write_text("mine", encoding="utf-8")
-    settings.save_sources(settings_file, set())
+    settings.save_sources(settings_file, only(set()))
     assert settings_file.stat().st_mode == mode
     assert own.read_text(encoding="utf-8") == "mine"
     assert sorted(p.name for p in settings_file.parent.iterdir()) == [
@@ -194,7 +207,7 @@ def test_a_link_to_itself_is_an_error_like_any_other(settings_file: Path) -> Non
     with pytest.raises(settings.SettingsError, match="cannot read"):
         settings.load_sources(settings_file)
     with pytest.raises(settings.SettingsError, match="cannot change"):
-        settings.save_sources(settings_file, BOTH)
+        settings.save_sources(settings_file, only(BOTH))
 
 
 def test_a_link_stays_a_link(settings_file: Path, tmp_path: Path) -> None:
@@ -202,7 +215,7 @@ def test_a_link_stays_a_link(settings_file: Path, tmp_path: Path) -> None:
     real.write_text("[sources]\n", encoding="utf-8")
     settings_file.parent.mkdir()
     settings_file.symlink_to(real)
-    settings.save_sources(settings_file, set())
+    settings.save_sources(settings_file, only(set()))
     assert settings_file.is_symlink()
     assert settings.load_sources(real) == set()
 
@@ -210,7 +223,7 @@ def test_a_link_stays_a_link(settings_file: Path, tmp_path: Path) -> None:
 def test_a_failed_save_leaves_the_old_file_alone(
     monkeypatch: pytest.MonkeyPatch, settings_file: Path
 ) -> None:
-    settings.save_sources(settings_file, BOTH)
+    settings.save_sources(settings_file, only(BOTH))
     before = settings_file.read_text(encoding="utf-8")
 
     def fail(self: Path, target: Path) -> Path:
@@ -220,7 +233,7 @@ def test_a_failed_save_leaves_the_old_file_alone(
 
     monkeypatch.setattr(Path, "replace", fail)
     with pytest.raises(settings.SettingsError, match="disk is full"):
-        settings.save_sources(settings_file, set())
+        settings.save_sources(settings_file, only(set()))
     assert settings_file.read_text(encoding="utf-8") == before
     assert [p.name for p in settings_file.parent.iterdir()] == ["settings.toml"]
 
