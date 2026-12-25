@@ -138,6 +138,11 @@ disallow_untyped_defs = false
 module = ["pytest", "hypothesis"]
 ignore_missing_imports = true
 
+[[tool.mypy.overrides]]
+# It has no type hints.
+module = ["olefile"]
+ignore_missing_imports = true
+
 [tool.bandit]
 exclude_dirs = ["tests", "venv", "env"]
 skips = []

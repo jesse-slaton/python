@@ -4,7 +4,8 @@
 # Keep both files in one commit; never edit the .lock by hand.
 # Test legs (py3.12 and py3.14): update-catalog-fetcher dev requirements.
 -r ../../update-catalog-fetcher/requirements-dev.txt
-# winget-packager reads YAML; its other packages are in the files here.
+# winget-packager reads YAML and MSI files; its other packages are in the files here.
+olefile==0.47
 pyyaml==6.0.4
 # Repo-level tests render the packagemanager-tui widgets headlessly (tests/test_widgets.py).
 -r ../../packagemanager-tui/requirements.txt
