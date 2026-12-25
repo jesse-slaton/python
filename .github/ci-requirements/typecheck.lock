@@ -673,6 +673,10 @@ textual==8.2.8 \
     --hash=sha256:267375fd402dc8d981457212efa71f0e3365fd17bba144ba9bb3ed7563cb374a \
     --hash=sha256:3f106a9fbc73e39dd266c9712432087de78a6d644084c7c241d6a25c3169115b
     # via -r ../../packagemanager-tui/requirements.txt
+types-pyyaml==6.0.12.20261206 \
+    --hash=sha256:1acf26554738b7149f32e6ee4337cbee0ac2223d385f8369fdfb0c2c6b70a44e \
+    --hash=sha256:ff9edf01ca2e513a10bfee745e6be045dc4e835491ecb4b2c55b583bfc6675a6
+    # via -r typecheck.in
 types-regex==2026.12.8.20261209 \
     --hash=sha256:be0ae7507dd756b2ed5e99884243e0e6a72e5a4f9982b77b4994dc02a31dce54 \
     --hash=sha256:eef18411534330e4f3b34cb8819894187c092caf47193535476460afb2bb2cb0

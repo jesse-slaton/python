@@ -12,6 +12,8 @@ from pathlib import PureWindowsPath
 from typing import TYPE_CHECKING, Any
 from unicodedata import category
 
+from .versions import Rival
+
 if TYPE_CHECKING:
     from collections.abc import Callable
 
@@ -110,6 +112,14 @@ class Package:
     license: str
     homepage: str
     installers: tuple[Installer, ...]
+    # All versions, as the source and as Windows shows them, and what this can be mistaken for
+    versions: tuple[str, ...] = ()
+    rivals: tuple[Rival, ...] = ()
+    # What the index has about all versions: names and publishers as winget compares them, and
+    # product codes
+    known_names: tuple[str, ...] = ()
+    known_publishers: tuple[str, ...] = ()
+    known_codes: tuple[str, ...] = ()
     icon_url: str = ""
     icon_sha256: str = ""
 

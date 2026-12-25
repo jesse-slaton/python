@@ -12,6 +12,14 @@ license = {text = "MIT"}
 authors = [
     {name = "Jesse Slaton", email = "jesse-slaton@users.noreply.github.com"}
 ]
+dependencies = [
+    "pyyaml>=6.0.4",
+    "requests>=2.34.2",
+    "tanium-common==0.1.0+repo",  # ../tanium-common; not on PyPI
+]
+
+[project.scripts]
+winget-packager = "winget_packager.cli:main"
 
 [tool.setuptools]
 packages = ["winget_packager"]
@@ -25,6 +33,7 @@ python_version = "3.12"
 warn_return_any = true
 warn_unused_configs = true
 disallow_untyped_defs = true
+mypy_path = "$MYPY_CONFIG_FILE_DIR/../tanium-common"
 
 [tool.coverage.run]
 # Read when pytest runs from this folder (the root pyproject.toml is not).
