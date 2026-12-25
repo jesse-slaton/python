@@ -144,7 +144,7 @@ This tool downloads Windows updates and generates deployment packages:
 
 - **Work in Progress**: Projects are under active development
 - **Limited Input Validation**: Some user inputs may not be fully validated
-- **No Authenticode Signing**: Scripts and executables carry no publisher signature yet; see [Release Signing](#release-signing)
+- **No Authenticode Signing**: Scripts and executables carry no publisher signature, by decision; see [Release Signing](#release-signing)
 - **Dependency Scanning**: Automated dependency vulnerability scanning not yet implemented
 
 ## Release Signing
@@ -154,7 +154,7 @@ How `packagemanager-tui.exe` can be trusted, and why each layer is or is not use
 | Layer | What it proves | Status |
 | --- | --- | --- |
 | Sigstore build-provenance attestation | This repository's release workflow built the file, and from which commit | Made for every release |
-| Authenticode signature | The publisher, to Windows and SmartScreen | Not used: SignPath Foundation, the free service, is not available to this project. Paid options are in [#107](https://github.com/jesse-slaton/python/issues/107) |
+| Authenticode signature | The publisher, to Windows and SmartScreen | Not used: releases rely on the attestation alone, so SmartScreen can warn about an unknown publisher. The free service, SignPath Foundation, is not available to this project; the paid options and the decision are in [#107](https://github.com/jesse-slaton/python/issues/107) |
 | cosign signature on a checksum file | Nothing more than the attestation, for a release with one file | Not used |
 
 Check a download with the [GitHub CLI](https://cli.github.com/):
