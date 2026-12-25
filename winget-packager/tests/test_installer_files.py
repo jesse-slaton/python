@@ -101,6 +101,19 @@ def test_a_proxy_looks_up_the_names(resolve: mock.Mock, monkeypatch: pytest.Monk
     resolve.assert_not_called()
 
 
+def test_a_session_without_the_proxy_looks_names_up_itself(
+    resolve: mock.Mock, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(
+        installer_files, "get_environ_proxies", lambda url: {"https": "http://proxy:3128"}
+    )
+    resolve.return_value = ["10.0.0.5"]
+    session = mock.Mock(trust_env=False)
+    with pytest.raises(ValueError, match="Not a public https address"):
+        download_checked(session, "https://a.example/a", "00" * 32, tmp_path / "a.exe")
+    session.get.assert_not_called()
+
+
 def test_a_server_that_does_not_exist(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(installer_files, "get_environ_proxies", lambda url: {})
     monkeypatch.setattr(socket, "getaddrinfo", mock.Mock(side_effect=socket.gaierror("no name")))
@@ -195,7 +208,7 @@ def test_an_msix_package(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    ("windows", "version"), [("x64", "1.2.3.0"), ("arm64", "1.2.4.0"), ("x86", "1.2.4.0")]
+    ("windows", "version"), [("x64", "1.2.3.0"), ("arm64", "1.2.3.0"), ("x86", "1.2.4.0")]
 )
 def test_a_bundle_has_two_versions(tmp_path: Path, windows: str, version: str) -> None:
     path = tmp_path / "a.msixbundle"
@@ -204,6 +217,12 @@ def test_a_bundle_has_two_versions(tmp_path: Path, windows: str, version: str) -
     assert isinstance(package, MsixPackage)
     assert (package.version, package.app_version) == ("3001.2.3.0", version)
     assert package.full_name == "V.App_3001.2.3.0_neutral_~_8wekyb3d8bbwe"
+    if windows == "arm64":
+        # Windows 11 on ARM runs x64 apps too, but its own come first
+        path.write_bytes(make_bundle(x64="1.2.3.0", neutral="1.2.5.0", arm64="1.2.6.0"))
+        package = inspect(path, make_installer(), windows)
+        assert isinstance(package, MsixPackage)
+        assert package.app_version == "1.2.6.0"
     path.write_bytes(make_bundle(arm64="1.0.0.0"))
     with pytest.raises(ValueError, match="no app for x64"):
         inspect(path, make_installer(), "x64")
@@ -246,7 +265,7 @@ def test_a_file_that_is_no_msix_file(tmp_path: Path, content: bytes, message: st
 @pytest.mark.parametrize(
     ("offset", "value", "message"),
     # The compression, whether the content is encrypted, and the first byte of the content
-    [(8, 99, "NotImplementedError"), (6, 1, "RuntimeError"), (None, 0xFF, "error|BadZipFile")],
+    [(8, 9, "NotImplementedError"), (6, 1, "RuntimeError"), (None, 0xFF, "error|BadZipFile")],
 )
 def test_a_damaged_zip_file_is_reported(
     tmp_path: Path, offset: int | None, value: int, message: str
@@ -262,6 +281,17 @@ def test_a_damaged_zip_file_is_reported(
     path.write_bytes(content)
     with pytest.raises(ValueError, match=f"This is not an MSIX file: (?:{message})"):
         inspect(path, make_installer(), "x64")
+
+
+@pytest.mark.parametrize("compression", [zipfile.ZIP_BZIP2, zipfile.ZIP_LZMA])
+def test_windows_must_be_able_to_unpack_the_file(tmp_path: Path, compression: int) -> None:
+    path = tmp_path / "a.zip"
+    for name, kind in (("AppxManifest.xml", "msix"), ("setup.exe", "inno")):
+        with zipfile.ZipFile(path, "w", compression) as archive:
+            archive.writestr(name, "x")
+        installer = make_installer(kind, "" if kind == "msix" else name)
+        with pytest.raises(ValueError, match=f"cannot unpack: {compression}"):
+            inspect(path, installer, "x64")
 
 
 def test_the_manifest_has_a_size_limit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -285,6 +315,8 @@ def test_other_installers_are_not_opened(tmp_path: Path) -> None:
         ({"setup.exe/": "", "setup.exe/a": "MZ"}, 0),
         ({"setup.exe": "MZ", "Setup.exe": "MZ"}, 2),
         ({"setup.exe/": "", "Setup.exe": "MZ"}, 1),
+        # Windows makes the same name of these
+        ({"setup.exe": "MZ", "setup.exe.": "MZ", "setup.exe ": "MZ"}, 3),
     ],
 )
 def test_a_zip_file_has_the_installer_once(

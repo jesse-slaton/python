@@ -1,5 +1,6 @@
 """Downloads installers and reads what only their files say."""
 
+import functools
 import hashlib
 import re
 import shutil
@@ -21,7 +22,7 @@ from requests.utils import get_environ_proxies
 
 from tanium_common.download import MAX_BYTES, download
 
-from .manifest import MSI_TYPES, MSIX_TYPES, Installer
+from .manifest import ARCHITECTURES, MSI_TYPES, MSIX_TYPES, Installer
 from .msi import MsiProduct, read_msi
 
 _MSIX_NAME = re.compile(r"[A-Za-z0-9.-]+")
@@ -31,6 +32,8 @@ _MAX_MANIFEST = 8 * 1024**2  # bytes of the manifest in an MSIX file
 # no dot at the end
 _HOST = re.compile(r"(?:[a-z0-9_-]+\.)+[a-z][a-z0-9-]*")
 _LOCAL_HOST = re.compile(r".*\.(?:localhost|local|internal|home\.arpa)")
+# What Windows PowerShell can unpack: stored, Deflate and Deflate64
+_COMPRESSIONS = (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED, 9)
 _NAT64 = IPv6Network("64:ff9b::/96")
 _BASE32 = "0123456789abcdefghjkmnpqrstvwxyz"
 
@@ -44,12 +47,17 @@ def _is_public(address: str) -> bool:
     return ip.is_global and not ip.is_multicast
 
 
-def is_allowed(url: str) -> bool:
+def is_allowed(url: str, trust_env: bool = True) -> bool:
     """Whether to download from an address in a manifest, or one it redirects to.
 
     A manifest can name any host, and its hash protects only the file. This keeps the tool
-    from sending requests into the network it runs in. HTTPS also covers a name that
-    changes its address after this check: the other server has no certificate for it.
+    from sending requests into the network it runs in. A name can have another address when
+    the connection is made. Then that server sees a connection, but no request: it has no
+    certificate for the name. With a proxy, the proxy decides which servers it reaches.
+
+    Args:
+        url: The address
+        trust_env: Whether the session uses the proxy in the environment, as its trust_env
 
     Raises:
         ValueError: If there is no such server
@@ -63,7 +71,7 @@ def is_allowed(url: str) -> bool:
     except ValueError:  # a name
         if not _HOST.fullmatch(host) or _LOCAL_HOST.fullmatch(host):
             return False
-    if get_environ_proxies(url).get("https"):
+    if trust_env and get_environ_proxies(url).get("https"):
         # The proxy looks up names, which this computer may not be able to do
         return True
     try:
@@ -85,7 +93,8 @@ def download_checked(
     Raises:
         ValueError: If the file does not match, or an address is not allowed
     """
-    if not is_allowed(url):
+    allowed = functools.partial(is_allowed, trust_env=session.trust_env)
+    if not allowed(url):
         raise ValueError(f"Not a public https address: {url}")
     # Some servers refuse the default name of the requests library
     session.headers["User-Agent"] = "winget-packager"
@@ -95,7 +104,7 @@ def download_checked(
         path,
         algorithm="sha256",
         expected=bytes.fromhex(sha256),
-        allowed=is_allowed,
+        allowed=allowed,
         progress=progress,
     )
 
@@ -127,6 +136,13 @@ class MsixPackage:
     is_framework: bool
 
 
+def _check_compression(member: zipfile.ZipInfo) -> None:
+    if member.compress_type not in _COMPRESSIONS:
+        raise ValueError(
+            f"{member.filename} has a compression that Windows cannot unpack: {member.compress_type}"
+        )
+
+
 def _publisher_id(publisher: str) -> str:
     """Return the hash of a publisher that Windows puts in the names of its packages."""
     digest = hashlib.sha256(publisher.encode("utf-16-le")).digest()[:8]
@@ -152,6 +168,7 @@ def _read_msix(file: IO[bytes], architecture: str) -> MsixPackage:
     with zipfile.ZipFile(file) as archive:
         is_bundle = "AppxMetadata/AppxBundleManifest.xml" in archive.namelist()
         name = "AppxMetadata/AppxBundleManifest.xml" if is_bundle else "AppxManifest.xml"
+        _check_compression(archive.getinfo(name))
         with archive.open(name) as member:
             content = member.read(_MAX_MANIFEST + 1)
     if len(content) > _MAX_MANIFEST:
@@ -166,7 +183,7 @@ def _read_msix(file: IO[bytes], architecture: str) -> MsixPackage:
             for package in root.iterfind("{*}Packages/{*}Package")
             if package.get("Type") == "application"
         }
-        fitting = [apps[name] for name in (architecture, "neutral", "x86") if name in apps]
+        fitting = [apps[name] for name in ARCHITECTURES[architecture] if name in apps]
         if not fitting:
             raise ValueError(f"The bundle has no app for {architecture}")
         app_version = fitting[0]
@@ -190,6 +207,11 @@ def _read_msix(file: IO[bytes], architecture: str) -> MsixPackage:
     return package
 
 
+def _on_windows(name: str) -> PureWindowsPath:
+    """Return the path that Windows makes of a name: without dots and spaces after its parts."""
+    return PureWindowsPath(*(part.rstrip(" .") for part in PureWindowsPath(name).parts))
+
+
 def _find_member(archive: zipfile.ZipFile, wanted: str) -> zipfile.ZipInfo:
     """Return the file in a ZIP file that has a name, in any case, as on Windows."""
     if sum(member.file_size for member in archive.infolist()) > MAX_BYTES:
@@ -197,11 +219,12 @@ def _find_member(archive: zipfile.ZipFile, wanted: str) -> zipfile.ZipInfo:
     found = [
         member
         for member in archive.infolist()
-        if not member.is_dir() and PureWindowsPath(member.filename) == PureWindowsPath(wanted)
+        if not member.is_dir() and _on_windows(member.filename) == _on_windows(wanted)
     ]
     if len(found) != 1:
         # Windows would unpack two of them to the same place
         raise ValueError(f"The ZIP file has {len(found)} files with the name {wanted}")
+    _check_compression(found[0])
     return found[0]
 
 
