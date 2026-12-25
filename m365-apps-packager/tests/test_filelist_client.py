@@ -269,6 +269,13 @@ def test_channels_of_another_form_are_reported(answer: Any) -> None:
         client.get_versions("Current")
 
 
+@pytest.mark.parametrize("version", [None, 16, "", "16.0.20625.20206\x1b[2J"])
+def test_a_listed_version_must_be_one(version: Any) -> None:
+    client, _ = make_client([{"name": "Current", "updates": [{"legacyVersion": version}]}])
+    with pytest.raises(ValueError, match="Unexpected"):
+        client.get_versions("Current")
+
+
 def test_versions_of_a_channel() -> None:
     updates = [{"legacyVersion": v} for v in (VERSION, "16.0.20625.20174", VERSION)]
     client, session = make_client([{"name": "Current", "updates": updates}])

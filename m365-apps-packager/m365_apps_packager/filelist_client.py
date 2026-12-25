@@ -89,7 +89,11 @@ class FileListClient:
         """
         for entry in self._get_json(f"{self.API_URL}/channels", {}):
             if entry["name"] == channel:
-                return list(dict.fromkeys(update["legacyVersion"] for update in entry["updates"]))
+                versions = list(dict.fromkeys(u["legacyVersion"] for u in entry["updates"]))
+                for version in versions:
+                    if VERSION.fullmatch(version) is None:
+                        raise ValueError(f"Unexpected version in the list: {version!r}")
+                return versions
         raise ValueError(f"The API does not list the channel {channel}")
 
     @_reads_an_answer()
