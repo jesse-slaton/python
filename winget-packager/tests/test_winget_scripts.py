@@ -2,6 +2,7 @@
 
 import hashlib
 import os
+import re
 import shutil
 import subprocess
 import zipfile
@@ -116,7 +117,9 @@ class Computer:
                 "SystemRoot": str(self.root / "Windows"),
                 "CODE": code,
                 "NO_COLOR": "1",
+                # So that it runs without ICU, and its own modules still find their language
                 "DOTNET_SYSTEM_GLOBALIZATION_INVARIANT": "1",
+                "DOTNET_SYSTEM_GLOBALIZATION_PREDEFINED_CULTURES_ONLY": "0",
                 **env,
             },
             capture_output=True,
@@ -170,14 +173,36 @@ def test_an_installer_in_a_zip_is_unpacked(computer: Computer) -> None:
         content.writestr("inner/setup.exe", SETUP)
     sha256 = hashlib.sha256(archive.read_bytes()).hexdigest()
     software = make_software("inno", nested_file="inner/setup.exe", sha256=sha256)
-    # Left by an earlier run
-    computer.add("the package/unpacked/app.zip/inner/setup.exe")
+    name = Path("app.zip") / "inner" / "setup.exe"
     for user, folder in ((False, computer.package), (True, computer.root)):
-        computer.succeeds("Installed", install(software, user=user))
-        unpacked = folder / ("Install-App-unpacked" if user else "unpacked")
-        assert computer.calls[-1] == f"{unpacked / 'app.zip' / 'inner' / 'setup.exe'} | /quiet"
-        assert (computer.root / "ran").read_bytes() == SETUP
-        assert not unpacked.exists()
+        prefix = "Install-App-unpacked-" if user else "unpacked-"
+        for code in ("0", "9"):
+            result = computer.run(install(software, user=user), code=code)
+            assert result.returncode == (1 if int(code) else 0), result.stderr
+            assert re.fullmatch(
+                rf"{re.escape(str(folder / prefix))}[0-9]+/{re.escape(str(name))} \| /quiet",
+                computer.calls[-1],
+            )
+            assert (computer.root / "ran").read_bytes() == SETUP
+            # Also after a failure
+            assert not list(folder.glob("*unpacked*"))
+
+
+@needs_powershell
+def test_only_the_installer_of_this_zip_is_run(computer: Computer) -> None:
+    with zipfile.ZipFile(computer.package / "app.zip", "w") as content:
+        content.writestr("other.txt", "x")
+    sha256 = hashlib.sha256((computer.package / "app.zip").read_bytes()).hexdigest()
+    script = install(make_software("inno", nested_file="setup.exe", sha256=sha256))
+    # Left by an earlier run that had the same process ID
+    computer.add("the package/unpacked-7/app.zip/setup.exe")
+    computer.fails("has no setup.exe", script.replace("unpacked-$PID", "unpacked-7"))
+    assert computer.calls == []
+
+
+def test_an_msix_file_is_not_run_as_a_program() -> None:
+    with pytest.raises(ValueError, match="type msix is not supported yet"):
+        install(make_software("msix"))
 
 
 @needs_powershell

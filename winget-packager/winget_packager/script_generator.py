@@ -6,7 +6,7 @@ from typing import Any
 
 from tanium_common.powershell import in_comment, literal, log_setup, script_end
 
-from .manifest import MSI_TYPES, Installer, Package
+from .manifest import MSI_TYPES, MSIX_TYPES, Installer, Package
 
 _HEADER = r"""<#
 .SYNOPSIS
@@ -68,9 +68,10 @@ function Assert-ExitCode {
 """
 
 _INSTALL = r"""
-# Other users can write to the machine's TEMP, and a user may not write to this folder
-$Unpacked = Join-Path $PSScriptRoot 'unpacked'
-if ($UserScope) { $Unpacked = Join-Path $env:TEMP '__SCRIPT__-unpacked' }
+# Other users can write to the machine's TEMP, and a user may not write to this folder. Each
+# run has its own, so that nothing of another one is in it
+$Unpacked = Join-Path $PSScriptRoot "unpacked-$PID"
+if ($UserScope) { $Unpacked = Join-Path $env:TEMP "__SCRIPT__-unpacked-$PID" }
 
 # Compare a file of this package with the hash in winget's manifest, and return the path of
 # the installer: the file itself, or one in a ZIP file
@@ -83,8 +84,11 @@ function Get-Installer {
     }
     if (-not $Software.NestedFile) { return $Path }
     $Folder = Join-Path $Unpacked $Software.File
-    Expand-Archive -LiteralPath $Path -DestinationPath $Folder -Force
-    return Join-Path $Folder $Software.NestedFile
+    if (Test-Path -LiteralPath $Folder) { Remove-Item -LiteralPath $Folder -Recurse -Force }
+    Expand-Archive -LiteralPath $Path -DestinationPath $Folder
+    $Nested = Join-Path $Folder $Software.NestedFile
+    if (-not (Test-Path -LiteralPath $Nested -PathType Leaf)) { throw "$Path has no $($Software.NestedFile)" }
+    return $Nested
 }
 
 function Install-Software {
@@ -108,9 +112,14 @@ function Install-Software {
 
 try {
 __USER_CHECK__    Install-Software $Main
+"""
+
+# After the end of the script, which this also follows when it has failed
+_CLEANUP = r"""finally {
     if (Test-Path -LiteralPath $Unpacked) {
         Remove-Item -LiteralPath $Unpacked -Recurse -Force -ErrorAction Continue
     }
+}
 """
 
 _RESTART = r"""    if ($RestartNeeded) { Write-Warning 'A restart is required to finish.' }
@@ -196,5 +205,10 @@ def generate_install_script(script: str, main: Software, user: bool = False) -> 
 
     Returns:
         PowerShell script content
+
+    Raises:
+        ValueError: If the installer is an MSIX file, which no program runs
     """
-    return _fill(_INSTALL, "Install", script, main, user)
+    if main.installer.type in MSIX_TYPES:
+        raise ValueError(f"The installer type {main.installer.type} is not supported yet")
+    return _fill(_INSTALL, "Install", script, main, user) + _CLEANUP
