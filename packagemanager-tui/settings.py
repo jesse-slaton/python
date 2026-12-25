@@ -96,7 +96,10 @@ def _change(path: Path, table: str, values: dict[str, bool | str]) -> None:
         wanted[table].update(values)
         for key, value in values.items():
             text = _set_line(text, table, key, json.dumps(value))  # TOML writes these the same
-        if tomllib.loads(text) != wanted:
+        result = tomllib.loads(text)
+        # The types too, because 1 == True
+        types = {key: type(value) for key, value in result.get(table, {}).items() if key in values}
+        if result != wanted or types != {key: type(value) for key, value in values.items()}:
             raise ValueError("unknown layout")
         target.parent.mkdir(parents=True, exist_ok=True)
         with NamedTemporaryFile(dir=target.parent, prefix="settings-", delete=False) as file:
@@ -107,8 +110,8 @@ def _change(path: Path, table: str, values: dict[str, bool | str]) -> None:
                 if hasattr(os, "chown"):
                     os.chown(new, target.stat().st_uid, target.stat().st_gid)
                 shutil.copymode(target, new)
-                if target.read_bytes() != before:
-                    raise ValueError("it was changed meanwhile")
+            if (target.read_bytes() if target.exists() else None) != before:
+                raise ValueError("it was changed meanwhile")
             new.replace(target)
         finally:
             with contextlib.suppress(OSError):
@@ -126,10 +129,10 @@ def _set_line(text: str, table: str, key: str, value: str) -> str:
     headers = [i for i, line in enumerate(lines) if line.lstrip().startswith("[")]
     start = next((i for i in headers if re.match(rf"\s*\[\s*{table}\s*\]", lines[i])), None)
     if start is None:
-        if lines[-1]:
-            lines[-1] += end_of_line
-            lines.append("")
-        return "\n".join([*lines[:-1], end_of_line, f"[{table}]{end_of_line}", entry, ""])
+        new = [end_of_line, f"[{table}]{end_of_line}"]
+        if lines[-1]:  # no line feed at the end, and none is added there
+            return "\n".join([*lines[:-1], lines[-1] + end_of_line, *new, f"{key} = {value}"])
+        return "\n".join([*lines[:-1], *new, entry, ""])
     end = next((i for i in headers if i > start), len(lines))
     for i in range(start + 1, end):
         if re.match(rf"\s*{key}\s*=", lines[i]):

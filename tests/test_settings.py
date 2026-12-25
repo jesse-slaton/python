@@ -78,6 +78,9 @@ def test_saving_keeps_what_the_file_has_besides(settings_file: Path) -> None:
         '[sources]\nwinget = ["#", 1]  # mine\n',
         "[sources]\nwinget = [\n  1,\n]\n",
         '[sources]\nwinget = """x"""  # mine\n',
+        # The first table is only text, and 1 is not true although Python says 1 == True.
+        'text = """\n[sources]\nwinget = false\npowershell_gallery = false\n"""\n'
+        "[sources]\nwinget = 0\npowershell_gallery = 0\n",
     ],
 )
 def test_a_file_that_cannot_be_changed_safely_stays(settings_file: Path, text: str) -> None:
@@ -126,23 +129,27 @@ def test_saving_keeps_the_kind_of_text_file(
     settings_file.write_bytes(f"{mark}x = 1".encode())
     settings.save_sources(settings_file, BOTH)
     table = "[sources]\npowershell_gallery = true\nwinget = true\n"
-    assert settings_file.read_bytes().decode() == f"{mark}x = 1\n\n{table}"
+    assert settings_file.read_bytes().decode() == f"{mark}x = 1\n\n{table}".rstrip()
     # The mark can be right in front of the table.
     settings_file.write_bytes(f"{mark}{table}".encode())
     settings.save_sources(settings_file, {PackageSource.WINGET})
     assert settings_file.read_bytes().decode() == mark + table.replace("y = true", "y = false")
 
 
+@pytest.mark.parametrize("exists", [True, False])
 def test_a_change_by_somebody_else_is_not_lost(
-    monkeypatch: pytest.MonkeyPatch, settings_file: Path
+    monkeypatch: pytest.MonkeyPatch, settings_file: Path, exists: bool
 ) -> None:
-    settings.save_sources(settings_file, BOTH)
+    if exists:
+        settings.save_sources(settings_file, BOTH)
     edited = "[sources]\nwinget = true\nmine = 1\n"
+    write = Path.write_bytes
 
-    def edit(source: Path, target: Path) -> None:
+    def edit(self: Path, content: bytes) -> int:
         settings_file.write_text(edited, encoding="utf-8")
+        return write(self, content)
 
-    monkeypatch.setattr("shutil.copymode", edit)
+    monkeypatch.setattr(Path, "write_bytes", edit)
     with pytest.raises(settings.SettingsError, match="changed meanwhile"):
         settings.save_sources(settings_file, set())
     assert settings_file.read_text(encoding="utf-8") == edited
