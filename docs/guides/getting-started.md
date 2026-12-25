@@ -12,7 +12,9 @@ Each tool gets its own virtual environment below, so their packages stay apart.
 ## Package Manager TUI
 
 It runs on Windows 10 or later and needs
-[winget](https://learn.microsoft.com/windows/package-manager/winget/).
+[winget](https://learn.microsoft.com/windows/package-manager/winget/). PowerShell, which
+is part of Windows, adds modules from the
+[PowerShell Gallery](https://www.powershellgallery.com/).
 
 ```powershell
 cd packagemanager-tui
@@ -34,7 +36,11 @@ fills itself when the app starts. The **Installed** tab stays empty until you ch
   all of them or none. The app refuses to update or uninstall only some.
 - The app accepts the terms of winget's package sources for you. To read them first, run
   `winget list` in a terminal before you start the app.
-- When winget cannot search or list packages, the status line shows its error.
+- When winget or PowerShell cannot search or list packages, the status line shows the error.
+- Modules from the PowerShell Gallery are installed for you only, without PowerShell's
+  question whether you trust the gallery. The
+  [README](https://github.com/jesse-slaton/python/blob/main/packagemanager-tui/README.md#package-sources)
+  has the details.
 
 The [command line page](https://jesse-slaton.github.io/python/reference/cli/packagemanager-tui/)
 lists the options.

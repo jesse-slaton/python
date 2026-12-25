@@ -206,7 +206,7 @@ def test_a_winget_failure_is_shown(
 
     monkeypatch.setattr(WingetManager, "run_command", staticmethod(fail))
     shown = run_action(tab, action, [0], [GIT])
-    assert shown.endswith(f"{prefix}: 0x8a150042 : Error reading input in prompt")
+    assert shown.endswith(f"{prefix}: winget: 0x8a150042 : Error reading input in prompt")
 
 
 @pytest.mark.parametrize(
@@ -545,7 +545,7 @@ def test_quit_now_does_not_wait_for_ever(
 
     asyncio.run(asyncio.wait_for(scenario(), 20))
     assert unstoppable == ["One"]
-    assert "winget did not stop in time and may still be running." in capsys.readouterr().err
+    assert "winget or PowerShell did not stop in time and may still run." in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(

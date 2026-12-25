@@ -235,7 +235,7 @@ def test_the_question_names_every_package(winget: Winget, size: tuple[int, int])
                 await pilot.press("pagedown")
             assert app.focused and app.focused.id == "cancel"
             for package in packages:
-                assert f"({package.id})" in seen
+                assert f"({package.id}," in seen
 
     asyncio.run(scenario())
 
