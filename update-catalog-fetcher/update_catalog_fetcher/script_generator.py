@@ -63,7 +63,7 @@ class PowerShellScriptGenerator:
         """
         if update.kb:
             validate_kb(update.kb)
-        script = f"""<#
+        return f"""<#
 .SYNOPSIS
     Install {update.kb or "Windows Update"} via Tanium Deploy
 
@@ -86,12 +86,11 @@ $ErrorActionPreference = 'Stop'
 
 {_log_setup(f"Install-{update.kb or 'Update'}")}
 
-try {{
-    Write-Host "Installing {update.kb or "update"}..."
+# Run the right installer for one file of this package and return its exit code
+function Install-UpdateFile {{
+    param([string]$FileName, [bool]$Quiet, [bool]$NoRestart)
 
-    # Get the update file path
-    $UpdateFile = Join-Path $PSScriptRoot {_literal(update_file_name)}
-
+    $UpdateFile = Join-Path $PSScriptRoot $FileName
     if (-not (Test-Path -LiteralPath $UpdateFile)) {{
         throw "Update file not found: $UpdateFile"
     }}
@@ -99,122 +98,96 @@ try {{
     Write-Host "Update file: $UpdateFile"
     Write-Host "File size: $((Get-Item -LiteralPath $UpdateFile).Length / 1MB) MB"
 
-    # Determine file type and install method
-    $Extension = [System.IO.Path]::GetExtension($UpdateFile).ToLower()
+    $Options = @()
+    if ($Quiet) {{ $Options += '/quiet' }}
+    if ($NoRestart) {{ $Options += '/norestart' }}
 
+    # Start-Process does not quote arguments, and the folder may have spaces
+    $Extension = [System.IO.Path]::GetExtension($UpdateFile).ToLower()
     switch ($Extension) {{
         '.msu' {{
-            # Windows Update Standalone Installer
-            Write-Host "Installing MSU package..."
-            # Start-Process does not quote arguments, and the folder may have spaces
-            $Arguments = @(
-                "`"$UpdateFile`""
-"""  # nosec B608  PowerShell script text, not SQL; kb validated, other values quoted or kept in a comment
-
-        if quiet:
-            script += """
-                '/quiet'
-"""
-
-        if no_restart:
-            script += """
-                '/norestart'
-"""
-
-        script += """
-            )
-
-            $Process = Start-Process -FilePath 'wusa.exe' -ArgumentList $Arguments -Wait -PassThru -NoNewWindow
-            $ExitCode = $Process.ExitCode
-        }
-
-        '.cab' {
-            # Cabinet file - use DISM
-            Write-Host "Installing CAB package..."
-            $Arguments = @(
-                '/Online'
-                '/Add-Package'
-                "/PackagePath:`"$UpdateFile`""
-"""
-
-        if quiet:
-            script += """
-                '/Quiet'
-"""
-
-        if no_restart:
-            script += """
-                '/NoRestart'
-"""
-
-        script += """
-            )
-
-            $Process = Start-Process -FilePath 'dism.exe' -ArgumentList $Arguments -Wait -PassThru -NoNewWindow
-            $ExitCode = $Process.ExitCode
-        }
-
-        '.exe' {
-            # Executable installer
-            Write-Host "Installing EXE package..."
-            $Arguments = @(
-"""
-
-        if quiet:
-            script += """
-                '/quiet'
-"""
-
-        if no_restart:
-            script += """
-                '/norestart'
-"""
-
-        script += """
-            )
-
-            # Windows PowerShell rejects an empty -ArgumentList
-            $Options = @{}
-            if ($Arguments.Count -gt 0) { $Options.ArgumentList = $Arguments }
-            $Process = Start-Process -FilePath $UpdateFile @Options -Wait -PassThru -NoNewWindow
-            $ExitCode = $Process.ExitCode
-        }
-
-        default {
+            $Installer = 'wusa.exe'
+            $Arguments = @("`"$UpdateFile`"") + $Options
+        }}
+        '.cab' {{
+            $Installer = 'dism.exe'
+            $Arguments = @('/Online', '/Add-Package', "/PackagePath:`"$UpdateFile`"") + $Options
+        }}
+        '.exe' {{
+            $Installer = $UpdateFile
+            $Arguments = $Options
+        }}
+        default {{
             throw "Unsupported file type: $Extension"
-        }
-    }
+        }}
+    }}
 
-    Write-Host "Installation completed with exit code: $ExitCode"
+    # Windows PowerShell rejects an empty -ArgumentList
+    $Extra = @{{}}
+    if ($Arguments.Count -gt 0) {{ $Extra.ArgumentList = $Arguments }}
+    $Process = Start-Process -FilePath $Installer @Extra -Wait -PassThru -NoNewWindow
+    Write-Host "Exit code: $($Process.ExitCode)"
+    return $Process.ExitCode
+}}
 
-    # Common success codes for Windows updates
-    # 0 = Success
-    # 3010 = Success, reboot required
-    # 2359302 = Already installed
+$RestartNeeded = $false
+
+try {{
+    Write-Host "Installing {update.kb or "update"}..."
+
+    # 0 = success, 3010 = success, restart required, 2359302 = already installed
     $SuccessCodes = @(0, 3010, 2359302)
+    # The file is for another version of Windows or of the updated product
+    $NotApplicable = -2145124329
 
-    if ($ExitCode -in $SuccessCodes) {
-        Write-Host "Installation successful!"
+    # Updates this one depends on, in the catalog's order. Always quiet and without a
+    # restart: a restart here would end this script before the update itself.
+    $Required = @({", ".join(map(_literal, update.required_files))})
+    foreach ($Name in $Required) {{
+        $ExitCode = Install-UpdateFile $Name $true $true
+        if ($ExitCode -eq 3010) {{ $RestartNeeded = $true }}
+        if ($ExitCode -ne $NotApplicable -and $ExitCode -notin $SuccessCodes) {{
+            throw "The required update $Name failed with exit code: $ExitCode"
+        }}
+    }}
 
-        if ($ExitCode -eq 3010) {
-            Write-Warning "A restart is required to complete the installation."
-        }
+    # The update itself. With several files, each is for different computers, and at
+    # least one of them must apply to this one.
+    $Files = @({", ".join(map(_literal, [update_file_name, *update.alternative_files]))})
+    $Applied = $false
+    foreach ($Name in $Files) {{
+        # Only the last file may restart the computer, or the others would be skipped
+        $NoRestart = ${str(no_restart).lower()} -or ($Name -ne $Files[-1])
+        $ExitCode = Install-UpdateFile $Name ${str(quiet).lower()} $NoRestart
+        if ($ExitCode -eq 3010) {{ $RestartNeeded = $true }}
+        if ($ExitCode -in $SuccessCodes) {{
+            $Applied = $true
+        }}
+        elseif ($ExitCode -ne $NotApplicable) {{
+            throw "Installation failed with exit code: $ExitCode"
+        }}
+    }}
+    if (-not $Applied) {{
+        throw "The update does not apply to this computer"
+    }}
 
-        Stop-Transcript
-        exit 0
-    }
-    else {
-        throw "Installation failed with exit code: $ExitCode"
-    }
-}
-catch {
+    Write-Host "Installation successful!"
+    if ($RestartNeeded) {{
+        Write-Warning "A restart is required to complete the installation."
+    }}
+    Stop-Transcript
+    exit 0
+}}
+catch {{
     # Continue: with Stop, Write-Error would end the script before the cleanup
     Write-Error "Installation failed: $_" -ErrorAction Continue
+    if ($RestartNeeded) {{
+        Write-Warning "A restart is pending, which can be the reason. Restart and run this again."
+    }}
     Stop-Transcript
     exit 1
-}
-"""
-        return script
+}}
+"""  # nosec B608  PowerShell script text, not SQL; kb validated, other values quoted or kept in a comment
 
     @staticmethod
     def generate_remove_script(
@@ -234,9 +207,9 @@ catch {
         """
         if update.kb:
             validate_kb(update.kb)
-        kb_number = update.kb_number if update.kb else "UNKNOWN"
+        kb_numbers = [validate_kb(number) for number in update.kb_numbers] or ["UNKNOWN"]
 
-        script = f"""<#
+        return f"""<#
 .SYNOPSIS
     Remove {update.kb or "Windows Update"} via Tanium Deploy
 
@@ -259,121 +232,85 @@ $ErrorActionPreference = 'Stop'
 
 {_log_setup(f"Remove-{update.kb or 'Update'}")}
 
+$RestartNeeded = $false
+
 try {{
     Write-Host "Removing {update.kb or "update"}..."
 
-    $KBNumber = "{kb_number}"
+    # Windows records the update under one of these. A computer can have several, such as
+    # the updates for .NET Framework 3.5 and 4.8.
+    $KBNumbers = @({", ".join(map(_literal, kb_numbers))})
 
-    # Try to find the installed update
-    Write-Host "Searching for installed update KB$KBNumber..."
+    # Find everything first: only the last removal may restart the computer
+    $Removals = @()
+    $Packages = $null
+    foreach ($KBNumber in $KBNumbers) {{
+        Write-Host "Searching for installed update KB$KBNumber..."
 
-    # Method 1: Try Get-HotFix (works for some updates)
-    $HotFix = Get-HotFix -Id "KB$KBNumber" -ErrorAction SilentlyContinue
+        # Method 1: Get-HotFix knows some updates, and wusa removes those
+        if (Get-HotFix -Id "KB$KBNumber" -ErrorAction SilentlyContinue) {{
+            Write-Host "Found update via Get-HotFix"
+            $Arguments = @('/uninstall', "/kb:$KBNumber")
+            $Removals += @{{ FilePath = 'wusa.exe'; ArgumentList = $Arguments }}
+            continue
+        }}
 
-    if ($HotFix) {{
-        Write-Host "Found update via Get-HotFix"
+        # Method 2: the package name in DISM's list
+        if ($null -eq $Packages) {{
+            $DismOutput = dism /online /get-packages
+            if ($LASTEXITCODE -ne 0) {{
+                throw "DISM could not list the installed packages: exit code $LASTEXITCODE"
+            }}
+            $Packages = @($DismOutput | Select-String "Package Identity" | ForEach-Object {{
+                $_.ToString().Replace("Package Identity : ", "").Trim()
+            }})
+        }}
 
-        # Use wusa to uninstall
-        $Arguments = @(
-            '/uninstall'
-            "/kb:$KBNumber"
-"""  # nosec B608  PowerShell script text, not SQL; kb validated, other values quoted or kept in a comment
-
-        if quiet:
-            script += """
-            '/quiet'
-"""
-
-        if no_restart:
-            script += """
-            '/norestart'
-"""
-
-        script += """
-        )
-
-        $Process = Start-Process -FilePath 'wusa.exe' -ArgumentList $Arguments -Wait -PassThru -NoNewWindow
-        $ExitCode = $Process.ExitCode
-    }
-    else {
-        # Method 2: Try DISM for package removal
-        Write-Host "Attempting removal via DISM..."
-
-        # Get installed packages
-        $DismOutput = dism /online /get-packages
-        if ($LASTEXITCODE -ne 0) {
-            throw "DISM could not list the installed packages: exit code $LASTEXITCODE"
-        }
-        $Packages = $DismOutput | Select-String "Package Identity" | ForEach-Object {
-            $_.ToString().Replace("Package Identity : ", "").Trim()
-        }
-
-        # Find the package for this KB, and not for a longer number that starts with it
-        $Pattern = "KB$KBNumber(?![0-9])"
-        $TargetPackage = $Packages | Where-Object { $_ -match $Pattern } | Select-Object -First 1
-
-        if ($TargetPackage) {
+        # The package for this KB, and not for a longer number
+        $TargetPackage = $Packages | Where-Object {{ $_ -match "KB$KBNumber(?![0-9])" }} | Select-Object -First 1
+        if ($TargetPackage) {{
             Write-Host "Found package: $TargetPackage"
+            $Arguments = @('/Online', '/Remove-Package', "/PackageName:$TargetPackage")
+            $Removals += @{{ FilePath = 'dism.exe'; ArgumentList = $Arguments }}
+        }}
+    }}
 
-            $Arguments = @(
-                '/Online'
-                '/Remove-Package'
-                "/PackageName:$TargetPackage"
-"""
-
-        if quiet:
-            script += """
-                '/Quiet'
-"""
-
-        if no_restart:
-            script += """
-                '/NoRestart'
-"""
-
-        script += """
-            )
-
-            $Process = Start-Process -FilePath 'dism.exe' -ArgumentList $Arguments -Wait -PassThru -NoNewWindow
-            $ExitCode = $Process.ExitCode
-        }
-        else {
-            Write-Warning "Update KB$KBNumber not found on system. It may not be installed."
-            Stop-Transcript
-            exit 0
-        }
-    }
-
-    Write-Host "Removal completed with exit code: $ExitCode"
-
-    # Common success codes
-    # 0 = Success
-    # 3010 = Success, reboot required
-    # 2359303 = Not installed
-    $SuccessCodes = @(0, 3010, 2359303)
-
-    if ($ExitCode -in $SuccessCodes) {
-        Write-Host "Removal successful!"
-
-        if ($ExitCode -eq 3010) {
-            Write-Warning "A restart is required to complete the removal."
-        }
-
+    if ($Removals.Count -eq 0) {{
+        Write-Warning "Update KB$($KBNumbers -join ', KB') not found on system. It may not be installed."
         Stop-Transcript
         exit 0
-    }
-    else {
-        throw "Removal failed with exit code: $ExitCode"
-    }
-}
-catch {
+    }}
+
+    # 0 = success, 3010 = success, restart required, 2359303 = not installed
+    $SuccessCodes = @(0, 3010, 2359303)
+    for ($i = 0; $i -lt $Removals.Count; $i++) {{
+        $Removal = $Removals[$i]
+        if (${str(quiet).lower()}) {{ $Removal.ArgumentList += '/quiet' }}
+        if (${str(no_restart).lower()} -or $i -lt $Removals.Count - 1) {{ $Removal.ArgumentList += '/norestart' }}
+        $Process = Start-Process @Removal -Wait -PassThru -NoNewWindow
+        $ExitCode = $Process.ExitCode
+        Write-Host "Removal completed with exit code: $ExitCode"
+        if ($ExitCode -eq 3010) {{ $RestartNeeded = $true }}
+        if ($ExitCode -notin $SuccessCodes) {{ throw "Removal failed with exit code: $ExitCode" }}
+    }}
+
+    Write-Host "Removal successful!"
+    if ($RestartNeeded) {{
+        Write-Warning "A restart is required to complete the removal."
+    }}
+    Stop-Transcript
+    exit 0
+}}
+catch {{
     # Continue: with Stop, Write-Error would end the script before the cleanup
     Write-Error "Removal failed: $_" -ErrorAction Continue
+    if ($RestartNeeded) {{
+        Write-Warning "A restart is required to complete the removal of another part."
+    }}
     Stop-Transcript
     exit 1
-}
-"""
-        return script
+}}
+"""  # nosec B608  PowerShell script text, not SQL; kb validated, other values quoted or kept in a comment
 
     @staticmethod
     def save_script(script_content: str, output_path: Path) -> Path:

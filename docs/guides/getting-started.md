@@ -75,8 +75,9 @@ The result is a folder, `packages/KB5034123`, with the update, a PowerShell scri
 install it, one to remove it, the Tanium Deploy metadata and a README with the next
 steps. Read the scripts before you upload the folder to Tanium Deploy.
 
-Some updates need another one installed first. When the catalog lists more files for an
-update, the tool warns and prints their addresses, but does not put them in the folder.
+Every download is compared with the digest that the catalog publishes, and a file that
+does not match is not kept. Some updates need another one installed first. The folder then
+holds both, and the install script installs them in the right order.
 
 The [command line page](https://jesse-slaton.github.io/python/reference/cli/update-catalog-fetcher/)
 lists every option, for example to pick an architecture or allow a restart.

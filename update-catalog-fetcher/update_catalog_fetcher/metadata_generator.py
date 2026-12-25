@@ -41,7 +41,7 @@ class MetadataGenerator:
         if update.kb:
             validate_kb(update.kb)
         # Parse file size to MB
-        size_mb = MetadataGenerator._parse_size_to_mb(update.size)
+        size_mb = update.package_mb or MetadataGenerator._parse_size_to_mb(update.size)
 
         # Estimate disk space (2x file size for safety)
         disk_space_mb = max(size_mb * 2, 100)
@@ -63,7 +63,9 @@ class MetadataGenerator:
 
         # Install operation
         install_command = f'powershell.exe -ExecutionPolicy Bypass -File ".\\{install_script}"'
-        install_timeout = 1800  # 30 minutes
+        # 30 minutes for each file the install script may run
+        other_files = len(update.required_files) + len(update.alternative_files)
+        install_timeout = 1800 * (1 + other_files)
         install_success_codes = [0, 3010]  # Success and success with reboot
 
         # Remove operation
@@ -163,11 +165,11 @@ class MetadataGenerator:
             return ""
 
         validate_kb(update.kb)
-        kb_number = update.kb_number or update.kb.replace("KB", "")
+        condition = " OR ".join(f'HotFixID="{validate_kb(f"KB{n}")}"' for n in update.kb_numbers)
 
         # WQL query to check if KB is installed
         # Uses Win32_QuickFixEngineering WMI class
-        return f'SELECT HotFixID FROM Win32_QuickFixEngineering WHERE HotFixID="KB{kb_number}"'  # noqa: S608  # nosec B608  kb validated by validate_kb() (optional KB prefix + digits)
+        return f"SELECT HotFixID FROM Win32_QuickFixEngineering WHERE {condition}"  # noqa: S608  # nosec B608  kb validated by validate_kb() (optional KB prefix + digits)
 
     @staticmethod
     def save_metadata(metadata: TaniumDeployMetadata, output_path: Path) -> Path:
@@ -210,6 +212,12 @@ class MetadataGenerator:
         if update.kb:
             validate_kb(update.kb)
         generated_on = datetime.now()
+        required = "".join(
+            f"- `{n}` - Required update, installed first\n" for n in update.required_files
+        )
+        alternatives = "".join(
+            f"- `{n}` - The same update for other computers\n" for n in update.alternative_files
+        )
 
         return f"""# {update.kb or "Windows Update"} - Tanium Deploy Package
 
@@ -226,8 +234,8 @@ class MetadataGenerator:
 
 ## Package Contents
 
-- `{update_file_name}` - Update package file
-- `{install_script}` - Install wrapper script
+{required}- `{update_file_name}` - Update package file
+{alternatives}- `{install_script}` - Install wrapper script
 - `{remove_script}` - Remove wrapper script
 - `{metadata_file}` - Tanium Deploy metadata
 - `README.md` - This file

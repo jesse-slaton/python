@@ -12,13 +12,15 @@ from uuid import uuid4
 import requests
 from bs4 import BeautifulSoup
 
-from .models import CatalogFile, WindowsUpdate
+from .models import CatalogFile, PackageFiles, WindowsUpdate
 
 # Cells in a result row: icon, title, products, classification, date, version,
 # size and the Download button. Shorter rows are headers or notices.
 MIN_RESULT_CELLS = 8
 # One field of a file in the download dialog's script.
 FILE_FIELD = re.compile(r"\.files\[(\d+)\]\.(url|digest|sha256) = '([^']*)'")
+# An update package that names its KB. Its name is used in paths and scripts as it is.
+UPDATE_FILE_NAME = re.compile(r"[a-z0-9._-]*kb[0-9]+[a-z0-9._-]*\.msu")
 # The two services the catalog serves files from. Plain HTTP is fine: every download
 # is compared with the digest from the catalog's page, and that page uses HTTPS.
 DOWNLOAD_LINK = re.compile(
@@ -224,14 +226,30 @@ class UpdateCatalogClient:
         ]
 
     @staticmethod
-    def choose_file(files: list[CatalogFile], kb_number: str | None) -> CatalogFile | None:
-        """Pick the file named after the KB, else the first; None when there are none.
+    def sort_files(files: list[CatalogFile], kb_number: str) -> PackageFiles | None:
+        """Sort an update's files by their role; None when there are none.
 
-        An update can list the updates it depends on first.
+        The catalog lists the updates that an update depends on before the file named
+        after its KB. When no file has that name, the files are the same update for
+        different computers, as .NET Framework updates have.
+
+        Raises:
+            ValueError: If two different files have the same name
         """
-        pattern = rf"kb{kb_number}(?!\d)"
-        named = [f for f in files if kb_number and re.search(pattern, f.name)]
-        return next(iter(named or files), None)
+        files = list(dict.fromkeys(files))
+        if not files:
+            return None
+        if len({file.name for file in files}) < len(files):
+            raise ValueError("The catalog lists different files with the same name")
+
+        named = [f for f in files if re.search(rf"kb{kb_number}(?!\d)", f.name)]
+        main = (named or files)[0]
+        before = files[: files.index(main)] if named else []
+        updates = [f for f in files if f != main and UPDATE_FILE_NAME.fullmatch(f.name)]
+        required = [f for f in updates if f in before]
+        alternatives = [] if named or not UPDATE_FILE_NAME.fullmatch(main.name) else updates
+        used = [main, *required, *alternatives]
+        return PackageFiles(main, required, alternatives, [f for f in files if f not in used])
 
     def _open_download(self, url: str) -> requests.Response:
         """Request a file, following redirects only to the services in DOWNLOAD_LINK.

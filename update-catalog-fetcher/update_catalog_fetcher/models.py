@@ -1,7 +1,7 @@
 """Data models for Windows updates."""
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from urllib.parse import unquote, urlsplit
 
@@ -48,6 +48,16 @@ class CatalogFile:
         raise ValueError(f"The catalog gives no digest for {self.url}")
 
 
+@dataclass(frozen=True)
+class PackageFiles:
+    """The catalog's files for one update, by their role in the package."""
+
+    main: CatalogFile
+    required: list[CatalogFile]
+    alternatives: list[CatalogFile]
+    unknown: list[CatalogFile]
+
+
 @dataclass
 class WindowsUpdate:
     """Represents a Windows update from the Microsoft Update Catalog."""
@@ -62,6 +72,20 @@ class WindowsUpdate:
     update_id: str
     architecture: str | None
     download_url: str | None = None
+    # Other files in the package: updates to install before this one, and files of this
+    # update for other computers (such as one for each .NET Framework version).
+    required_files: list[str] = field(default_factory=list)
+    alternative_files: list[str] = field(default_factory=list)
+    package_mb: int = 0  # size of all downloaded files; 0 before the download
+    # KB numbers in the file names when each file is for other computers. Windows can
+    # record such an update under its file's KB and not under the title's.
+    file_kb_numbers: list[str] = field(default_factory=list)
+
+    @property
+    def kb_numbers(self) -> list[str]:
+        """Every KB number Windows may record this update under, its own first."""
+        own = [self.kb_number] if self.kb_number else []
+        return list(dict.fromkeys([*own, *self.file_kb_numbers]))
 
     @property
     def kb_number(self) -> str | None:

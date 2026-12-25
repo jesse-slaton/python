@@ -5,6 +5,7 @@ import hashlib
 from collections.abc import Iterator
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 from unittest import mock
 
 import pytest
@@ -40,14 +41,50 @@ def dialog(*files: CatalogFile) -> str:
     )
 
 
+def catalog_files(*names: str) -> list[CatalogFile]:
+    return [CatalogFile(f"{FILES}/{i}/{name}", "c2hhMg==") for i, name in enumerate(names)]
+
+
 @pytest.mark.parametrize(
-    ("kb_number", "file"), [("5066835", REQUESTED), ("506683", PREREQUISITE), (None, PREREQUISITE)]
+    ("names", "roles"),
+    [
+        (["a-kb9.msu"], ("a-kb9.msu", [], [], [])),
+        # What an update depends on is listed before it.
+        (
+            ["b-kb1.msu", "a-kb2.msu", "a-kb9.msu"],
+            ("a-kb9.msu", ["b-kb1.msu", "a-kb2.msu"], [], []),
+        ),
+        (["a-kb9.msu", "a-kb1.msu"], ("a-kb9.msu", [], [], ["a-kb1.msu"])),
+        # KB5034275: one file for each .NET Framework version, none named after the KB.
+        (["kb1-ndp481.msu", "kb2-ndp48.msu"], ("kb1-ndp481.msu", [], ["kb2-ndp48.msu"], [])),
+        (["a-kb91.msu", "a-kb9.msu"], ("a-kb9.msu", ["a-kb91.msu"], [], [])),
+        # Unsafe or unclear names never reach a path or a script.
+        (
+            ["a'kb1.msu", "notes.txt", "a-kb9.msu"],
+            ("a-kb9.msu", [], [], ["a'kb1.msu", "notes.txt"]),
+        ),
+        (["a.cab", "a-kb1.msu"], ("a.cab", [], [], ["a-kb1.msu"])),
+    ],
 )
-def test_the_file_named_after_the_kb_wins(kb_number: str | None, file: CatalogFile) -> None:
+def test_files_are_sorted_by_role(names: list[str], roles: tuple[Any, ...]) -> None:
+    files = UpdateCatalogClient.sort_files(catalog_files(*names), "9")
+    assert files is not None
+    groups = (files.required, files.alternatives, files.unknown)
+    assert (files.main.name, *([f.name for f in group] for group in groups)) == roles
+
+
+def test_repeated_and_conflicting_files() -> None:
+    [file] = catalog_files("a-kb9.msu")
+    files = UpdateCatalogClient.sort_files([file, file], "9")
+    assert files is not None
+    assert files.alternatives == []
+    with pytest.raises(ValueError, match="different files with the same name"):
+        UpdateCatalogClient.sort_files(catalog_files("a-kb9.msu", "a-kb9.msu"), "9")
+
+
+def test_files_are_read_in_order() -> None:
     client = make_client(dialog(PREREQUISITE, REQUESTED))
-    files = client.get_files("abc")
-    assert files == [PREREQUISITE, REQUESTED]
-    assert client.choose_file(files, kb_number) == file
+    assert client.get_files("abc") == [PREREQUISITE, REQUESTED]
 
 
 def test_only_the_file_name_is_matched() -> None:
@@ -56,14 +93,15 @@ def test_only_the_file_name_is_matched() -> None:
         "https://x.test/a-kb12%30.msu",
         "https://x.test/a-KB12.msu",
     ]
-    files = [CatalogFile(url) for url in urls]
-    assert UpdateCatalogClient.choose_file(files, "12") == files[2]
+    files = UpdateCatalogClient.sort_files([CatalogFile(url) for url in urls], "12")
+    assert files is not None
+    assert files.main.url == urls[2]
 
 
 def test_an_update_without_files() -> None:
     client = make_client("no links here")
     assert client.get_files("abc") == []
-    assert client.choose_file([], "1") is None
+    assert client.sort_files([], "1") is None
 
 
 @pytest.mark.parametrize(
