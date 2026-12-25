@@ -119,7 +119,7 @@ def holds(rule: str, **office: str) -> bool:
     return any(all(map(part_holds, group.split(" AND "))) for group in rule.split(" OR "))
 
 
-@pytest.mark.parametrize("channel_value", ["channel", "cdn"])
+@pytest.mark.parametrize("channel_value", ["channel", "cdn", "empty"])
 @pytest.mark.parametrize(
     ("changes", "plain", "switching"),
     [
@@ -145,6 +145,8 @@ def test_the_rules_offer_what_the_scripts_can_do(
     switching: tuple[bool, ...],
 ) -> None:
     office = {"product": f"{SUITE},Project", "version": VERSION, "platform": "x64", **changes}
+    if channel_value == "empty":
+        office["channel"], channel_value = "", "cdn"
     office[channel_value] = f"http://officecdn.microsoft.com/pr/{office.pop('id', CHANNEL)}"
     for switch, expected in ((False, plain), (True, switching)):
         options = PackageOptions(switch_channel=switch)

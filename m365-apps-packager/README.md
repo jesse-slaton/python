@@ -98,8 +98,9 @@ these for detection, and says not to use `VersionToReport`. The architecture com
 ## Good to Know
 
 - **No downgrade.** The scripts do nothing when the same or a newer version is installed,
-  also when it is on another channel, unless you use `--switch-channel`. They look again
-  after the download.
+  whatever its channel. With `--switch-channel`, the same version on another channel is
+  moved, and a newer version there makes the script fail. They look again after the
+  download.
 - **Channels change only with `--switch-channel`.** Without it, the scripts and the update
   rule leave an Office on another channel alone. With it, the script succeeds only when
   Office is on the new channel in the end. It fails when Office is newer than the package,

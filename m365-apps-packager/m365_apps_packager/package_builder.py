@@ -111,10 +111,13 @@ def _generate_rules(file_list: FileList, options: PackageOptions) -> dict[str, s
         return data(_VERSION, test, file_list.version)
 
     def channel(test: str) -> list[list[str]]:
-        # Like the scripts: without an UpdateChannel, the address of the installation counts
+        # Like the scripts: without an UpdateChannel, or with an empty one, the address of
+        # the installation counts. A channel is an address too, so it has a slash.
         missing = f'Registry Path "{_CHANNEL}" does not exist'
-        channel_id = file_list.channel_id
-        return [[data(_CHANNEL, test, channel_id)], [missing, data(_CDN, test, channel_id)]]
+        empty = data(_CHANNEL, "does not contain", "/")
+        address = data(_CDN, test, file_list.channel_id)
+        given = [data(_CHANNEL, "contains", "/"), data(_CHANNEL, test, file_list.channel_id)]
+        return [given, [missing, address], [empty, address]]
 
     # setup.exe cannot change the architecture
     platform = data(_PLATFORM, "is equal to", file_list.architecture)
@@ -179,6 +182,10 @@ def generate_readme(
     file_list: FileList, options: PackageOptions, metadata: TaniumDeployMetadata, setup_sha256: str
 ) -> str:
     """Generate the README of the package."""
+    refused = " or channel."
+    if options.switch_channel:
+        refused = """. With `--switch-channel`, this
+   version on another channel is moved, and a newer one there makes the script fail."""
     other_channel = (
         "is moved to this one, unless it is newer" if options.switch_channel else "is left alone"
     )
@@ -214,7 +221,7 @@ these values are.
 ## What Happens on the Computer
 
 1. The script stops when this version or a newer one is installed, and fails when the
-   installed Office has another architecture{"" if options.switch_channel else " or channel"}.
+   installed Office has another architecture{refused}
 2. It downloads the files in `{FILE_LIST_FILE}` from `officecdn.microsoft.com` to
    `%ProgramFiles%\\M365AppsStage`. A second run continues with the files that are there.
 3. It checks each file, and runs `setup.exe` only when all are good.
