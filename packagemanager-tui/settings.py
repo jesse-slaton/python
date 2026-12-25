@@ -1,4 +1,4 @@
-"""The settings file: which package sources are on, as TOML in the user's configuration folder."""
+"""The settings file: the package sources and the theme, as TOML in the user's configuration folder."""
 
 import contextlib
 import json
@@ -10,6 +10,7 @@ import tomllib
 from collections.abc import Mapping
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from typing import Any
 
 from package_manager import PackageSource
 
@@ -19,6 +20,8 @@ BOM = "\ufeff"  # Windows editors can put it in front, which TOML does not allow
 # A value on one line whose end is certain: a string without quotes or escapes in it, a list
 # of plain values, or one plain value such as true or 12.
 VALUE = r"""(?:"[^"\\]*"|'[^']*'|\[[^][{}"'#]*\]|[^][{}"'#\s]+)"""
+# The themes by their name in the file, with Textual's own names.
+THEMES = {"dark": "textual-dark", "light": "textual-light"}
 
 
 class SettingsError(Exception):
@@ -34,6 +37,24 @@ def settings_path() -> Path:
     return Path(folder) / "packagemanager-tui" / "settings.toml"
 
 
+def _read_table(path: Path, table: str) -> dict[str, Any]:
+    """Return a table of the file; an empty one when the file or the table is missing.
+
+    Raises:
+        SettingsError: If the file is there but cannot be read or understood
+    """
+    try:
+        # Windows editors can put a byte order mark in front, which TOML does not allow.
+        values = tomllib.loads(path.read_text(encoding="utf-8-sig")).get(table, {})
+    except FileNotFoundError:
+        return {}
+    except (OSError, RecursionError, ValueError) as e:  # RecursionError: nested too deeply
+        raise SettingsError(f"cannot read {path}: {e}") from e
+    if not isinstance(values, dict):
+        raise SettingsError(f"cannot use {path}: {table} must be a table")
+    return values
+
+
 def load_sources(path: Path) -> set[PackageSource]:
     """Read which sources are on.
 
@@ -46,14 +67,7 @@ def load_sources(path: Path) -> set[PackageSource]:
     Raises:
         SettingsError: If the file is there but cannot be read or understood
     """
-    try:
-        sources = tomllib.loads(path.read_text(encoding="utf-8-sig")).get("sources", {})
-    except FileNotFoundError:
-        return set(PackageSource)
-    except (OSError, RecursionError, ValueError) as e:  # RecursionError: nested too deeply
-        raise SettingsError(f"cannot read {path}: {e}") from e
-    if not isinstance(sources, dict):
-        raise SettingsError(f"cannot use {path}: sources must be a table")
+    sources = _read_table(path, "sources")
     for key in KEYS.values():
         if not isinstance(sources.get(key, True), bool):
             raise SettingsError(f"cannot use {path}: {key} must be true or false")
@@ -72,6 +86,37 @@ def save_sources(path: Path, changes: Mapping[PackageSource, bool]) -> None:
         SettingsError: If the file cannot be changed
     """
     _change(path, "sources", {KEYS[source]: on for source, on in changes.items()})
+
+
+def load_theme(path: Path) -> str:
+    """Read the theme.
+
+    Args:
+        path: The settings file
+
+    Returns:
+        "dark" or "light"; dark when the file does not mention it
+
+    Raises:
+        SettingsError: If the file is there but cannot be read or understood
+    """
+    theme = _read_table(path, "display").get("theme", "dark")
+    if theme not in ("dark", "light"):
+        raise SettingsError(f'cannot use {path}: theme must be "dark" or "light"')
+    return str(theme)
+
+
+def save_theme(path: Path, theme: str) -> None:
+    """Save the theme.
+
+    Args:
+        path: The settings file; it and its folder are created when needed
+        theme: "dark" or "light"
+
+    Raises:
+        SettingsError: If the file cannot be changed
+    """
+    _change(path, "display", {"theme": theme})
 
 
 def _change(path: Path, table: str, values: dict[str, bool | str]) -> None:
