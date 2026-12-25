@@ -15,6 +15,10 @@ from package_manager import PackageSource
 
 # The name of each source in the file.
 KEYS = {PackageSource.WINGET: "winget", PackageSource.PSGALLERY: "powershell_gallery"}
+BOM = "\ufeff"  # Windows editors can put it in front, which TOML does not allow
+# A value on one line whose end is certain: a string without quotes or escapes in it, a list
+# of plain values, or one plain value such as true or 12.
+VALUE = r"""(?:"[^"\\]*"|'[^']*'|\[[^][{}"'#]*\]|[^][{}"'#\s]+)"""
 
 
 class SettingsError(Exception):
@@ -43,11 +47,10 @@ def load_sources(path: Path) -> set[PackageSource]:
         SettingsError: If the file is there but cannot be read or understood
     """
     try:
-        # Windows editors can put a byte order mark in front, which TOML does not allow.
         sources = tomllib.loads(path.read_text(encoding="utf-8-sig")).get("sources", {})
     except FileNotFoundError:
         return set(PackageSource)
-    except (OSError, ValueError) as e:
+    except (OSError, RecursionError, ValueError) as e:  # RecursionError: nested too deeply
         raise SettingsError(f"cannot read {path}: {e}") from e
     if not isinstance(sources, dict):
         raise SettingsError(f"cannot use {path}: sources must be a table")
@@ -74,15 +77,19 @@ def _change(path: Path, table: str, values: dict[str, bool | str]) -> None:
     """Change values in the file in one step, and leave everything else in it as it is.
 
     Raises:
-        SettingsError: If the file cannot be read or written, or is laid out in a way that
-            this does not know; then it stays as it is
+        SettingsError: If the file cannot be read or written, somebody else changed it
+            meanwhile, or it is laid out in a way that this does not know; then it stays
+            as it is
     """
     try:
         target = path.resolve()  # a link stays a link to the file with the new values
-        try:
-            text = target.read_text(encoding="utf-8-sig")
-        except FileNotFoundError:
-            text = "# Settings of packagemanager-tui.\n"
+        before = None
+        text = "# Settings of packagemanager-tui.\n"
+        with contextlib.suppress(FileNotFoundError):
+            before = target.read_bytes()
+            text = before.decode()
+        mark = BOM if text.startswith(BOM) else ""
+        text = text.removeprefix(BOM)
         wanted = tomllib.loads(text)
         if not isinstance(wanted.setdefault(table, {}), dict):
             raise ValueError(f"{table} is not a table")
@@ -92,14 +99,16 @@ def _change(path: Path, table: str, values: dict[str, bool | str]) -> None:
         if tomllib.loads(text) != wanted:
             raise ValueError("unknown layout")
         target.parent.mkdir(parents=True, exist_ok=True)
-        with NamedTemporaryFile(
-            "w", encoding="utf-8", dir=target.parent, prefix="settings-", delete=False
-        ) as file:
+        with NamedTemporaryFile(dir=target.parent, prefix="settings-", delete=False) as file:
             new = Path(file.name)
         try:
-            new.write_text(text, encoding="utf-8")
-            if target.exists():
+            new.write_bytes((mark + text).encode())
+            if before is not None:
+                if hasattr(os, "chown"):
+                    os.chown(new, target.stat().st_uid, target.stat().st_gid)
                 shutil.copymode(target, new)
+                if target.read_bytes() != before:
+                    raise ValueError("it was changed meanwhile")
             new.replace(target)
         finally:
             with contextlib.suppress(OSError):
@@ -109,20 +118,26 @@ def _change(path: Path, table: str, values: dict[str, bool | str]) -> None:
 
 
 def _set_line(text: str, table: str, key: str, value: str) -> str:
-    """Set a key of a table in TOML text, by its line; a comment behind it stays."""
-    lines = text.splitlines()
+    """Set a key of a table in TOML text, by its line. Everything else stays as it is."""
+    # Only at \n: splitlines() would also split at characters that can be in a comment.
+    lines = text.split("\n")
+    end_of_line = "\r" if lines[0].endswith("\r") else ""
+    entry = f"{key} = {value}{end_of_line}"
     headers = [i for i, line in enumerate(lines) if line.lstrip().startswith("[")]
     start = next((i for i in headers if re.match(rf"\s*\[\s*{table}\s*\]", lines[i])), None)
     if start is None:
-        return "\n".join([*lines, "", f"[{table}]", f"{key} = {value}", ""])
+        if lines[-1]:
+            lines[-1] += end_of_line
+            lines.append("")
+        return "\n".join([*lines[:-1], end_of_line, f"[{table}]{end_of_line}", entry, ""])
     end = next((i for i in headers if i > start), len(lines))
     for i in range(start + 1, end):
         if re.match(rf"\s*{key}\s*=", lines[i]):
-            # A value that this does not know, a list for example, goes with its line.
-            known = r"=\s*(true|false|\"[^\"]*\")"
-            line, found = re.subn(known, f"= {value}", lines[i], count=1)
-            lines[i] = line if found else f"{key} = {value}"
+            parts = re.fullmatch(rf"(\s*{key}\s*=\s*){VALUE}(\s*(?:#.*)?)", lines[i])
+            if parts is None:
+                raise ValueError(f"unknown layout of {key}")
+            lines[i] = f"{parts[1]}{value}{parts[2]}"
             break
     else:
-        lines.insert(start + 1, f"{key} = {value}")
-    return "\n".join([*lines, ""])
+        lines.insert(start + 1, entry)
+    return "\n".join(lines)
