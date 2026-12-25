@@ -159,6 +159,18 @@ def test_what_an_installer_inherits_also_when_it_is_empty() -> None:
     )
 
 
+@pytest.mark.parametrize("space", ["  ", "\u00a0", "\u3000"])
+def test_every_kind_of_space_counts(space: str) -> None:
+    installer = parse_one(
+        InstallerType="zip",
+        NestedInstallerType="exe",
+        NestedInstallerFiles=[{"RelativeFilePath": f" a{space}b/setup.exe"}],
+        InstallerSwitches={"Silent": f'/DIR="C:\\a{space}b"'},
+    )
+    assert installer.nested_file == f" a{space}b\\setup.exe"
+    assert installer.arguments == f'/DIR="C:\\a{space}b"'
+
+
 def test_spaces_count_in_paths_and_switches() -> None:
     installer = parse_one(
         InstallerType="zip",
@@ -267,7 +279,11 @@ def test_an_installer_in_a_zip() -> None:
 
 
 @pytest.mark.parametrize(
-    "paths", [[r"..\x.msi"], [r"a\..\..\x"], [r"C:\x"], ["C:x"], ["/x"], [r"\x"], [""], ["a", "b"]]
+    "paths",
+    [
+        *([r"..\x.msi"], [r"a\..\..\x"], [r"a\.. \x"], [r"C:\x"], ["C:x"], ["/x"], [r"\x"]),
+        *([""], [" "], ["a", "b"]),
+    ],
 )
 def test_a_zip_path_stays_in_the_zip(paths: list[str]) -> None:
     files = [{"RelativeFilePath": path} for path in paths]
@@ -289,6 +305,14 @@ def test_a_zip_path_stays_in_the_zip(paths: list[str]) -> None:
         ({"PackageName": "App\u202eppA"}, "control characters"),
         ({"InstallerSwitches": {"Custom": "a\0b"}}, "control characters"),
         ({"InstallerSwitches": ["x"]}, "not as expected"),
+        (
+            {
+                "InstallerType": "zip",
+                "NestedInstallerType": "msi",
+                "NestedInstallerFiles": [{"RelativeFilePath": "a\nb.msi"}],
+            },
+            "control characters",
+        ),
         ({"PackageName": ["App"]}, "list instead of text"),
         ({"License": {"a": "b"}}, "dict instead of text"),
         ({"UnsupportedOSArchitectures": "x64"}, "str instead of a list"),

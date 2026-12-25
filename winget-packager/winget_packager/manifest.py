@@ -10,6 +10,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import PureWindowsPath
 from typing import TYPE_CHECKING, Any
+from unicodedata import category
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -113,17 +114,27 @@ class Package:
     icon_sha256: str = ""
 
 
-def _text(value: Any, spaces: bool = False) -> str:
-    """Return a manifest value as one line of text without control characters.
-
-    Several spaces become one, unless ``spaces`` says that they count, as in a path.
-    """
+def _printable(value: Any) -> str:
+    """Return a manifest value as it is, when it is text without control characters."""
     if isinstance(value, dict | list):
         raise ValueError(f"The manifest has {type(value).__name__} instead of text")
-    text = re.sub(r"[^\S ]+" if spaces else r"\s+", " ", str(value or "")).strip()
-    if not text.isprintable():
+    text = str(value or "")
+    # Python does not count the other kinds of space as printable
+    if any(not char.isprintable() and category(char) != "Zs" for char in text):
         raise ValueError(f"The manifest has control characters in {text!r}")
     return text
+
+
+def _text(value: Any) -> str:
+    """Return a manifest value to show, as one line in which any white space is one space."""
+    return _printable(" ".join(value.split()) if isinstance(value, str) else value)
+
+
+def _switch(value: Any) -> str:
+    """Return a switch as one line. Spaces count in it, as in a path."""
+    if isinstance(value, str):
+        value = re.sub(r"[\t\r\n]+", " ", value).strip(" ")
+    return _printable(value)
 
 
 def _pattern(value: Any, pattern: re.Pattern[str], what: str) -> str:
@@ -179,9 +190,13 @@ def _inherit(manifest: dict[str, Any], entry: dict[str, Any]) -> dict[str, Any]:
 def _nested_file(fields: dict[str, Any]) -> str:
     """Return the path of the one installer in a ZIP file."""
     files = _list(fields.get("NestedInstallerFiles"))
-    path = _text(files[0]["RelativeFilePath"], spaces=True) if len(files) == 1 else ""
+    path = _printable(files[0]["RelativeFilePath"]) if len(files) == 1 else ""
     parts = PureWindowsPath(path).parts
-    if not parts or ".." in parts or ":" in path or path.startswith(("\\", "/")):
+    if (
+        not all(part.strip(" .") for part in parts or [""])
+        or ":" in path
+        or path.startswith(("\\", "/"))
+    ):
         raise ValueError(f"The manifest has an unexpected file in a ZIP file: {path!r}")
     return str(PureWindowsPath(path))
 
@@ -219,7 +234,7 @@ def _parse_installer(fields: dict[str, Any]) -> Installer:
         kind = _text(fields.get("NestedInstallerType")).lower()
 
     switches = _DEFAULT_SWITCHES.get(kind, {}) | {
-        name: _text(value, spaces=True) for name, value in fields["InstallerSwitches"].items()
+        name: _switch(value) for name, value in fields["InstallerSwitches"].items()
     }
     modes = _list(fields.get("InstallModes"))
     order = ["Silent", "SilentWithProgress"]
