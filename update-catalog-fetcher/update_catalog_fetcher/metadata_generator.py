@@ -223,11 +223,11 @@ remove script has nothing to do. The scan's result is in `%windir%\\debug\\mrt.l
 
 """
         elif update_file_name.endswith(".exe"):
-            notes = """## Check the Installer's Switches
+            notes = f"""## Check the Installer's Switches
 
 This update is an `.exe` file, and those do not share their switches. By
-default the install script uses `/quiet /norestart`. Test it on one computer before you
-deploy it.
+default the install script uses `/quiet /norestart`. Check in `{install_script}`
+that this installer knows the switches, then test it on one computer before you deploy it.
 
 """
         required = "".join(

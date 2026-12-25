@@ -227,7 +227,10 @@ def test_an_exe_update_asks_to_check_its_switches(session, monkeypatch, tmp_path
     assert "do not share their switches" in capsys.readouterr().out
     readme = (tmp_path / "KB5034441" / "README.md").read_text(encoding="utf-8")
     assert "## Check the Installer's Switches" in readme
-    assert "By\ndefault the install script uses `/quiet /norestart`" in readme
+    assert (
+        "By\ndefault the install script uses `/quiet /norestart`. Check in `Install-KB5034441.ps1`"
+        in readme
+    )
 
 
 def test_the_removal_tool_has_no_install_check(session, monkeypatch, tmp_path, capsys):
