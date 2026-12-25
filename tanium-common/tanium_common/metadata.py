@@ -29,10 +29,15 @@ class TaniumDeployMetadata:
     install_requirements: str | None = None
     update_detection: str | None = None
     install_verification: str | None = None
+    # Only for packages that have an update operation
+    update_command: str | None = None
+    update_timeout: int | None = None
+    update_success_codes: list[int] | None = None
+    timeout_unit: str | None = None
 
     def to_dict(self) -> dict:
         """Convert to dictionary format for JSON export."""
-        return {
+        result = {
             "vendor": self.vendor,
             "productName": self.product_name,
             "productVersion": self.product_version,
@@ -62,6 +67,15 @@ class TaniumDeployMetadata:
             "updateDetection": self.update_detection,
             "installVerification": self.install_verification,
         }
+        if self.update_command:
+            result["updateOperation"] = {
+                "command": self.update_command,
+                "timeout": self.update_timeout,
+                "successCodes": self.update_success_codes,
+            }
+        if self.timeout_unit:
+            result["timeoutUnit"] = self.timeout_unit
+        return result
 
 
 def save_metadata(metadata: TaniumDeployMetadata, output_path: Path) -> Path:

@@ -56,6 +56,11 @@ class FileList:
     files: tuple[OfficeFile, ...]
 
     @property
+    def channel_id(self) -> str:
+        """The channel's ID, which Office keeps in the registry as part of an address."""
+        return self.files[0].url.split("/pr/")[1].split("/")[0]
+
+    @property
     def total_size(self) -> int:
         """The size of all files in bytes."""
         return sum(file.size for file in self.files)

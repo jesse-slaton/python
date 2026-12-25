@@ -7,9 +7,10 @@ version. It is the first part of a tool that builds Tanium Deploy packages.
 
 ```bash
 cd python/m365-apps-packager
-pip install -e .
+pip install ../tanium-common -e .
 ```
 
+The code shared with other tools is not on PyPI, so name both in one command.
 `python -m m365_apps_packager.cli` in a checkout needs this installation too.
 
 ## Usage
