@@ -55,6 +55,49 @@ def run(call: Awaitable[Any]) -> Any:
     return asyncio.run(scenario())
 
 
+def test_a_name_is_a_variable_and_never_part_of_the_script(powershell: PowerShell) -> None:
+    run(PowerShellGallery.install("Pester", "6.3.0"))
+    run(PowerShellGallery.install("posh-git", "1.0.0-beta4"))
+    run(PowerShellGallery.uninstall("Pester", "6.3.0", "AllUsers"))
+    (first, second, third) = powershell.calls
+    assert first[0] == "/bin/pwsh"
+    assert first[1][:-1] == ["-NoProfile", "-NonInteractive", "-Command"]
+    assert first[1] == second[1]
+    assert first[2] == {"PMTUI_NAME": "Pester", "PMTUI_VERSION": "6.3.0"}
+    assert second[2] == {"PMTUI_NAME": "posh-git", "PMTUI_VERSION": "1.0.0-beta4"}
+    assert third[2] == first[2] | {"PMTUI_SCOPE": "AllUsers"}
+    for script in (first[1][-1], third[1][-1]):
+        assert '"' not in script  # it would need escaping on the Windows command line
+        assert "Pester" not in script
+
+
+@pytest.mark.parametrize(
+    ("name", "version"),
+    [
+        ("*", "1.0"),
+        ("Pester*", "1.0"),
+        ("a b", "1.0"),
+        ("x'; Remove-Item y; '", "1.0"),
+        ("-Force", "1.0"),
+        ("", "1.0"),
+        ("Pester", ""),
+        ("Pester", "*"),
+        ("Pester", "[1.0, 2.0]"),
+        ("Pester\n", "1.0"),
+    ],
+)
+def test_only_one_exact_module_is_accepted(powershell: PowerShell, name: str, version: str) -> None:
+    for call in (
+        PowerShellGallery.install(name, version),
+        PowerShellGallery.uninstall(name, version, "CurrentUser"),
+    ):
+        with pytest.raises(GalleryError, match="not a module name and version"):
+            run(call)
+    with pytest.raises(GalleryError, match="not a scope"):
+        run(PowerShellGallery.uninstall("Pester", "1.0", ""))
+    assert powershell.calls == []
+
+
 def test_search_puts_the_best_names_first(powershell: PowerShell) -> None:
     names = ["lazy-git", "GitZ", "Git", "GitA"]
     noise = ["noise", "{ not JSON }", '{"kind":"other"}', "[1]", "{}"]
@@ -146,7 +189,7 @@ def test_one_name_that_fails_leaves_the_other_updates(powershell: PowerShell) ->
     assert [p.id for p in caught.value.packages] == ["Tool"]
 
 
-def test_a_listing_does_not_wait_forever(
+def test_a_listing_ends_but_an_installation_takes_its_time(
     powershell: PowerShell, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     async def slow(*_: Any) -> tuple[str, str, int]:
@@ -162,6 +205,8 @@ def test_a_listing_does_not_wait_forever(
     ):
         with pytest.raises(GalleryError, match=r"^no answer within 0 seconds$"):
             run(listing)
+    assert run(PowerShellGallery.install("Tool", "1.0"))
+    assert run(PowerShellGallery.uninstall("Tool", "1.0", "CurrentUser"))
 
 
 def test_powershell_is_not_taken_from_the_current_folder(
@@ -222,6 +267,15 @@ function Get-InstalledPSResource {
     foreach ($one in 'Tool', 'Absent', 'Bad') { New-Module $one ([version]'1.0.0') | Add-Member Prerelease rc1 -PassThru }
     New-Module Other ([version]'1.0.0') '' Private
 }
+function Install-PSResource {
+    [CmdletBinding()] param($Name, $Version, $Repository, $Scope, [switch]$TrustRepository)
+    Write-Call $PSBoundParameters
+}
+function Uninstall-PSResource {
+    [CmdletBinding()] param($Name, $Version, $Scope)
+    Write-Call $PSBoundParameters
+    if ($Version -eq '6.6') { Write-Warning 'Cannot uninstall it' }
+}
 function Find-Module {
     [CmdletBinding()] param([string[]]$Name, $Repository, $RequiredVersion, [switch]$IncludeDependencies)
     $PSBoundParameters.Tls = [bool]([int][Net.ServicePointManager]::SecurityProtocol -band 3072)
@@ -245,6 +299,20 @@ function Get-InstalledModule {
     if ($RequiredVersion -eq '6.6') { Write-Error 'Not installed after all'; return }
     if ($AllVersions) { New-Module $Name '1.0.0-rc1' '/home/me/Modules' }
     New-Module Tool '1.0.0' ($env:ProgramFiles + '/WindowsPowerShell/Modules')
+}
+function Install-Module {
+    [CmdletBinding()] param($Name, $RequiredVersion, $Repository, $Scope, [switch]$Force)
+    Write-Call $PSBoundParameters
+}
+function Uninstall-Module {
+    [CmdletBinding()] param($Name, $RequiredVersion, [switch]$Force, [switch]$AllowPrerelease)
+    Write-Call $PSBoundParameters
+}
+"""
+OLD_UNINSTALL = r"""
+function Uninstall-Module {
+    [CmdletBinding()] param($Name, $RequiredVersion, [switch]$Force)
+    Write-Call $PSBoundParameters
 }
 """
 
@@ -362,6 +430,55 @@ def test_a_name_without_any_answer_is_a_problem(real: RealPowerShell) -> None:
     (message, updates), _ = real.run(PowerShellGallery.get_updates(), stubs, SILENT="1", **FALLBACK)
     assert message == "Unable to reach the gallery"
     assert brief(updates) == [("Tool", "2.0.0", "CurrentUser")]
+
+
+def test_installing_with_the_real_script(real: RealPowerShell) -> None:
+    done, calls = real.run(PowerShellGallery.install("Tool", "2.0"))
+    assert done is True
+    assert calls == [
+        ("Install-PSResource", "Stop", "Tool", "PSGallery", "CurrentUser", "True", "2.0"),
+        ("Get-InstalledPSResource", "Stop", "Tool", "CurrentUser", "2.0"),
+    ]
+    done, calls = real.run(PowerShellGallery.install("Tool", "2.0"), **FALLBACK)
+    assert done is True
+    assert calls == [
+        ("Find-Module", "Stop", "True", "Tool", "PSGallery", "2.0", "True"),
+        ("Install-Module", "Stop", "True", "Tool", "PSGallery", "2.0", "CurrentUser"),
+        ("Get-InstalledModule", "Stop", "Tool", "2.0"),
+    ]
+    for variables in ({}, FALLBACK):
+        failed, _ = real.run(PowerShellGallery.install("Tool", "6.6"), **variables)
+        assert failed == ("Not installed after all", [])
+
+
+def test_a_license_is_never_accepted_silently(real: RealPowerShell) -> None:
+    refused, calls = real.run(PowerShellGallery.install("Licensed", "2.0"), **FALLBACK)
+    assert refused[0] == "the license of Needed must be accepted: install it with PowerShell"
+    assert [call[0] for call in calls] == ["Find-Module"]
+
+
+def test_uninstalling_with_the_real_script(real: RealPowerShell) -> None:
+    def uninstall(version: str, scope: str, stubs: str = "", **variables: str) -> Any:
+        return real.run(PowerShellGallery.uninstall("Tool", version, scope), stubs, **variables)
+
+    done, calls = uninstall("1.0", "AllUsers")
+    assert done is True
+    assert calls == [("Uninstall-PSResource", "Stop", "Tool", "AllUsers", "1.0", "warnings")]
+    assert uninstall("6.6", "CurrentUser")[0] == ("Cannot uninstall it", [])
+
+    done, calls = uninstall("1.0", "AllUsers", **FALLBACK)
+    assert done is True
+    assert calls[-1] == ("Uninstall-Module", "Stop", "True", "Tool", "1.0")
+    # A prerelease needs a parameter, which the oldest PowerShellGet does not have.
+    done, calls = uninstall("1.0-rc1", "AllUsers", **FALLBACK)
+    assert done is True
+    assert calls[-1] == ("Uninstall-Module", "True", "Stop", "True", "Tool", "1.0-rc1")
+    done, calls = uninstall("1.0-rc1", "AllUsers", OLD_UNINSTALL, **FALLBACK)
+    assert calls[-1] == ("Uninstall-Module", "Stop", "True", "Tool", "1.0-rc1")
+    # The copy it would remove is the one for all users.
+    refused, calls = uninstall("1.0", "CurrentUser", **FALLBACK)
+    assert refused[0] == "PowerShellGet would remove the copy of another scope"
+    assert [call[0] for call in calls] == ["Get-InstalledModule"]
 
 
 def test_only_a_missing_execution_policy_is_changed(real: RealPowerShell) -> None:
