@@ -102,7 +102,7 @@ The catalog lists several files for some updates. The package holds all of them:
   update under the KB in the file's name, so the install check and the remove script
   look for all of the KBs.
 
-The remove script removes only the requested update. Any other file is left out,
+The remove script removes only the requested update, under every KB that is installed. Any other file is left out,
 with a warning. Copy the package to the computer before you install it: on some
 versions of Windows 11 24H2, `wusa.exe` fails on a network share that holds more
 than one `.msu` file.

@@ -244,7 +244,7 @@ def test_only_the_last_file_may_restart(tmp_path: Path) -> None:
     [
         ("KB5034441", "", "wusa.exe /uninstall /kb:5034441 /quiet /norestart"),
         ("KB22", "", "wusa.exe /uninstall /kb:22 /quiet /norestart"),
-        ("", "Package_for_KB22~1", "/PackageName:Package_for_KB22~1 /Quiet /NoRestart"),
+        ("", "Package_for_KB22~1", "/PackageName:Package_for_KB22~1 /quiet /norestart"),
         ("", "Package_for_KB222~1", None),
     ],
 )
@@ -269,6 +269,44 @@ def test_the_remove_script_finds_the_recorded_kb(
     calls = log.read_text().splitlines()
     assert len(calls) == (0 if call is None else 1)
     assert call is None or calls[0].endswith(call)
+
+
+@needs_powershell
+@pytest.mark.parametrize(
+    ("second_exit", "script_exit", "message"),
+    [
+        (0, 0, "A restart is required"),
+        (2359303, 0, "A restart is required"),
+        (5, 1, "Removal failed with exit code: 5"),
+    ],
+)
+def test_every_recorded_kb_is_removed(
+    tmp_path: Path, second_exit: int, script_exit: int, message: str
+) -> None:
+    """Such as updates for .NET Framework 3.5 and 4.8 on one computer."""
+    update = make_update()
+    update.file_kb_numbers = ["11", "22"]
+    log = tmp_path / "calls.txt"
+    stubs = (
+        "function Get-HotFix { param($Id) if ($Id -eq 'KB11') { $Id } }; "
+        "function dism { $global:LASTEXITCODE = 0; "
+        "'Package Identity : Package_for_KB11~1'; 'Package Identity : Package_for_KB22~1'; "
+        "'Package Identity : Package_1_for_KB22~1' }; "
+        "function Start-Process { param($FilePath, $ArgumentList, [switch]$Wait, "
+        "[switch]$PassThru, [switch]$NoNewWindow) "
+        f"Add-Content -LiteralPath '{log}' \"$FilePath $ArgumentList\"; "
+        "[pscustomobject]@{ ExitCode = if ($FilePath -eq 'wusa.exe') { 3010 } "
+        f"else {{ {second_exit} }} }} }}"
+    )
+    script = PowerShellScriptGenerator.generate_remove_script(update, no_restart=False)
+    result = run_with_stubs(script, tmp_path / "remove.ps1", stubs)
+    assert result.returncode == script_exit, result.stdout + result.stderr
+    assert message in result.stdout + result.stderr
+    # Only the last removal may restart the computer, or the others would be skipped
+    assert log.read_text().splitlines() == [
+        "wusa.exe /uninstall /kb:11 /quiet /norestart",
+        "dism.exe /Online /Remove-Package /PackageName:Package_for_KB22~1 /quiet",
+    ]
 
 
 @needs_powershell

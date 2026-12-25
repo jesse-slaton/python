@@ -209,7 +209,7 @@ catch {{
             validate_kb(update.kb)
         kb_numbers = [validate_kb(number) for number in update.kb_numbers] or ["UNKNOWN"]
 
-        script = f"""<#
+        return f"""<#
 .SYNOPSIS
     Remove {update.kb or "Windows Update"} via Tanium Deploy
 
@@ -232,124 +232,85 @@ $ErrorActionPreference = 'Stop'
 
 {_log_setup(f"Remove-{update.kb or 'Update'}")}
 
+$RestartNeeded = $false
+
 try {{
     Write-Host "Removing {update.kb or "update"}..."
 
-    # Windows records the update under one of these
+    # Windows records the update under one of these. A computer can have several, such as
+    # the updates for .NET Framework 3.5 and 4.8.
     $KBNumbers = @({", ".join(map(_literal, kb_numbers))})
 
-    # Method 1: Try Get-HotFix (works for some updates)
-    $HotFix = $null
+    # Find everything first: only the last removal may restart the computer
+    $Removals = @()
+    $Packages = $null
     foreach ($KBNumber in $KBNumbers) {{
         Write-Host "Searching for installed update KB$KBNumber..."
-        $HotFix = Get-HotFix -Id "KB$KBNumber" -ErrorAction SilentlyContinue
-        if ($HotFix) {{ break }}
+
+        # Method 1: Get-HotFix knows some updates, and wusa removes those
+        if (Get-HotFix -Id "KB$KBNumber" -ErrorAction SilentlyContinue) {{
+            Write-Host "Found update via Get-HotFix"
+            $Arguments = @('/uninstall', "/kb:$KBNumber")
+            $Removals += @{{ FilePath = 'wusa.exe'; ArgumentList = $Arguments }}
+            continue
+        }}
+
+        # Method 2: the package name in DISM's list
+        if ($null -eq $Packages) {{
+            $DismOutput = dism /online /get-packages
+            if ($LASTEXITCODE -ne 0) {{
+                throw "DISM could not list the installed packages: exit code $LASTEXITCODE"
+            }}
+            $Packages = @($DismOutput | Select-String "Package Identity" | ForEach-Object {{
+                $_.ToString().Replace("Package Identity : ", "").Trim()
+            }})
+        }}
+
+        # The package for this KB, and not for a longer number
+        $TargetPackage = $Packages | Where-Object {{ $_ -match "KB$KBNumber(?![0-9])" }} | Select-Object -First 1
+        if ($TargetPackage) {{
+            Write-Host "Found package: $TargetPackage"
+            $Arguments = @('/Online', '/Remove-Package', "/PackageName:$TargetPackage")
+            $Removals += @{{ FilePath = 'dism.exe'; ArgumentList = $Arguments }}
+        }}
     }}
 
-    if ($HotFix) {{
-        Write-Host "Found update via Get-HotFix"
-
-        # Use wusa to uninstall
-        $Arguments = @(
-            '/uninstall'
-            "/kb:$KBNumber"
-"""  # nosec B608  PowerShell script text, not SQL; kb validated, other values quoted or kept in a comment
-
-        if quiet:
-            script += """
-            '/quiet'
-"""
-
-        if no_restart:
-            script += """
-            '/norestart'
-"""
-
-        script += """
-        )
-
-        $Process = Start-Process -FilePath 'wusa.exe' -ArgumentList $Arguments -Wait -PassThru -NoNewWindow
-        $ExitCode = $Process.ExitCode
-    }
-    else {
-        # Method 2: Try DISM for package removal
-        Write-Host "Attempting removal via DISM..."
-
-        # Get installed packages
-        $DismOutput = dism /online /get-packages
-        if ($LASTEXITCODE -ne 0) {
-            throw "DISM could not list the installed packages: exit code $LASTEXITCODE"
-        }
-        $Packages = $DismOutput | Select-String "Package Identity" | ForEach-Object {
-            $_.ToString().Replace("Package Identity : ", "").Trim()
-        }
-
-        # Find the package for one of the KBs, and not for a longer number
-        $Pattern = "KB($($KBNumbers -join '|'))(?![0-9])"
-        $TargetPackage = $Packages | Where-Object { $_ -match $Pattern } | Select-Object -First 1
-
-        if ($TargetPackage) {
-            Write-Host "Found package: $TargetPackage"
-
-            $Arguments = @(
-                '/Online'
-                '/Remove-Package'
-                "/PackageName:$TargetPackage"
-"""
-
-        if quiet:
-            script += """
-                '/Quiet'
-"""
-
-        if no_restart:
-            script += """
-                '/NoRestart'
-"""
-
-        script += """
-            )
-
-            $Process = Start-Process -FilePath 'dism.exe' -ArgumentList $Arguments -Wait -PassThru -NoNewWindow
-            $ExitCode = $Process.ExitCode
-        }
-        else {
-            Write-Warning "Update KB$($KBNumbers -join ', KB') not found on system. It may not be installed."
-            Stop-Transcript
-            exit 0
-        }
-    }
-
-    Write-Host "Removal completed with exit code: $ExitCode"
-
-    # Common success codes
-    # 0 = Success
-    # 3010 = Success, reboot required
-    # 2359303 = Not installed
-    $SuccessCodes = @(0, 3010, 2359303)
-
-    if ($ExitCode -in $SuccessCodes) {
-        Write-Host "Removal successful!"
-
-        if ($ExitCode -eq 3010) {
-            Write-Warning "A restart is required to complete the removal."
-        }
-
+    if ($Removals.Count -eq 0) {{
+        Write-Warning "Update KB$($KBNumbers -join ', KB') not found on system. It may not be installed."
         Stop-Transcript
         exit 0
-    }
-    else {
-        throw "Removal failed with exit code: $ExitCode"
-    }
-}
-catch {
+    }}
+
+    # 0 = success, 3010 = success, restart required, 2359303 = not installed
+    $SuccessCodes = @(0, 3010, 2359303)
+    for ($i = 0; $i -lt $Removals.Count; $i++) {{
+        $Removal = $Removals[$i]
+        if (${str(quiet).lower()}) {{ $Removal.ArgumentList += '/quiet' }}
+        if (${str(no_restart).lower()} -or $i -lt $Removals.Count - 1) {{ $Removal.ArgumentList += '/norestart' }}
+        $Process = Start-Process @Removal -Wait -PassThru -NoNewWindow
+        $ExitCode = $Process.ExitCode
+        Write-Host "Removal completed with exit code: $ExitCode"
+        if ($ExitCode -eq 3010) {{ $RestartNeeded = $true }}
+        if ($ExitCode -notin $SuccessCodes) {{ throw "Removal failed with exit code: $ExitCode" }}
+    }}
+
+    Write-Host "Removal successful!"
+    if ($RestartNeeded) {{
+        Write-Warning "A restart is required to complete the removal."
+    }}
+    Stop-Transcript
+    exit 0
+}}
+catch {{
     # Continue: with Stop, Write-Error would end the script before the cleanup
     Write-Error "Removal failed: $_" -ErrorAction Continue
+    if ($RestartNeeded) {{
+        Write-Warning "A restart is required to complete the removal of another part."
+    }}
     Stop-Transcript
     exit 1
-}
-"""
-        return script
+}}
+"""  # nosec B608  PowerShell script text, not SQL; kb validated, other values quoted or kept in a comment
 
     @staticmethod
     def save_script(script_content: str, output_path: Path) -> Path:

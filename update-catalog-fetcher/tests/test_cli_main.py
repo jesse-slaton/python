@@ -286,10 +286,9 @@ def test_options_reach_the_generated_files(session, monkeypatch, tmp_path):
     assert "Install-UpdateFile $Name $true $true\n        if ($ExitCode -eq 3010)" in default[0]
     assert "$NoRestart = $false -or" in loud[0]
     assert "Install-UpdateFile $Name $false $NoRestart" in loud[0]
-    assert "/quiet" in default[1]
-    assert "/norestart" in default[1]
-    assert "/quiet" not in loud[1]
-    assert "/norestart" not in loud[1]
+    for value, remove in (("$true", default[1]), ("$false", loud[1])):
+        assert f"if ({value}) {{ $Removal.ArgumentList += '/quiet' }}" in remove
+        assert f"if ({value} -or $i -lt $Removals.Count - 1) {{" in remove
     metadata = tmp_path / "default" / "KB5034441" / "tanium-deploy-metadata.json"
     requirements = json.loads(metadata.read_text(encoding="utf-8"))["osRequirements"]
     assert requirements == {"editionId": "Pro", "productName": "Windows 10 Pro", "build": None}
