@@ -119,7 +119,7 @@ jobs:
       - name: Install nox
         run: python -m pip install --disable-pip-version-check --require-hashes -r .github/ci-requirements/nox.lock
 
-      # Every suite: one for each project with a tests folder, and the repo-level
+      # Every suite: one for each folder with a pyproject.toml, and the repo-level
       # tests/. pytest exits 5 when it collects no tests, which fails the step
       # on purpose.
       - name: Pytest
