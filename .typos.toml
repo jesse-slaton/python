@@ -14,3 +14,4 @@ extend-exclude = [
 datas = "datas" # PyInstaller Analysis attribute (packagemanager-tui/build.spec)
 correspondance = "correspondance" # winget output in French (tests/test_package_manager.py)
 paket = "paket" # winget output in German (same file)
+GES = "GES" # a legal form that winget leaves out of publishers (winget-packager)
