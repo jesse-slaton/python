@@ -5,9 +5,10 @@ from typing import Any, ClassVar
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import BindingType
-from textual.containers import Container
+from textual.containers import Container, Horizontal, Vertical
 from textual.message import Message
-from textual.widgets import DataTable, Input, Label, Static
+from textual.screen import ModalScreen
+from textual.widgets import Button, DataTable, Input, Label, LoadingIndicator, ProgressBar, Static
 
 from glyphs import status_mark
 from package_manager import Package
@@ -64,14 +65,15 @@ class PackageTable(DataTable):
 
         for index, pkg in enumerate(packages):
             checkbox = UNAVAILABLE if pkg.id_is_shortened else UNCHECKED
-            row_data = [checkbox, pkg.name, pkg.id, pkg.version]
+            texts = [pkg.name, pkg.id, pkg.version]
 
             if self.show_updates:
-                row_data.append(pkg.available_version or "")
+                texts.append(pkg.available_version or "")
 
-            row_data.append(pkg.source)
+            texts.append(pkg.source)
 
-            self.add_row(*row_data, key=str(index))
+            # Text, not str: as markup, "[beta]" in a name disappears and "[/x]" is an error.
+            self.add_row(checkbox, *map(Text, texts), key=str(index))
 
     def _select(self, index: int, selected: bool) -> None:
         """Select or deselect a row; a package with a shortened ID stays unselected."""
@@ -96,6 +98,16 @@ class PackageTable(DataTable):
         """Deselect all packages."""
         for index in range(len(self.packages)):
             self._select(index, False)
+
+    def deselect(self, package: Package) -> None:
+        """Deselect one package, if it is still in the table.
+
+        Args:
+            package: A package this table was given
+        """
+        for index, listed in enumerate(self.packages):
+            if listed is package:
+                self._select(index, False)
 
     def get_selected_packages(self) -> list[Package]:
         """Get list of selected packages.
@@ -135,18 +147,58 @@ class SearchBox(Container):
         self.post_message(self.SearchSubmitted(event.value))
 
 
-class StatusBar(Static):
-    """Status bar showing operation status and counts."""
+class StatusBar(Horizontal):
+    """Status bar showing operation status and counts, animated while something runs."""
+
+    DEFAULT_CSS = """
+    StatusBar {
+        height: auto;
+        max-height: 3;
+    }
+
+    StatusBar LoadingIndicator {
+        width: 10;
+        height: 1;
+        color: $text;
+    }
+
+    StatusBar ProgressBar, StatusBar Bar {
+        width: 20;
+    }
+
+    StatusBar ProgressBar {
+        margin-right: 1;
+    }
+
+    StatusBar Static {
+        width: 1fr;
+        height: auto;
+    }
+    """
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         """Initialize the status bar."""
         super().__init__(*args, **kwargs)
         self.status_text = "Ready"
         self.count = 0
+        self.spinner = LoadingIndicator()
+        self.progress = ProgressBar(show_percentage=False, show_eta=False)
+        self.label = Static(self.status_text)
+        self._show(self.status_text)
 
-    def on_mount(self) -> None:
-        """Set up the status bar when mounted."""
-        self.update_status("Ready", 0)
+    def compose(self) -> ComposeResult:
+        """Compose the parts of the status bar."""
+        yield self.spinner
+        yield self.progress
+        yield self.label
+
+    def _show(self, status: str, busy: bool = False, total: int | None = None) -> None:
+        """Show a text, with the spinner when busy and the progress bar when there is a total."""
+        self.status_text = status
+        self.spinner.display = busy
+        self.progress.display = busy and total is not None
+        # Text, not str: Textual parses a str as markup and would drop "[OK]".
+        self.label.update(Text(status))
 
     def update_status(self, status: str, count: int = 0) -> None:
         """Update the status bar.
@@ -155,21 +207,22 @@ class StatusBar(Static):
             status: Status message to display
             count: Count to display (e.g., number of packages)
         """
-        self.status_text = status
         self.count = count
+        self._show(f"{status} | {count} packages" if count > 0 else status)
 
-        if count > 0:
-            self.update(f"{status} | {count} packages")
-        else:
-            self.update(status)
-
-    def show_loading(self, message: str = "Loading...") -> None:
+    def show_loading(
+        self, message: str = "Loading...", done: int = 0, total: int | None = None
+    ) -> None:
         """Set status to loading state.
 
         Args:
             message: Loading message to display
+            done: How many steps are finished
+            total: How many steps there are; None shows no progress bar
         """
-        self.update(Text(f"{status_mark('wait')} {message}"))
+        self._show(f"{status_mark('wait')} {message}", busy=True, total=total)
+        if total is not None:
+            self.progress.update(total=total, progress=done)
 
     def set_ready(self, count: int = 0) -> None:
         """Set status to ready state.
@@ -185,7 +238,7 @@ class StatusBar(Static):
         Args:
             message: Error message to display
         """
-        self.update(Text(f"{status_mark('fail')} {message}"))
+        self._show(f"{status_mark('fail')} {message}")
 
     def set_success(self, message: str) -> None:
         """Set status to success state.
@@ -193,4 +246,85 @@ class StatusBar(Static):
         Args:
             message: Success message to display
         """
-        self.update(Text(f"{status_mark('ok')} {message}"))
+        self._show(f"{status_mark('ok')} {message}")
+
+
+class ChoiceScreen(ModalScreen[str]):
+    """A question over the application, answered with a button.
+
+    The first choice is the harmless one: it has the focus, so pressing a key twice
+    or holding it down cannot pick another one.
+    """
+
+    # The buttons stand side by side only where three of them fit.
+    HORIZONTAL_BREAKPOINTS = [(0, "-stacked"), (80, "-side-by-side")]  # noqa: RUF012
+
+    BINDINGS: ClassVar[list[BindingType]] = [("escape", "decline", "Cancel")]
+
+    DEFAULT_CSS = """
+    ChoiceScreen {
+        align: center middle;
+    }
+
+    ChoiceScreen > Vertical {
+        width: 76;
+        max-width: 95%;
+        height: auto;
+        padding: 1 2;
+        background: $panel;
+        border: solid $primary;
+    }
+
+    ChoiceScreen Horizontal {
+        height: auto;
+        margin-top: 1;
+        align: center middle;
+    }
+
+    ChoiceScreen.-stacked Horizontal {
+        layout: vertical;
+    }
+
+    ChoiceScreen.-stacked Button {
+        width: 100%;
+    }
+    """
+
+    def __init__(self, question: str, choices: dict[str, str]) -> None:
+        """Initialize the question.
+
+        Args:
+            question: What to ask, as plain text
+            choices: The answers as {value: button label}, the harmless one first
+        """
+        super().__init__()
+        self.question = question
+        self.choices = choices
+        self.answered = False
+
+    def compose(self) -> ComposeResult:
+        """Compose the question and its buttons."""
+        with Vertical():
+            yield Static(Text(self.question))
+            with Horizontal():
+                for value, label in self.choices.items():
+                    yield Button(label, id=value)
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        """Answer with the pressed button.
+
+        Args:
+            event: Button pressed event
+        """
+        event.stop()
+        self._answer(event.button.id)
+
+    def action_decline(self) -> None:
+        """Answer with the first, harmless choice."""
+        self._answer(next(iter(self.choices)))
+
+    def _answer(self, choice: str | None) -> None:
+        """Close with an answer; a second one, from a key pressed twice, is too late."""
+        if not self.answered:
+            self.answered = True
+            self.dismiss(choice)

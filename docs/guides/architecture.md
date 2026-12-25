@@ -32,7 +32,8 @@ Catalog Fetcher has its own `tests/` folder.
 ## Package Manager TUI
 
 A [Textual](https://textual.textualize.io/) app with four tabs. The widgets hold no
-winget logic: they send messages to the app, and the app awaits the package manager.
+winget logic: they send messages to the app, and the app starts a Textual worker that
+awaits the package manager, so the screen reacts while winget runs.
 
 ```mermaid
 flowchart TB
@@ -42,23 +43,26 @@ flowchart TB
     search["SearchBox"]
     table["PackageTable"]
     status["StatusBar"]
-    handlers["Async event handlers"]
+    handlers["Event handlers"]
+    workers["Workers"]
     tabs --- search & table & status
     search -->|SearchSubmitted| handlers
     tabs -->|button pressed| handlers
-    handlers -->|packages| table
-    handlers -->|progress, result| status
+    handlers -->|start| workers
+    workers -->|packages| table
+    workers -->|progress, result| status
   end
-  handlers -->|await| manager["WingetManager"]
+  workers -->|await| manager["WingetManager"]
   manager -->|asyncio subprocess| winget[["winget"]]
   winget -->|text output| manager
-  manager -->|"Package objects"| handlers
+  manager -->|"Package objects"| workers
 ```
 
 Each winget command is a child process that the app awaits, and its text output is
 parsed into `Package` objects. The app scans for updates when it starts; the
 **Installed** tab stays empty until **Refresh List** is chosen. Several selected packages are handled one
-after the other.
+after the other. Only one action runs at a time, and none starts while the list it would
+use is loading.
 
 `--update` never starts the app. It runs `Updater`, which looks for a newer GitHub
 release, downloads its executable and checks the SHA-256 digest. It replaces the running

@@ -8,20 +8,29 @@ Built with Textual framework for async operations and rich UI.
 import argparse
 import asyncio
 import sys
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Callable
 from typing import Any, ClassVar
 
+from rich.text import Text
 from textual.app import App, ComposeResult
 from textual.binding import Binding, BindingType
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.widgets import Button, Footer, Header, Label, Static, TabbedContent, TabPane
+from textual.worker import Worker
 
 from package_manager import Package, WingetManager
 from updater import Updater
 from version import VERSION
-from widgets import PackageTable, SearchBox, StatusBar
+from widgets import ChoiceScreen, PackageTable, SearchBox, StatusBar
 
+SHOWN_FAILURES = 3  # how many failed packages the status names; a notification has them all
+STOP_LIMIT = 10.0  # seconds that "Quit now" waits for winget to stop
 REFRESH_FAILED = "; the list could not be refreshed: "
+
+# Worker groups. Everything winget does runs in a worker, so the screen stays usable.
+ACTIONS = "actions"
+QUITTING = "quitting"
+LISTINGS = "listings:"  # followed by the tab, "discover" for example
 
 
 def _refresh_note(error: str) -> str:
@@ -65,7 +74,6 @@ class PackageManagerTUI(App):
     }
 
     StatusBar {
-        height: 1;
         background: $primary;
         color: $text;
         padding: 0 1;
@@ -101,6 +109,9 @@ class PackageManagerTUI(App):
         self.discover_table: PackageTable | None = None
         self.updates_table: PackageTable | None = None
         self.installed_table: PackageTable | None = None
+        self.leaving = False  # quit as soon as the package being changed is done
+        self.failures: list[str] = []  # of the last action, one for each package
+        self.last_search = ""
 
     def compose(self) -> ComposeResult:
         """Create child widgets."""
@@ -175,25 +186,128 @@ class PackageManagerTUI(App):
                 classes="info_panel",
             )
 
-    async def on_mount(self) -> None:
+    def on_mount(self) -> None:
         """Handle application mount - load initial data."""
-        # Load updates on startup
-        await self.load_updates()
+        self.start_listing("updates", self.load_updates)
 
-    async def on_search_box_search_submitted(self, message: SearchBox.SearchSubmitted) -> None:
+    def on_search_box_search_submitted(self, message: SearchBox.SearchSubmitted) -> None:
         """Handle search submission.
 
         Args:
             message: Search submitted message containing the query
         """
-        if not message.query:
+        if message.query:
+            self.last_search = message.query
+            self.start_listing("discover", lambda: self.search(message.query))
+
+    def _unfinished(self, group: str) -> Worker[Any] | None:
+        """Return the unfinished worker of a group, if there is one."""
+        return next((w for w in self.workers if w.group == group and not w.is_finished), None)
+
+    def start_listing(self, tab: str, listing: Callable[[], Awaitable[Any]]) -> None:
+        """Fill a tab's table in the background; it replaces a listing still running there.
+
+        Args:
+            tab: The tab whose table is filled
+            listing: Fills the table
+        """
+        action = self._unfinished(ACTIONS)
+        if action and action.name == tab:
+            self.notify("Wait until the running action is done.", severity="warning")
             return
 
-        await self._load(
+        async def work() -> None:
+            await listing()
+
+        # The function, not a coroutine: one that is replaced at once is never awaited.
+        # The type is for mypy, which cannot tell what run_worker returns.
+        _: Worker[None] = self.run_worker(work, name=tab, group=LISTINGS + tab, exclusive=True)
+
+    def start_action(self, tab: str, action: Callable[[], Awaitable[Any]]) -> None:
+        """Change packages in the background, unless something else is in the way.
+
+        Only one action runs at a time, and none starts on rows that are being replaced.
+
+        Args:
+            tab: The tab whose selection the action uses
+            action: Changes the packages
+        """
+
+        async def work() -> None:
+            await action()
+            if self.leaving:
+                result = [self.query_one(f"#{tab}_status", StatusBar).status_text]
+                if len(self.failures) > SHOWN_FAILURES:
+                    result += self.failures
+                self.exit(message=Text("\n".join(result)))
+
+        if self._unfinished(ACTIONS):
+            self.notify("Wait until the running action is done.", severity="warning")
+        elif self._unfinished(LISTINGS + tab):
+            self.notify("Wait until the list is loaded.", severity="warning")
+        else:
+            self.run_worker(work(), name=tab, group=ACTIONS)
+
+    async def action_quit(self) -> None:
+        """Quit, but not in the middle of changing a package without asking."""
+        if isinstance(self.screen, ChoiceScreen):
+            self.screen.action_decline()
+        elif self._unfinished(QUITTING):
+            self.notify("Quitting as soon as winget has stopped.")
+        elif self._unfinished(ACTIONS):
+            question = (
+                "winget is installing, updating or removing packages. Quitting now stops "
+                "it, which can leave the current package half done."
+            )
+            choices = {
+                "stay": "Keep running",
+                "finish": "Finish package, then quit",
+                "now": "Quit now",
+            }
+            self.push_screen(ChoiceScreen(question, choices), self._leave)
+        else:
+            self.exit()
+
+    def _leave(self, choice: str | None) -> None:
+        """Do what the user chose when quitting during an action; the last answer counts."""
+        self.leaving = choice == "now"  # before anything else: no package may start now
+        if choice == "now":
+            _: Worker[None] = self.run_worker(self._stop_and_exit, group=QUITTING)
+        elif choice == "finish" and not self._unfinished(ACTIONS):
+            self.exit()
+        elif choice == "finish":
+            self.leaving = True
+            self.notify("Quitting as soon as this package is done.")
+
+    async def _stop_and_exit(self) -> None:
+        """Stop the running action, wait until winget has ended, then quit.
+
+        The application would otherwise be gone while winget still changes something.
+        """
+        message = None
+        if action := self._unfinished(ACTIONS):
+            self.notify("Stopping winget...")
+            action.cancel()
+            try:
+                async with asyncio.timeout(STOP_LIMIT):
+                    # Not action.wait(), which would hide that the time is up.
+                    while self._unfinished(ACTIONS):
+                        await asyncio.sleep(0.05)
+            except TimeoutError:
+                message = Text("winget did not stop in time and may still be running.")
+        self.exit(message=message)
+
+    async def search(self, query: str) -> str:
+        """Search for packages; return the error shown, if any.
+
+        Args:
+            query: What to search for
+        """
+        return await self._load(
             self.discover_table,
             "#discover_status",
-            f"Searching for '{message.query}'...",
-            self.winget.search(message.query),
+            f"Searching for '{query}'...",
+            self.winget.search(query),
             "Search failed",
         )
 
@@ -228,7 +342,7 @@ class PackageManagerTUI(App):
             status_bar.set_ready(len(packages))
         return error
 
-    async def on_button_pressed(self, event: Button.Pressed) -> None:
+    def on_button_pressed(self, event: Button.Pressed) -> None:
         """Handle button press events.
 
         Args:
@@ -237,17 +351,89 @@ class PackageManagerTUI(App):
         button_id = event.button.id
 
         if button_id == "install_button":
-            await self.install_selected()
+            self.start_action("discover", self.install_selected)
         elif button_id == "update_selected_button":
-            await self.update_selected()
+            self.start_action("updates", self.update_selected)
         elif button_id == "update_all_button":
-            await self.update_all()
+            self.start_action("updates", self.update_all)
         elif button_id == "scan_updates_button":
-            await self.load_updates()
+            self.start_listing("updates", self.load_updates)
         elif button_id == "uninstall_button":
-            await self.uninstall_selected()
+            self.start_action("installed", self.uninstall_selected)
         elif button_id == "refresh_installed_button":
-            await self.load_installed()
+            self.start_listing("installed", self.load_installed)
+
+    async def _apply(
+        self,
+        tab: str,
+        words: tuple[str, str],
+        packages: list[Package],
+        change: Callable[[Package], Awaitable[bool]],
+        note: str = "",
+    ) -> None:
+        """Change packages one after the other, then reload the list and show the result.
+
+        Args:
+            tab: The tab whose status bar shows the progress
+            words: What is done, during and after: ("Updating", "updated")
+            packages: The packages to change
+            change: Changes one package and tells whether that worked
+            note: More to tell with the result
+        """
+        reload = {"updates": self.load_updates, "installed": self.load_installed}.get(tab)
+        status_bar = self.query_one(f"#{tab}_status", StatusBar)
+        total = len(packages)
+        tried = done = 0
+        self.failures = []
+        for package in packages:
+            if self.leaving:
+                break
+            status_bar.show_loading(
+                f"{words[0]} package {tried + 1} of {total}: {package.id}", tried, total
+            )
+            tried += 1
+            try:
+                changed = await change(package)
+                failure = package.id
+            except Exception as e:
+                changed = False
+                failure = f"{package.id}: {e!s}"
+            done += changed
+            if not changed:
+                self.failures.append(failure)
+            if changed and self.discover_table:
+                # The search results stay, and Enter must not install a package twice.
+                self.discover_table.deselect(package)
+
+        if reload and not self.leaving:
+            note += _refresh_note(await reload())
+        # Last, because reloading has its own status.
+        action = words[1]
+        error = self._describe_failures(action)
+        if not tried:
+            status_bar.set_error(f"Nothing {action}, stopped before the {total} package(s)")
+        elif tried < total:
+            stopped = f", stopped before the other {total - tried}"
+            status_bar.set_error(f"{action.capitalize()} {done}/{tried} package(s){stopped}{error}")
+        elif done < total:
+            status_bar.set_error(
+                f"{action.capitalize()} {done}/{total} package(s), some failed{error}{note}"
+            )
+        elif REFRESH_FAILED in note:
+            status_bar.set_error(f"{action.capitalize()} {done} package(s){note}")
+        else:
+            status_bar.set_success(f"Successfully {action} {done} package(s){note}")
+
+    def _describe_failures(self, action: str) -> str:
+        """Return the first failures for the status, and show all of them if there are more."""
+        shown = self.failures[:SHOWN_FAILURES]
+        if more := len(self.failures) - len(shown):
+            shown.append(f"and {more} more")
+            everything = "\n".join(self.failures)
+            self.notify(
+                everything, title=f"Not {action}", severity="error", timeout=60, markup=False
+            )
+        return f": {'; '.join(shown)}" if shown else ""
 
     async def install_selected(self) -> None:
         """Install selected packages from discover tab."""
@@ -258,40 +444,27 @@ class PackageManagerTUI(App):
         if not selected:
             return
 
-        status_bar = self.query_one("#discover_status", StatusBar)
-        status_bar.show_loading(f"Installing {len(selected)} package(s)...")
+        await self._apply(
+            "discover",
+            ("Installing", "installed"),
+            selected,
+            lambda pkg: self.winget.install(pkg.id, pkg.source),
+        )
 
-        success_count = 0
-        for pkg in selected:
-            if await self.winget.install(pkg.id, pkg.source):
-                success_count += 1
-
-        if success_count == len(selected):
-            status_bar.set_success(f"Successfully installed {success_count} package(s)")
-        else:
-            status_bar.set_error(
-                f"Installed {success_count}/{len(selected)} package(s), some failed"
-            )
-
-    @staticmethod
-    def _show_result(status_bar: StatusBar, action: str, done: int, total: int, note: str) -> None:
-        """Show how an action ended. Call it after refreshing the list, which has its own status.
+    async def _update(self, packages: list[Package], note: str = "") -> None:
+        """Update packages and scan again.
 
         Args:
-            status_bar: The status bar of the action's tab
-            action: What was done, as in "updated"
-            done: How many packages it worked for
-            total: How many packages it was tried for
-            note: More to tell; an error from the refresh makes the whole result an error
+            packages: The packages to update
+            note: More to tell with the result
         """
-        if done < total:
-            status_bar.set_error(
-                f"{action.capitalize()} {done}/{total} package(s), some failed{note}"
-            )
-        elif REFRESH_FAILED in note:
-            status_bar.set_error(f"{action.capitalize()} {done} package(s){note}")
-        else:
-            status_bar.set_success(f"Successfully {action} {done} package(s){note}")
+        await self._apply(
+            "updates",
+            ("Updating", "updated"),
+            packages,
+            lambda pkg: self.winget.upgrade(pkg.id, pkg.source),
+            note,
+        )
 
     async def update_selected(self) -> None:
         """Update selected packages from updates tab."""
@@ -313,13 +486,7 @@ class PackageManagerTUI(App):
                 )
                 return
 
-        status_bar.show_loading(f"Updating {len(selected)} package(s)...")
-        done = 0
-        for pkg in selected:
-            done += await self.winget.upgrade(pkg.id, pkg.source)
-
-        note = _refresh_note(await self.load_updates())
-        self._show_result(status_bar, "updated", done, len(selected), note)
+        await self._update(selected)
 
     async def update_all(self) -> None:
         """Update all packages with available updates."""
@@ -338,13 +505,7 @@ class PackageManagerTUI(App):
             status_bar.set_error(f"Nothing updated{note}")
             return
 
-        status_bar.show_loading(f"Updating all {len(all_packages)} package(s)...")
-        done = 0
-        for pkg in all_packages:
-            done += await self.winget.upgrade(pkg.id, pkg.source)
-
-        note += _refresh_note(await self.load_updates())
-        self._show_result(status_bar, "updated", done, len(all_packages), note)
+        await self._update(all_packages, note)
 
     async def uninstall_selected(self) -> None:
         """Uninstall selected packages from installed tab."""
@@ -356,7 +517,7 @@ class PackageManagerTUI(App):
             return
 
         status_bar = self.query_one("#installed_status", StatusBar)
-        status_bar.show_loading(f"Uninstalling {len(selected)} package(s)...")
+        status_bar.show_loading("Checking the installed packages...")
 
         # Ask winget again: the list on screen can be old. winget can only be told an
         # ID and a version, so copies that share both (an x86 and an x64 one, say) can
@@ -379,13 +540,14 @@ class PackageManagerTUI(App):
                 return
 
         ids = [pkg.id for pkg in current]
-        done = 0
-        for pkg in selected:
-            version = pkg.version if ids.count(pkg.id) > 1 else None
-            done += await self.winget.uninstall(pkg.id, version)
-
-        note = _refresh_note(await self.load_installed())
-        self._show_result(status_bar, "uninstalled", done, len(selected), note)
+        await self._apply(
+            "installed",
+            ("Uninstalling", "uninstalled"),
+            selected,
+            lambda pkg: self.winget.uninstall(
+                pkg.id, pkg.version if ids.count(pkg.id) > 1 else None
+            ),
+        )
 
     async def load_updates(self) -> str:
         """Load packages with available updates; return the error shown, if any."""
@@ -407,16 +569,18 @@ class PackageManagerTUI(App):
             "Failed to load installed packages",
         )
 
-    async def action_refresh(self) -> None:
+    def action_refresh(self) -> None:
         """Refresh the current tab."""
         # Get the active tab
         tabbed_content = self.query_one(TabbedContent)
         active_tab = tabbed_content.active
 
-        if active_tab == "updates_tab":
-            await self.load_updates()
+        if active_tab == "discover_tab" and self.last_search:
+            self.start_listing("discover", lambda: self.search(self.last_search))
+        elif active_tab == "updates_tab":
+            self.start_listing("updates", self.load_updates)
         elif active_tab == "installed_tab":
-            await self.load_installed()
+            self.start_listing("installed", self.load_installed)
 
 
 def build_parser() -> argparse.ArgumentParser:

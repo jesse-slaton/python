@@ -1,6 +1,7 @@
 """Package manager integration module for winget and other package sources."""
 
 import asyncio
+import contextlib
 import re
 import unicodedata
 from dataclasses import dataclass
@@ -145,6 +146,34 @@ class Package:
 NO_PACKAGES_FOUND = 0x8A150014
 
 
+# Seconds to wait for a program that was stopped: for the rest of its output, and for its end
+DRAIN_LIMIT = 1.0
+END_LIMIT = 30.0
+
+
+async def _stop(process: asyncio.subprocess.Process) -> None:
+    """Kill a program and wait until it has ended, whatever happens to its output.
+
+    Not with process.wait(): in Python 3.12 that also waits for the end of the output,
+    which never comes when nobody reads on, or when a program that this one started, an
+    installer for example, keeps the output open.
+    """
+    with contextlib.suppress(ProcessLookupError):
+        process.kill()
+    try:
+        async with asyncio.timeout(DRAIN_LIMIT):
+            await process.communicate()
+    except TimeoutError:
+        # Give up the output. asyncio has no public way, and without this it complains
+        # in the terminal when the application has ended.
+        if transport := getattr(process, "_transport", None):
+            transport.close()
+    with contextlib.suppress(TimeoutError):
+        async with asyncio.timeout(END_LIMIT):
+            while process.returncode is None:
+                await asyncio.sleep(0.05)
+
+
 class WingetError(Exception):
     """winget failed; the message is what it printed."""
 
@@ -155,6 +184,8 @@ class WingetManager:
     @staticmethod
     async def run_command(args: list[str]) -> tuple[str, str, int]:
         """Run a winget command asynchronously.
+
+        Cancelling the call stops winget: nobody would read its answer.
 
         Args:
             args: Command arguments to pass to winget
@@ -170,7 +201,11 @@ class WingetManager:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
-        stdout, stderr = await process.communicate()
+        try:
+            stdout, stderr = await process.communicate()
+        except asyncio.CancelledError:
+            await _stop(process)
+            raise
         return (
             stdout.decode("utf-8", errors="ignore"),
             stderr.decode("utf-8", errors="ignore"),

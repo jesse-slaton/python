@@ -8,7 +8,7 @@ Modern terminal user interface for managing Windows packages via winget and othe
 - **Updates Tab**: View and install available package updates
 - **Installed Tab**: View and uninstall installed packages
 - **Settings Tab**: Application information and keyboard shortcuts
-- **Async Operations**: Non-blocking package operations with progress indicators
+- **Async Operations**: The screen stays usable while winget runs: an animated indicator shows that something runs, and bulk operations show which package of how many is being changed
 - **Multi-Select**: Use checkboxes to select multiple packages for bulk operations
 - **Self-Updating**: Built-in update mechanism via `-U` flag
 
@@ -75,8 +75,20 @@ python packagemanager_tui.py
 - `Space` - Toggle package selection. A row marked `[-]` cannot be selected: winget shortened its ID, so the package cannot be named
 - `Ctrl+A` - Select all packages
 - `Ctrl+D` - Deselect all packages
-- `Ctrl+R` - Refresh current tab
+- `Ctrl+R` - Refresh current tab; on the Discover tab, repeat the last search
 - `Q` - Quit application
+
+### One Action at a Time
+
+Listings run side by side, but only one installation, update or removal runs at a
+time, and none starts while the list it would use is loading. Quitting in the
+middle of an action asks what to do:
+
+- **Keep running** goes back to the application
+- **Finish package, then quit** lets winget end the current package and skips the rest
+- **Quit now** stops winget, which can leave the current package half done. The application waits until winget has stopped, ten seconds at most, and says so when it has not
+
+The last answer counts: **Keep running** also takes back an earlier **Finish package, then quit**.
 
 ### Command Line Options
 
