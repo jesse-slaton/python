@@ -32,6 +32,7 @@ nav = [
       { "Command line" = "reference/cli/m365-apps-packager.md" },
       { "API" = "reference/m365-apps-packager.md" },
     ] },
+    { "Winget Packager" = "reference/winget-packager.md" },
     { "Shared Tanium code" = "reference/tanium-common.md" },
     { "Repository scripts" = "reference/scripts.md" },
   ] },
@@ -49,6 +50,7 @@ paths = [
   "packagemanager-tui",
   "update-catalog-fetcher",
   "m365-apps-packager",
+  "winget-packager",
   "tanium-common",
   "scripts",
 ]

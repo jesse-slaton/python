@@ -35,6 +35,7 @@ PROJECTS = {
     "packagemanager-tui": "Package Manager TUI",
     "update-catalog-fetcher": "Update Catalog Fetcher",
     "m365-apps-packager": "Microsoft 365 Apps Packager",
+    "winget-packager": "Winget Packager",
     "tanium-common": "Shared Tanium code",
     "scripts": "Repository scripts",
 }
