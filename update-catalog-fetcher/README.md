@@ -142,6 +142,10 @@ An update with several files has those `.msu` files next to its own.
 
 5. **Install verification**: The metadata includes a WQL query for `Win32_QuickFixEngineering` to verify installation
 
+   The Malicious Software Removal Tool (KB890830) has no such query, because Windows does not list it as an
+   installed update. Configure its package without a check. The install script succeeds when the tool ran and
+   ended with code 0; the result of the scan is in `%windir%\debug\mrt.log` on each computer
+
 6. **Install requirements**: Uses a bogus registry path per Tanium best practices for hotfixes
 
 ## Tanium Deploy Metadata
