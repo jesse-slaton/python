@@ -1,7 +1,7 @@
 """Make scripts/ and packagemanager-tui/ importable for the repo-level tests.
 
 Also strip every inherited GIT_* variable for each test (#86), and never let a test
-reach the PowerShell Gallery.
+reach the PowerShell Gallery or the user's settings.
 """
 
 import os
@@ -37,3 +37,11 @@ def _no_real_gallery(monkeypatch: pytest.MonkeyPatch) -> None:
         return []
 
     monkeypatch.setattr("powershell_gallery.PowerShellGallery.run_script", nothing)
+
+
+@pytest.fixture(autouse=True)
+def settings_file(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    """Keep the TUI's settings of every test in a folder of its own."""
+    path = tmp_path / "config" / "settings.toml"
+    monkeypatch.setattr("settings.settings_path", lambda: path)
+    return path
