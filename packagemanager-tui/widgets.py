@@ -19,12 +19,13 @@ from textual.widgets import (
     LoadingIndicator,
     ProgressBar,
     Static,
+    Switch,
     TabbedContent,
     TabPane,
 )
 
 from glyphs import status_mark
-from package_manager import Package
+from package_manager import Package, PackageSource
 
 # Cell marks are rich Text, not str: Textual parses a str cell as markup, and a
 # bracketed word such as "[x]" would be swallowed as a (nonexistent) style tag.
@@ -188,6 +189,25 @@ class PackageTable(DataTable):
         for index in range(len(self.packages)):
             self._select(index, False)
 
+    def remove_source(self, source: PackageSource) -> bool:
+        """Remove a source's packages; the others stay selected.
+
+        Args:
+            source: The source to remove
+
+        Returns:
+            True if there were any
+        """
+        kept = [package for package in self.packages if package.manager is not source]
+        if len(kept) == len(self.packages):
+            return False
+        selected = {id(package) for package in self.get_selected_packages()}
+        self.load_packages(kept)
+        for index, package in enumerate(kept):
+            if id(package) in selected:
+                self._select(index, True)
+        return True
+
     def deselect(self, package: Package) -> None:
         """Deselect one package, if it is still in the table.
 
@@ -224,12 +244,33 @@ class PackageTabs(TabbedContent):
 
 
 class SettingsPane(VerticalScroll):
-    """The scrolling content of the Settings tab; left and right switch tabs here too."""
+    """The scrolling content of the Settings tab.
+
+    Up and down go from switch to switch and scroll at the ends; left and right switch
+    tabs here too.
+    """
 
     BINDINGS: ClassVar[list[BindingType]] = [
+        Binding("up", "move(-1)", "Previous setting", show=False),
+        Binding("down", "move(1)", "Next setting", show=False),
         Binding("left", "app.show_tab(-1)", "Previous tab", show=False),
         Binding("right", "app.show_tab(1)", "Next tab", show=False),
     ]
+
+    def action_move(self, step: int) -> None:
+        """Focus the switch above or below, or scroll when there is none.
+
+        Args:
+            step: 1 to go down, -1 to go up
+        """
+        switches = list(self.query(Switch))
+        focused = self.screen.focused
+        index = switches.index(focused) + step if isinstance(focused, Switch) else -1
+        if 0 <= index < len(switches):
+            # Not focus(), which waits: the next key would still change the old switch.
+            self.screen.set_focus(switches[index])
+        else:
+            self.scroll_relative(y=step)
 
 
 class SearchBox(Container):
@@ -309,6 +350,7 @@ class StatusBar(Horizontal):
     def _show(self, status: str, busy: bool = False, total: int | None = None) -> None:
         """Show a text, with the spinner when busy and the progress bar when there is a total."""
         self.status_text = status
+        self.ready = False
         self.spinner.display = busy
         self.progress.display = busy and total is not None
         # Text, not str: Textual parses a str as markup and would drop "[OK]".
@@ -346,6 +388,7 @@ class StatusBar(Horizontal):
             note: More to tell
         """
         self.update_status(f"Ready ({note})" if note else "Ready", count)
+        self.ready = True  # nothing better to show than the count
 
     def set_error(self, message: str) -> None:
         """Set status to error state.

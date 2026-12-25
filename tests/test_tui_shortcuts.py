@@ -14,6 +14,8 @@ from packagemanager_tui import PackageManagerTUI
 from widgets import ChoiceScreen, PackageTable
 
 TABS = ["discover", "updates", "installed", "settings"]
+# What has the focus on each tab.
+LISTS = {tab: f"{tab}_table" for tab in TABS} | {"settings": "source_winget"}
 
 
 @pytest.fixture
@@ -52,8 +54,7 @@ def test_switching_tabs(winget: Winget, forward: str, back: str) -> None:
                 seen.append((active(app), focused(app)))
             order = ["updates", "installed", "settings", "discover"]
             order += ["settings", "installed", "updates", "discover"]
-            lists = {tab: f"{tab}_table" for tab in TABS} | {"settings": "settings_pane"}
-            assert seen == [(tab, lists[tab]) for tab in order]
+            assert seen == [(tab, LISTS[tab]) for tab in order]
 
     asyncio.run(scenario())
 
@@ -261,7 +262,7 @@ def test_quick_tabs_end_on_the_right_tab(winget: Winget, gap: float) -> None:
                 await pilot.pause()
                 index = (index + count) % len(TABS)
                 assert active(app) == TABS[index]
-                assert (focused(app) or "").startswith(TABS[index])
+                assert focused(app) == LISTS[TABS[index]]
 
     asyncio.run(scenario())
 
@@ -298,9 +299,9 @@ def test_only_a_hidden_widget_loses_the_focus(winget: Winget) -> None:
             app.query_one("#search_input", Input).post_message(events.Hide())
             await pilot.pause()
             assert focused(app) == "search_input"
-            app.query_one(TabbedContent).active = "settings_tab"
+            app.query_one(TabbedContent).active = "updates_tab"
             await pilot.pause()
-            assert focused(app) == "settings_pane"
+            assert focused(app) == "updates_table"
 
     asyncio.run(scenario())
 

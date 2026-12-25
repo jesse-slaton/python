@@ -25,12 +25,14 @@ from textual.widgets import (
     Input,
     Label,
     Static,
+    Switch,
     TabbedContent,
     TabPane,
     Tabs,
 )
 from textual.worker import Worker
 
+import settings
 from package_manager import Package, PackageSource, WingetManager
 from powershell_gallery import PowerShellGallery
 from updater import Updater
@@ -51,7 +53,7 @@ TABS = {
     "discover": "#discover_table",
     "updates": "#updates_table",
     "installed": "#installed_table",
-    "settings": "#settings_pane",
+    "settings": "#source_winget",
 }
 # The tools behind the package sources.
 Manager = type[WingetManager] | type[PowerShellGallery]
@@ -153,7 +155,10 @@ class PackageManagerTUI(App):
 
     .setting_row {
         height: 3;
-        margin: 1 0;
+    }
+
+    .setting_row Label {
+        padding: 1;
     }
     """
 
@@ -173,10 +178,21 @@ class PackageManagerTUI(App):
         self.last_search = ""
         # The sources that each tab's list still waits for
         self.loading: dict[str, set[PackageSource]] = {tab: set() for tab in TABS}
+        # The same, as what can be cancelled
+        self.requests: dict[str, dict[PackageSource, asyncio.Task[None]]] = {t: {} for t in TABS}
+        # The sources that have answered or failed since each tab's list was emptied
+        self.asked: dict[str, set[PackageSource]] = {tab: set() for tab in TABS}
         # What kept each tab's list from being complete
-        self.problems: dict[str, list[str]] = {tab: [] for tab in TABS}
+        self.problems: dict[str, dict[PackageSource, str]] = {tab: {} for tab in TABS}
         # Tabs whose status shows an action or its result: a listing does not replace it
         self.quiet: set[str] = set()
+        self.settings_file = settings.settings_path()
+        self.settings_error = ""
+        try:
+            self.enabled = settings.load_sources(self.settings_file)
+        except settings.SettingsError as e:
+            self.enabled = set(PackageSource)
+            self.settings_error = f"Every source is on: {e!s}"
 
     def get_default_screen(self) -> Screen[None]:
         """Create the main screen, with the shortcuts that dialogs must not have."""
@@ -240,10 +256,15 @@ class PackageManagerTUI(App):
     def compose_settings(self) -> ComposeResult:
         """Compose the Settings tab."""
         with SettingsPane(classes="settings_container", id="settings_pane"):
-            yield Label("Package Manager TUI Settings", classes="setting_row")
-            yield Static(
+            yield Label("Package sources (Space turns one on or off):")
+            for source in MANAGERS:
+                with Horizontal(classes="setting_row"):
+                    yield Switch(source in self.enabled, id=f"source_{source.name.lower()}")
+                    yield Label(source.value)
+            yield StatusBar(id="settings_status")
+            info = (
                 f"Version: {VERSION}\n"
-                f"Package Sources: {', '.join(source.value for source in MANAGERS)}\n"
+                f"Settings file: {self.settings_file}\n"
                 "Author: Jesse Slaton\n\n"
                 "Keyboard Shortcuts:\n"
                 "  Tab, Shift+Tab, Left, Right - Switch tabs\n"
@@ -258,9 +279,10 @@ class PackageManagerTUI(App):
                 "  Q, Esc - Quit application (Esc in the search box: go to the list)\n\n"
                 "Command Line Options:\n"
                 "  -U, --update - Check for and install updates\n"
-                "  -v, -V, --version - Show version information",
-                classes="info_panel",
+                "  -v, -V, --version - Show version information"
             )
+            # Text, not str: a path can have brackets, which Textual reads as markup.
+            yield Static(Text(info), classes="info_panel")
 
     def on_mount(self) -> None:
         """Handle application mount - load initial data."""
@@ -268,7 +290,49 @@ class PackageManagerTUI(App):
         # focus, and a click on it leaves the list ready for the next key.
         self.query_one(Tabs).can_focus = False
         self.action_focus_list()
+        if self.settings_error:
+            self.query_one("#settings_status", StatusBar).set_error(self.settings_error)
+            self.notify(self.settings_error, severity="error", timeout=15, markup=False)
         self.start_listing("updates", self.load_updates)
+
+    def on_switch_changed(self, event: Switch.Changed) -> None:
+        """Turn a source on or off and save that.
+
+        Args:
+            event: Switch changed event
+        """
+        source = next(s for s in MANAGERS if f"source_{s.name.lower()}" == event.switch.id)
+        if event.value == (source in self.enabled):
+            return  # the switch shows its first value
+        self.enabled ^= {source}
+        if not event.value:
+            self._drop_rows(source)
+        status_bar = self.query_one("#settings_status", StatusBar)
+        try:
+            settings.save_sources(self.settings_file, self.enabled)
+        except settings.SettingsError as e:
+            status_bar.set_error(f"Only changed until you quit: {e!s}")
+            return
+        effect = "on: refresh a list to see its packages" if event.value else "off"
+        status_bar.set_success(f"Saved, {source.value} is {effect}")
+
+    def _drop_rows(self, source: PackageSource) -> None:
+        """Take a source's packages out of every list, so that nothing can act on them.
+
+        A list that still waits for the source is complete without it.
+        """
+        for tab, waiting in self.loading.items():
+            waiting.discard(source)
+            self.asked[tab].discard(source)
+            self.problems[tab].pop(source, None)
+            if request := self.requests[tab].pop(source, None):
+                request.cancel()
+                self._show_waiting(tab)
+            for table in self.query(TABS[tab]).results(PackageTable):
+                status_bar = self.query_one(f"#{tab}_status", StatusBar)
+                # The result of an action, or a progress, says more than the new count.
+                if table.remove_source(source) and status_bar.ready:
+                    status_bar.set_ready(len(table.packages))
 
     def on_search_box_search_submitted(self, message: SearchBox.SearchSubmitted) -> None:
         """Handle search submission.
@@ -450,7 +514,12 @@ class PackageManagerTUI(App):
 
     def _describe_problems(self, tab: str) -> str:
         """Return which sources a list lacks, or only has in part, as an addition to a text."""
-        problems = "; ".join(self.problems[tab])
+        late = {
+            source: f"{source.value}: turned on after the last scan"
+            for source in MANAGERS
+            if source in self.enabled and source not in self.asked[tab]
+        }
+        problems = "; ".join((self.problems[tab] | late).values())
         return f"; could not list every update: {problems}" if problems else ""
 
     def _leave(self, choice: str | None) -> None:
@@ -522,6 +591,14 @@ class PackageManagerTUI(App):
                 packages += result
         return packages, "; ".join(errors)
 
+    def _show_waiting(self, tab: str) -> None:
+        """Show which sources a list still waits for, unless an action has the status bar."""
+        if self.loading[tab] and tab not in self.quiet:
+            count = len(self.query_one(TABS[tab], PackageTable).packages)
+            names = " and ".join(source.value for source in self.loading[tab])
+            status_bar = self.query_one(f"#{tab}_status", StatusBar)
+            status_bar.show_loading(f"{count} package(s), waiting for {names}...")
+
     async def _load(
         self,
         tab: str,
@@ -543,13 +620,22 @@ class PackageManagerTUI(App):
         """
         table = self.query_one(TABS[tab], PackageTable)
         status_bar = self.query_one(f"#{tab}_status", StatusBar)
+        sources = [source for source in sources if source in self.enabled]
         waiting = self.loading[tab] = set(sources)
         table.load_packages([])
+        self.asked[tab] = set()
+        # The same dictionary: a source that is turned off is taken out of it.
+        errors: dict[PackageSource, str] = {}
+        self.problems[tab] = errors
+        if not self.enabled:
+            if tab not in self.quiet:
+                reason = "every source is off, turn one on in the Settings tab"
+                status_bar.set_error(f"{texts[1]}: {reason}")
+            return
         if tab in self.quiet:
             status_bar.spinner.display = True  # next to the result of the action
         else:
             status_bar.show_loading(texts[0])
-        errors: dict[PackageSource, str] = {}
 
         async def ask(source: PackageSource) -> None:
             try:
@@ -557,14 +643,18 @@ class PackageManagerTUI(App):
             except Exception as e:
                 packages = getattr(e, "packages", [])
                 errors[source] = f"{source.value}: {e!s}"
+            requests.pop(source)
             waiting.discard(source)
+            self.asked[tab].add(source)
             table.add_packages(packages)
-            if waiting and tab not in self.quiet:
-                names = " and ".join(source.value for source in waiting)
-                status_bar.show_loading(f"{len(table.packages)} package(s), waiting for {names}...")
+            self._show_waiting(tab)
 
-        await asyncio.gather(*(ask(source) for source in sources))
-        self.problems[tab] = list(errors.values())
+        requests = {source: asyncio.create_task(ask(source)) for source in sources}
+        self.requests[tab] = requests
+        # A source that is turned off meanwhile has its request cancelled. The others go on.
+        for result in await asyncio.gather(*requests.values(), return_exceptions=True):
+            if isinstance(result, Exception):
+                raise result
         if tab in self.quiet:
             status_bar.spinner.display = self._is_changing(tab)
             for error in errors.values():
@@ -619,15 +709,19 @@ class PackageManagerTUI(App):
         reload = {"updates": self.load_updates, "installed": self.load_installed}.get(tab)
         status_bar = self.query_one(f"#{tab}_status", StatusBar)
         total = len(packages)
-        tried = done = 0
+        tried = done = skipped = 0
         failures: list[str] = []
         copies: list[str] = []
         self.details = []
         for package in packages:
             if self.leaving:
                 break
+            if package.manager not in self.enabled:
+                skipped += 1
+                continue
+            position = tried + skipped
             status_bar.show_loading(
-                f"{words[0]} package {tried + 1} of {total}: {package.id}", tried, total
+                f"{words[0]} package {position + 1} of {total}: {package.id}", position, total
             )
             tried += 1
             try:
@@ -648,25 +742,48 @@ class PackageManagerTUI(App):
                 # The search results stay, and Enter must not install a package twice.
                 self.discover_table.deselect(package)
 
-        action = words[1]
         if copies:
             note += f". {self._shorten(copies, 'Installed for the current user', 'warning')}"
-        error = f": {self._shorten(failures, f'Not {action}', 'error')}" if failures else ""
-        if not tried:
-            status_bar.set_error(f"Nothing {action}, stopped before the {total} package(s)")
-        elif tried < total:
-            stopped = f", stopped before the other {total - tried}"
-            status_bar.set_error(
-                f"{action.capitalize()} {done}/{tried} package(s){stopped}{error}{note}"
-            )
-        elif done < total:
-            status_bar.set_error(
-                f"{action.capitalize()} {done}/{total} package(s), some failed{error}{note}"
-            )
+        error = f": {self._shorten(failures, f'Not {words[1]}', 'error')}" if failures else ""
+        if skipped:
+            note = f", {skipped} skipped because the source was turned off{note}"
+        worked, text = self._describe(words[1], (done, tried, total - skipped), error, note)
+        if worked:
+            status_bar.set_success(f"Successfully {text}")
         else:
-            status_bar.set_success(f"Successfully {action} {done} package(s){note}")
+            status_bar.set_error(text[0].upper() + text[1:])
         if reload and not self.leaving:
             self._run_listing(tab, reload)
+
+    @staticmethod
+    def _describe(
+        action: str, counts: tuple[int, int, int], error: str, note: str
+    ) -> tuple[bool, str]:
+        """Say how an action ended.
+
+        Args:
+            action: What was done, as in "updated"
+            counts: How many packages it worked for, was tried for and was meant for
+            error: What failed
+            note: More to tell
+
+        Returns:
+            Whether it worked for all of them, and the text
+        """
+        done, tried, total = counts
+        if not total:
+            return False, f"Nothing {action}{note}"
+        if not tried:
+            return False, f"Nothing {action}, stopped before the {total} package(s){note}"
+        if tried < total:
+            stopped = f", stopped before the other {total - tried}"
+            return False, f"{action} {done}/{tried} package(s){stopped}{error}{note}"
+        if done < total:
+            return (
+                False,
+                f"{action} {done}/{total} package(s), some failed{error}{note}",
+            )
+        return True, f"{action} {done} package(s){note}"
 
     def _shorten(self, texts: list[str], title: str, severity: SeverityLevel) -> str:
         """Return the first texts for the status; if there are more, a notification has all."""

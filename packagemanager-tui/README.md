@@ -7,7 +7,7 @@ Modern terminal user interface for managing Windows packages from winget and Pow
 - **Discover Tab**: Search and install packages from winget and the PowerShell Gallery
 - **Updates Tab**: View and install available package updates
 - **Installed Tab**: View and uninstall installed packages
-- **Settings Tab**: Application information and keyboard shortcuts
+- **Settings Tab**: Turn package sources on and off; also shows the keyboard shortcuts
 - **Async Operations**: The screen stays usable while winget and PowerShell run: an animated indicator shows that something runs, and bulk operations show which package of how many is being changed
 - **Multi-Select**: Use checkboxes to select multiple packages for bulk operations
 - **Adapts to the Terminal**: Column widths follow the window. When it is narrow, the longest names and IDs are cut with `…` first
@@ -124,7 +124,8 @@ For the PowerShell Gallery:
 **Privacy:** the scan for updates sends the names of your installed modules that came from
 the gallery to the gallery, to ask for their newest versions. It runs when the application
 starts and whenever the Updates tab is refreshed. Modules from other repositories are not
-part of it.
+part of it. Turning the gallery off in the [Settings](#settings) tab prevents it, also at
+the next start.
 
 Before you install a module, know that:
 
@@ -136,6 +137,30 @@ Windows PowerShell cannot load its module commands when no execution policy is s
 that case, and only then, the application sets the policy to `RemoteSigned` for the
 PowerShell process it starts; nothing is changed on the computer. A policy that you or
 your organization have set stays as it is, and an error tells when it is in the way.
+
+### Settings
+
+The Settings tab has a switch for each package source. `Up` and `Down` go from one to
+the next, `Space` or `Enter` changes it. A source that is off is not asked for anything,
+and its packages leave the lists at once. After turning a source on, refresh a list to
+see its packages.
+
+The choice is saved in `%APPDATA%\packagemanager-tui\settings.toml` (on other systems in
+`~/.config/packagemanager-tui/settings.toml`, or under `XDG_CONFIG_HOME`):
+
+```toml
+[sources]
+winget = true
+powershell_gallery = false
+```
+
+The application changes only these lines, so other settings and your comments stay. It
+reports a file that it cannot read at the start, turns every source on, and does not
+change the file until you have corrected or deleted it. When only a value is wrong, such
+as `winget = "no"`, the next switch that you change replaces it.
+
+Turning a source off during an action skips the packages of that source that are still to
+come; the one being changed is completed.
 
 ### Command Line Options
 
@@ -174,6 +199,7 @@ putting the new one in place, `packagemanager-tui.exe` is missing. Rename
 - **package_manager.py**: Winget integration and async package operations
 - **powershell_gallery.py**: PowerShell Gallery integration, through PowerShell
 - **widgets.py**: Custom TUI widgets (PackageTable, SearchBox, StatusBar)
+- **settings.py**: The settings file
 - **version.py**: The application version; bump it before tagging a release
 - **updater.py**: Self-update functionality via GitHub releases
 - **build.spec**: PyInstaller configuration for EXE generation
