@@ -244,6 +244,31 @@ def test_a_partial_language_needs_a_full_one_first() -> None:
         client.get_file_list("Current", "x64", ["ga-ie", "en-us"])
 
 
+@pytest.mark.parametrize(
+    "answer",
+    [
+        None,
+        [],
+        {},
+        make_answer(version=None),
+        make_answer(files=None),
+        make_answer(files=[None]),
+        make_answer(files=[*make_answer()["files"], {"name": "a.cab"}]),
+    ],
+)
+def test_an_answer_of_another_form_is_reported(answer: Any) -> None:
+    client, _ = make_client(answer)
+    with pytest.raises(ValueError, match="Unexpected answer"):
+        client.get_file_list("Current", "x64", ["en-us"])
+
+
+@pytest.mark.parametrize("answer", [None, {}, [None], [{"name": "Current"}]])
+def test_channels_of_another_form_are_reported(answer: Any) -> None:
+    client, _ = make_client(answer)
+    with pytest.raises(ValueError, match=r"Unexpected answer|does not list"):
+        client.get_versions("Current")
+
+
 def test_versions_of_a_channel() -> None:
     updates = [{"legacyVersion": v} for v in (VERSION, "16.0.20625.20174", VERSION)]
     client, session = make_client([{"name": "Current", "updates": updates}])

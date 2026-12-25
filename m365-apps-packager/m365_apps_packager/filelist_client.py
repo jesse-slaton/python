@@ -5,7 +5,8 @@ https://learn.microsoft.com/en-us/office/client-developer/shared/manageability-a
 """
 
 import re
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
 
@@ -60,6 +61,15 @@ class FileList:
         return sum(file.size for file in self.files)
 
 
+@contextmanager
+def _reads_an_answer() -> Iterator[None]:
+    """Report an answer without the expected fields as such, and not as a programming error."""
+    try:
+        yield
+    except (AttributeError, KeyError, TypeError) as e:
+        raise ValueError(f"Unexpected answer from Microsoft: {type(e).__name__}: {e}") from e
+
+
 class FileListClient:
     """Reads the file list API and the content delivery network (CDN)."""
 
@@ -71,6 +81,7 @@ class FileListClient:
         # The API refuses the default name of the requests library with HTTP 403.
         self.session.headers["User-Agent"] = "office-filelist-client/1.0"
 
+    @_reads_an_answer()
     def get_versions(self, channel: str) -> list[str]:
         """Return the versions the API lists for a channel, in its order.
 
@@ -81,6 +92,7 @@ class FileListClient:
                 return list(dict.fromkeys(update["legacyVersion"] for update in entry["updates"]))
         raise ValueError(f"The API does not list the channel {channel}")
 
+    @_reads_an_answer()
     def get_file_list(
         self,
         channel: str,
