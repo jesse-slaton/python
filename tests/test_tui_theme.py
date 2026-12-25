@@ -62,6 +62,36 @@ def test_an_unknown_theme_is_reported(settings_file: Path, text: str) -> None:
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize(
+    ("text", "start", "parts"),
+    [
+        ("[sources", "Every source is on and the theme is dark: cannot read ", 1),
+        ("sources = 1\n[display]\ntheme = 1\n", "Every source is on: cannot use ", 2),
+    ],
+)
+def test_both_effects_of_an_unusable_file_are_reported(
+    settings_file: Path, text: str, start: str, parts: int
+) -> None:
+    settings_file.parent.mkdir()
+    settings_file.write_text(text, encoding="utf-8")
+    error = PackageManagerTUI().settings_error
+    assert error.startswith(start)
+    assert error.count("; the theme is dark: cannot use ") == parts - 1
+    assert error.count(str(settings_file)) == parts
+
+
+def test_only_the_switch_changes_the_theme(settings_file: Path) -> None:
+    async def scenario() -> None:
+        app = PackageManagerTUI()
+        async with app.run_test(size=(100, 40)) as pilot:
+            await settle(pilot)
+            offered = [command.title for command in app.get_system_commands(app.screen)]
+            assert "Quit" in offered
+            assert "Theme" not in offered
+
+    asyncio.run(scenario())
+
+
 def test_two_applications_do_not_undo_each_other(settings_file: Path) -> None:
     async def scenario() -> None:
         # Both have the settings from the time before the other one changed something.

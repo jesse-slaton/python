@@ -8,11 +8,11 @@ Built with Textual framework for async operations and rich UI.
 import argparse
 import asyncio
 import sys
-from collections.abc import Awaitable, Callable, Collection
+from collections.abc import Awaitable, Callable, Collection, Iterable
 from typing import Any, ClassVar
 
 from rich.text import Text
-from textual.app import App, ComposeResult
+from textual.app import App, ComposeResult, SystemCommand
 from textual.binding import Binding, BindingType
 from textual.containers import Horizontal, Vertical
 from textual.notifications import SeverityLevel
@@ -193,21 +193,33 @@ class PackageManagerTUI(App):
         # Tabs whose status shows an action or its result: a listing does not replace it
         self.quiet: set[str] = set()
         self.settings_file = settings.settings_path()
-        self.settings_error = ""
+        problems: dict[str, list[str]] = {}  # what cannot be read or used, and the effects
         try:
             self.enabled = settings.load_sources(self.settings_file)
         except settings.SettingsError as e:
             self.enabled = set(PackageSource)
-            self.settings_error = f"Every source is on: {e!s}"
+            problems.setdefault(str(e), []).append("every source is on")
         self.light = False
         try:
             self.light = settings.load_theme(self.settings_file) == "light"
         except settings.SettingsError as e:
-            self.settings_error = self.settings_error or f"The theme is dark: {e!s}"
+            problems.setdefault(str(e), []).append("the theme is dark")
+        text = "; ".join(f"{' and '.join(effects)}: {e}" for e, effects in problems.items())
+        self.settings_error = text[:1].upper() + text[1:]
 
     def get_default_screen(self) -> Screen[None]:
         """Create the main screen, with the shortcuts that dialogs must not have."""
         return MainScreen(id="_default")
+
+    def get_system_commands(self, screen: Screen[Any]) -> Iterable[SystemCommand]:
+        """List what the command palette offers.
+
+        Not Textual's own choice of a theme: it would leave the switch for the theme wrong,
+        and save nothing.
+        """
+        for command in super().get_system_commands(screen):
+            if command.callback != self.action_change_theme:
+                yield command
 
     def compose(self) -> ComposeResult:
         """Create child widgets."""
