@@ -85,21 +85,33 @@ function Get-Entry {
     param([string[]]$Types)
 
     foreach ($Type in $Types | Where-Object { $Roots[$_] }) {
-        foreach ($Key in Get-ChildItem -LiteralPath $Roots[$Type] -ErrorAction SilentlyContinue) {
-            [pscustomobject]@{
-                Path = $Key.PSPath
-                Id = $Key.PSChildName
-                Name = [string]$Key.GetValue('DisplayName')
-                Version = [string]$Key.GetValue('DisplayVersion')
-                Publisher = [string]$Key.GetValue('Publisher')
-                # Windows hides system components, such as the parts of a larger installer
-                IsHidden = $Key.GetValue('SystemComponent') -eq 1
-                IsMsi = $Key.GetValue('WindowsInstaller') -eq 1
-                IsBurn = [bool]$Key.GetValue('BundleCachePath')
-                Command = [string]$Key.GetValue('UninstallString')
-                QuietCommand = [string]$Key.GetValue('QuietUninstallString')
+        # A new user has no list of programs yet
+        if (-not (Test-Path -LiteralPath $Roots[$Type])) { continue }
+        # This stops the script when the list cannot be read. It would look empty otherwise
+        $null = Get-Item -LiteralPath $Roots[$Type]
+        foreach ($Key in Get-ChildItem -LiteralPath $Roots[$Type] -ErrorAction SilentlyContinue -ErrorVariable Problems) {
+            try {
+                [pscustomobject]@{
+                    Path = $Key.PSPath
+                    Id = $Key.PSChildName
+                    Name = [string]$Key.GetValue('DisplayName')
+                    Version = [string]$Key.GetValue('DisplayVersion')
+                    Publisher = [string]$Key.GetValue('Publisher')
+                    # Windows hides system components, such as the parts of a larger installer
+                    IsHidden = $Key.GetValue('SystemComponent') -eq 1
+                    IsMsi = $Key.GetValue('WindowsInstaller') -eq 1
+                    IsBurn = [bool]$Key.GetValue('BundleCachePath')
+                    Command = [string]$Key.GetValue('UninstallString')
+                    QuietCommand = [string]$Key.GetValue('QuietUninstallString')
+                }
+            }
+            catch {
+                # An uninstaller can delete a key while this reads it. Then it is not in the list
+                if (Test-Path -LiteralPath $Key.PSPath) { Write-Warning "$($Key.PSPath) cannot be read: $_" }
             }
         }
+        $Problems | Where-Object { $_.CategoryInfo.Category -eq 'PermissionDenied' } |
+            ForEach-Object { Write-Warning "An entry in $($Roots[$Type]) cannot be read: $_" }
     }
 }
 
@@ -118,6 +130,7 @@ function Get-Listed {
         if (-not $HasName -and -not $HasCode) { continue }
         $Publisher = Get-PublisherKey $Entry.Publisher
         $HasOrigin = $HasCode -or ($Publisher -and $Publisher -in $Publishers)
+        $Entry | Add-Member HasCode $HasCode
         $Entry | Add-Member HasOrigin ([bool]($HasName -and $HasOrigin))
         $Entry | Add-Member Certain ([bool]($HasName -and $HasOrigin))
         $Entry
@@ -129,6 +142,26 @@ function Get-Installed {
     param($Software)
 
     Get-Listed $Software | Where-Object { $_.Certain }
+}
+
+# The same software, wherever the list for the computer has it
+function Get-Everywhere {
+    param($Software)
+
+    $Everywhere = $Software.Clone()
+    if (-not $UserScope) {
+        $Everywhere.Types = @($Roots.Keys | Where-Object { $_ -ne 'Active User' })
+    }
+    return $Everywhere
+}
+
+# What surely is the software too, but in the part of the list for another architecture. There
+# can be a package for each, and none of them removes the software of another.
+function Get-Elsewhere {
+    param($Software)
+
+    $Own = @(Get-Installed $Software).Path
+    Get-Installed (Get-Everywhere $Software) | Where-Object { $_.Path -notin $Own }
 }
 
 # What can be the software, but is not certain to be: it is reported, and never touched
@@ -185,9 +218,9 @@ function Test-UpToDate {
 
 # Some installers and uninstallers go on in another process, so allow five minutes
 function Wait-For {
-    param([scriptblock]$Condition)
+    param([scriptblock]$Condition, [int]$Tries = 60)
 
-    for ($Try = 0; $Try -lt 60; $Try++) {
+    for ($Try = 0; $Try -lt $Tries; $Try++) {
         if (& $Condition) { return $true }
         Start-Sleep -Seconds 5
     }
@@ -258,19 +291,23 @@ function Test-Nsis {
     return $Text.Contains((-join [char[]](0xEF, 0xBE, 0xAD, 0xDE)) + 'NullsoftInst')
 }
 
-# Stop unless Windows Installer knows a product by the name of the software. Only the command
-# of an entry says that they belong together, and a wrong one would remove something else.
+# Stop unless Windows Installer knows a product by the name and the publisher of the software.
+# Only the command of an entry says that they belong together, and a wrong one would remove
+# something else.
 function Assert-Product {
     param($Software, $Entry, [string]$Code)
 
-    $Name = ''
+    $Name, $Publisher = '', ''
     try {
         $Installer = New-Object -ComObject WindowsInstaller.Installer
         $Name = [string]$Installer.ProductInfo($Code, 'InstalledProductName')
+        $Publisher = [string]$Installer.ProductInfo($Code, 'Publisher')
     }
-    catch { Write-Warning "Windows Installer does not tell the name of ${Code}: $_" }
-    if ($Name -notmatch $Software.NamePattern) {
-        throw "It is not certain that the command of $($Entry.Name), key $($Entry.Id), removes it and not '$Name': $Code"
+    catch { Write-Warning "Windows Installer does not tell what ${Code} is: $_" }
+    $Key = Get-PublisherKey $Publisher
+    $Publishers = @($Software.Publishers | ForEach-Object { Get-PublisherKey $_ })
+    if ($Name -notmatch $Software.NamePattern -or -not $Key -or $Key -notin $Publishers) {
+        throw "It is not certain that the command of $($Entry.Name), key $($Entry.Id), removes it and not '$Name' by '$Publisher': $Code"
     }
 }
 
@@ -317,36 +354,61 @@ function Get-RemoveCommand {
     return $Command
 }
 
+# All that the script goes by in an entry, to see whether it has changed
+function Get-EntryText {
+    param($Entry)
+
+    $Entry.Path, $Entry.Name, $Entry.Version, $Entry.Publisher, $Entry.Command, $Entry.QuietCommand -join '|'
+}
+
+# Whether Windows no longer lists an entry. An uninstaller can change everything in it and then
+# fail, so only its place counts. A key can stay there without a name, and then it is not listed.
+function Test-Gone {
+    param($Software, $Entry)
+
+    if (-not (Test-Path -LiteralPath $Entry.Path)) { return $true }
+    return @(Get-Entry $Software.Types | Where-Object { $_.Path -eq $Entry.Path -and -not $_.Name }).Count -gt 0
+}
+
 function Remove-Installed {
     param($Software)
 
     $Installed = @(Get-Installed $Software)
-    # Both parts of the list for the computer, in case that an entry moves
-    $Everywhere = $Software.Clone()
-    if (-not $UserScope) { $Everywhere.Types = @($Roots.Keys | Where-Object { $_ -ne 'Active User' }) }
-    $Others = @(Get-Listed $Everywhere | Where-Object { $_.Path -notin $Installed.Path }).Path
+    $Everywhere = Get-Everywhere $Software
+    $Others = @(Get-Listed $Everywhere | Where-Object { $_.Path -notin $Installed.Path } |
+            ForEach-Object { Get-EntryText $_ })
     foreach ($Entry in $Installed) {
-        # An uninstaller that fails can change its entry, and the script would not know it any
-        # more. So what counts is whether Windows still lists something in that place.
-        $Gone = { $Entry.Path -notin @(Get-Entry $Software.Types | Where-Object { $_.Name }).Path }
+        $Gone = { Test-Gone $Software $Entry }
         # The removal of one entry can take others with it
         if (& $Gone) { continue }
         Write-Host "Removing $(Format-Entry $Entry)"
+        $Tries = 60
         $Command = Get-RemoveCommand $Software $Entry
+        # Removing the ones before it can take long, and meanwhile this one can have changed
+        $Now = Get-Entry $Software.Types | Where-Object { $_.Path -eq $Entry.Path }
+        if ((Get-EntryText $Now) -cne (Get-EntryText $Entry)) {
+            throw "This has changed while the script ran, so it is not removed: $(Format-Entry $Entry)"
+        }
         $Code = Invoke-Program $Command.Path $Command.Arguments
         if ($Code -ne 0 -and -not $RestartCodes[$Code]) {
-            # After a failure, an entry without a name is a rest of the software
-            $Gone = { $Entry.Path -notin @(Get-Entry $Software.Types).Path }
+            # After a failure, a key without a name is a rest of the software too. Some
+            # uninstallers go on in another process, so allow half a minute
+            $Gone = { -not (Test-Path -LiteralPath $Entry.Path) }
+            $Tries = 6
         }
+        $IsGone = Wait-For $Gone $Tries
         # Uninstallers do not agree on exit codes: what counts is that it is gone.
         # 1605: Windows Installer does not know the product any more
-        if ($RestartCodes[$Code] -or -not (& $Gone)) {
+        if ($RestartCodes[$Code] -or -not $IsGone) {
             Assert-ExitCode $Code $RestartCodes @(1605) 'The uninstaller'
         }
-        if (-not (Wait-For $Gone)) { throw "$($Entry.Name) is still installed" }
+        if (-not $IsGone) { throw "$($Entry.Name) is still installed" }
     }
-    # An uninstaller can move its entry, and the removal of one entry can bring back another
-    $Left = @(Get-Listed $Everywhere | Where-Object { $_.HasOrigin -and $_.Path -notin $Others })
+    # The removal of one entry can bring back another, and an uninstaller can move its entry,
+    # also to the other part of the list or over another entry
+    $Left = @($Installed | Where-Object { -not (Test-Gone $Software $_) })
+    $Left += @(Get-Listed $Everywhere | Where-Object {
+            ($_.HasOrigin -or $_.HasCode) -and $_.Path -notin $Installed.Path -and (Get-EntryText $_) -notin $Others })
     if ($Left) { throw "It is in Windows' list again: $(Format-Entry $Left)" }
 }
 """
@@ -427,10 +489,16 @@ __USER_CHECK__    $Installed = @(Get-Installed $Main)
     if ($Installed) {
         if ($Similar) { Write-Warning "This is not certain to be the same, so it is left alone: $(Format-Entry $Similar)" }
         Remove-Installed $Main
+        if ($Other = @(Get-Elsewhere $Main)) {
+            Write-Warning "$($Main.Name) is also installed as $(Format-Entry $Other), which this package is not for"
+        }
         Write-Host "$($Main.Name) is removed"
     }
     elseif ($Similar) {
         throw "Nothing is removed, because it is not certain that this is $($Main.Name) by $($Main.Publishers -join ' or '): $(Format-Entry $Similar)"
+    }
+    elseif ($Other = @(Get-Elsewhere $Main)) {
+        throw "$($Main.Name) is installed as $(Format-Entry $Other), which this package is not for"
     }
     else { Write-Host "$($Main.Name) is not installed: nothing to do" }
 """

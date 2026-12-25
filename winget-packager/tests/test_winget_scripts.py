@@ -48,13 +48,26 @@ function Set-NextState {
     if ($null -ne $Result) { ConvertTo-Json @($Result) | Set-Content -LiteralPath $State }
     $global:Runs++
 }
-function Get-ChildItem { param($LiteralPath, $ErrorAction)
+function Get-ChildItem { [CmdletBinding()] param($LiteralPath)
     foreach ($Entry in Get-State | Where-Object { $_.Root -eq $LiteralPath }) {
+        if ($Entry.Broken -eq 'denied') { Write-Error 'no access' -Category PermissionDenied; continue }
         $Entry | Add-Member PSChildName $Entry.Key
         $Entry | Add-Member PSPath "$LiteralPath\$($Entry.Key)"
-        $Entry | Add-Member ScriptMethod GetValue { param($Name) $this.$Name } -PassThru
+        $Entry | Add-Member ScriptMethod GetValue { param($Name)
+            # As .NET does when somebody deletes the key meanwhile
+            if ($this.Broken) { throw [IO.IOException]'Illegal operation on a registry key' }
+            $this.$Name } -PassThru
     }
 }
+function Test-Path {
+    $Path = $args | Where-Object { $_ -like 'HK*' }
+    if (-not $Path) { return Microsoft.PowerShell.Management\Test-Path @args }
+    if ($Path -eq $env:MISSING) { return [bool](Get-State | Where-Object { $_.Root -eq $Path }) }
+    if ($Path -like '*\Uninstall') { return $true }
+    [bool](Get-State | Where-Object { "$($_.Root)\$($_.Key)" -eq $Path -and $_.Broken -ne 'deleted' }) }
+function Get-Item { param($LiteralPath)
+    if ($LiteralPath -eq $env:MISSING -and -not (Test-Path $LiteralPath)) { throw 'Cannot find path' }
+    if ($LiteralPath -eq $env:UNREADABLE) { throw 'Requested registry access is not allowed.' } }
 function Start-Sleep { param($Seconds) Add-Call "sleep $Seconds"
     if ($env:AFTER_SLEEP) { Set-NextState } }
 function Start-Process { param($FilePath, $ArgumentList, [switch]$PassThru)
@@ -74,10 +87,10 @@ function New-Object { param($TypeName, $ArgumentList, $Property, $ComObject)
     [pscustomobject]@{} | Add-Member ScriptMethod RelatedProducts { param($Code)
         Get-State | Where-Object { $_.UpgradeCode -eq $Code } | ForEach-Object { $_.Key } } -PassThru |
         Add-Member ScriptMethod ProductInfo { param($Code, $Name)
-            # $env:PRODUCT is the only product that Windows Installer knows, as {code}=name
-            $Known, $Value = $env:PRODUCT -split '=', 2
-            if ($Code -ne $Known -or $Name -ne 'InstalledProductName') { throw 'unknown product' }
-            $Value } -PassThru
+            # $env:PRODUCT is the only one that Windows Installer knows, as {code}=name=publisher
+            $Known, $Product, $Publisher = $env:PRODUCT -split '='
+            if ($Code -ne $Known) { throw 'unknown product' }
+            @{ InstalledProductName = $Product; Publisher = $Publisher }[$Name] } -PassThru
 }
 """
 
@@ -370,7 +383,7 @@ def test_the_language_of_the_computer_changes_nothing(computer: Computer) -> Non
 @needs_powershell
 def test_the_last_wait_is_not_in_vain(computer: Computer) -> None:
     """What appears during the last wait counts."""
-    script = install(make_software()).replace("$Try -lt 60", "$Try -lt 1")
+    script = install(make_software()).replace("$Tries = 60", "$Tries = 1")
     computer.succeeds("Installed: App 1.10", script, [], [entry()], AFTER_SLEEP="1")
 
 
@@ -561,7 +574,7 @@ def test_remove(computer: Computer, kind: str, values: dict[str, Any], call: str
     values = {k: v.replace("{0}", path) if isinstance(v, str) else v for k, v in values.items()}
     Path(path).write_bytes(NSIS)
     computer.set(entry("0.9", **values))
-    env = {"PLACE": str(Path(path).parent), "PRODUCT": f"{CODE}=App"}
+    env = {"PLACE": str(Path(path).parent), "PRODUCT": f"{CODE}=App=Vendor"}
     computer.succeeds("App is removed", remove(make_software(kind)), [], **env)
     assert computer.calls == [call.replace("{0}", path)]
 
@@ -635,22 +648,28 @@ def test_a_product_that_only_the_command_names_must_be_the_software(computer: Co
     computer.set(app)
     # Another product, one without a name, one that is not installed, and no answer at all
     other = CODE.replace("1}", "2}")
-    for product in (f"{CODE}=App Tools", f"{CODE}=", f"{other}=App", ""):
+    script = remove(make_software("exe", display_publisher="(?)"))
+    known = f"{CODE}=App=Vendor"
+    products = [f"{CODE}=App Tools=Vendor", f"{CODE}==Vendor", f"{other}=App=Vendor", ""]
+    # The same name by another publisher, or by nobody. A manifest's can have no name either
+    for product in (*products, f"{CODE}=App=Other", f"{CODE}=App="):
         computer.fails(message, script, PRODUCT=product)
     # A quiet command is no better
     quiet = {"UninstallString": None, "QuietUninstallString": f"msiexec.exe /x {CODE} /quiet"}
     computer.set({**app, **quiet})
-    computer.fails(message, script, PRODUCT=f"{CODE}=App Tools")
+    computer.fails(message, script, PRODUCT=products[0])
     computer.set({**app, "QuietUninstallString": f"msiexec.exe /x {other} /quiet"})
-    computer.fails("It is not clear which product removes App", script, PRODUCT=f"{CODE}=App")
+    computer.fails("It is not clear which product removes App", script, PRODUCT=known)
     computer.set(app)
-    computer.fails(message, script, PRODUCT=f"{CODE}=App", NO_COM="1")
+    computer.fails(message, script, PRODUCT=known, NO_COM="1")
     assert computer.calls == []
     # A manifest can have another name for the software than the entry
     renamed = make_software("exe", product_codes=(CODE,))
     for product, software in (("App 0.9 (x64)", make_software("exe")), ("app", renamed)):
         computer.set(app)
-        computer.succeeds("App is removed", remove(software), [], PRODUCT=f"{CODE}={product}")
+        computer.succeeds(
+            "App is removed", remove(software), [], PRODUCT=f"{CODE}={product}=Vendor Ltd"
+        )
     assert computer.calls == [GUID_CALL, GUID_CALL]
 
 
@@ -662,6 +681,10 @@ def test_remove_checks_that_the_software_is_gone(computer: Computer) -> None:
     computer.fails("App is still installed", script)
     assert computer.calls.count("sleep 5") == 60
     computer.fails("The uninstaller failed with exit code 7", script, codes="7")
+    # It can go on in another process, but not for long after a failure
+    assert computer.calls.count("sleep 5") == 66
+    computer.succeeds("App is removed", script, None, None, [], codes="7", AFTER_SLEEP="1")
+    computer.set(installed)
     # Windows Installer does not know it any more, but the entry goes only later
     computer.fails("App is still installed", script, codes="1605")
     # Gone is gone, whatever the exit code says; a restart is still reported
@@ -679,9 +702,9 @@ def test_a_changed_entry_is_not_gone(computer: Computer, change: dict[str, Any])
     changed = [{**installed, **change}]
     computer.fails("failed with exit code 7", remove(software), changed, codes="7")
     computer.set(installed)
-    # Some go on in another process. This one never ends
+    # Some go on in another process. This one never ends, and the failed one had half a minute
     computer.fails("App is still installed", remove(software), changed)
-    assert computer.calls.count("sleep 5") == 60
+    assert computer.calls.count("sleep 5") == 6 + 60
     computer.set(installed)
     computer.succeeds("App is removed", remove(software), changed, changed, [], AFTER_SLEEP="1")
 
@@ -721,6 +744,121 @@ def test_a_removal_that_brings_another_entry_back(computer: Computer) -> None:
     Path(computer.uninstaller).write_bytes(NSIS)
     script = remove(make_software("nullsoft"))
     computer.fails("in Windows' list again: App 1.0", script, [two], [one])
+
+
+@needs_powershell
+def test_an_entry_over_another_copy_is_not_gone(computer: Computer) -> None:
+    """The software is there twice, and the uninstaller moves one entry over the other."""
+    ours = entry("1.9", UninstallString=computer.uninstaller)
+    other = {**ours, "Root": MACHINE32, "DisplayVersion": "1.0"}
+    computer.set(ours, other)
+    script = remove(make_software("msi"))
+    computer.fails("in Windows' list again: App 1.9", script, [{**ours, "Root": MACHINE32}])
+
+
+@needs_powershell
+def test_an_entry_that_comes_back_without_its_publisher(computer: Computer) -> None:
+    one, two = (
+        entry(version, Key=version, QuietUninstallString=computer.uninstaller)
+        for version in ("1.0", "1.1")
+    )
+    computer.set(one, two)
+    back = [{**one, "Publisher": None}]
+    computer.fails("list again: App 1.0", remove(make_software("exe")), [two], back)
+
+
+@needs_powershell
+def test_an_entry_that_moves_and_gets_another_name(computer: Computer) -> None:
+    """Its key is still the product code of this software."""
+    old = entry("1.9", Key=CODE, WindowsInstaller=1)
+    computer.set(old)
+    moved = [{**old, "Root": MACHINE32, "DisplayName": "Rest of it"}]
+    script = remove(make_software("msi", product_codes=(CODE,)))
+    computer.fails("in Windows' list again: Rest of it 1.9", script, moved)
+
+
+@needs_powershell
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"DisplayVersion": "2.0"},
+        {"DisplayName": "Another"},
+        {"Publisher": "Other"},
+        {"QuietUninstallString": "other.exe /q"},
+        {"UninstallString": "other.exe"},
+    ],
+)
+def test_an_entry_that_changes_before_its_turn_is_left_alone(
+    computer: Computer, change: dict[str, Any]
+) -> None:
+    one, two = (
+        entry(version, Key=version, QuietUninstallString=computer.uninstaller)
+        for version in ("1.0", "1.1")
+    )
+    computer.set(one, two)
+    script = remove(make_software("exe"))
+    computer.fails("not removed: App 1.1", script, [{**two, **change}], [])
+    assert len(computer.work) == 1
+
+
+@needs_powershell
+def test_the_other_architecture_is_left_alone(computer: Computer) -> None:
+    ours = entry(Key=CODE, WindowsInstaller=1)
+    other = entry("1.0", MACHINE32)
+    script = remove(make_software("msi"))
+    computer.set(ours, other)
+    kept = "App is also installed as App 1.0 by 'Vendor, Inc.', key App_is1, which this package"
+    computer.succeeds(kept, script, [other])
+    # Its removal does not say that all is well, also when the entry has moved there
+    message = (
+        "App is installed as App 1.0 by 'Vendor, Inc.', key App_is1, which this package is not"
+    )
+    computer.fails(message, script)
+    computer.set(ours)
+    computer.fails("is not for", remove(make_software("msi", architecture="x86")))
+    assert len(computer.work) == 1
+    # A user's script is not for the computer, and somebody else's software is not this one
+    computer.succeeds("nothing to do", remove(make_software("inno"), user=True))
+    computer.set({**other, "Publisher": "Other"})
+    computer.succeeds("nothing to do", script)
+
+
+@needs_powershell
+def test_a_list_that_cannot_be_read_is_not_empty(computer: Computer) -> None:
+    scripts = (install(make_software("inno")), remove(make_software("inno")))
+    for script in scripts:
+        for root in (MACHINE, MACHINE32):
+            computer.fails("registry access is not allowed", script, UNREADABLE=root)
+    assert computer.calls == []
+
+
+@needs_powershell
+def test_a_new_user_has_no_list(computer: Computer) -> None:
+    app = [entry(root=USER)]
+    computer.succeeds("Installed", install(make_software("inno"), user=True), app, MISSING=USER)
+    computer.set()
+    script = remove(make_software("inno"), user=True)
+    computer.succeeds("nothing to do", script, MISSING=USER)
+
+
+@needs_powershell
+def test_an_entry_that_cannot_be_read_is_reported(computer: Computer) -> None:
+    app = entry(UninstallString=computer.uninstaller)
+    script = remove(make_software("inno"))
+    for problem in ("denied", "damaged"):
+        other = entry(DisplayName="Other", Key="secret", Broken=problem)
+        computer.set(app, other)
+        result = computer.run(script, [other])
+        assert result.returncode == 0, result.stderr
+        assert "cannot be read" in result.stdout
+        # Its own place is not empty when something unreadable is there
+        computer.set(app)
+        computer.fails("App is still installed", script, [{**app, "Broken": problem}])
+    # Windows has deleted it just now
+    computer.set(app)
+    result = computer.run(script, [{**app, "Broken": "deleted"}])
+    assert result.returncode == 0, result.stderr
+    assert "cannot be read" not in result.stdout
 
 
 @needs_powershell
