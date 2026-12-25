@@ -113,7 +113,7 @@ class PackageTable(DataTable):
         cells = {"Name": package.name, "ID": package.id, "Version": package.version}
         if self.show_updates:
             cells["Available"] = package.available_version or ""
-        return cells | {"Source": package.source}
+        return cells | {"Source": package.shown_source}
 
     def _widths(self) -> dict[str, int]:
         """Return the column widths that suit the packages and the terminal."""
@@ -139,12 +139,19 @@ class PackageTable(DataTable):
         Args:
             packages: List of packages to display
         """
-        self.packages = packages
+        self.packages = []
         self.selected_rows.clear()
         self.clear()
         self.wanted = {header: cell_len(header) for header in self._cells(Package("", "", ""))}
+        self.add_packages(packages)
 
-        for index, package in enumerate(packages):
+    def add_packages(self, packages: list[Package]) -> None:
+        """Add packages below the others; the cursor and the selection stay.
+
+        Args:
+            packages: More packages to display
+        """
+        for package in packages:
             cells = self._cells(package)
             for header, text in cells.items():
                 self.wanted[header] = max(self.wanted[header], cell_len(text))
@@ -152,8 +159,9 @@ class PackageTable(DataTable):
                 UNAVAILABLE if package.id_is_shortened else UNCHECKED,
                 # Text, not str: as markup, "[beta]" in a name disappears and "[/x]" is an error.
                 *(Text(text, no_wrap=True, overflow="ellipsis") for text in cells.values()),
-                key=str(index),
+                key=str(len(self.packages)),
             )
+            self.packages.append(package)
         self._fit()
 
     def _select(self, index: int, selected: bool) -> None:
@@ -330,13 +338,14 @@ class StatusBar(Horizontal):
         if total is not None:
             self.progress.update(total=total, progress=done)
 
-    def set_ready(self, count: int = 0) -> None:
+    def set_ready(self, count: int = 0, note: str = "") -> None:
         """Set status to ready state.
 
         Args:
             count: Number of packages
+            note: More to tell
         """
-        self.update_status("Ready", count)
+        self.update_status(f"Ready ({note})" if note else "Ready", count)
 
     def set_error(self, message: str) -> None:
         """Set status to error state.

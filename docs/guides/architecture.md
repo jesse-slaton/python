@@ -33,7 +33,7 @@ Catalog Fetcher has its own `tests/` folder.
 
 A [Textual](https://textual.textualize.io/) app with four tabs. The widgets hold no
 winget logic: they send messages to the app, and the app starts a Textual worker that
-awaits the package manager, so the screen reacts while winget runs.
+awaits the package managers, so the screen reacts while they run.
 
 ```mermaid
 flowchart TB
@@ -52,14 +52,18 @@ flowchart TB
     workers -->|packages| table
     workers -->|progress, result| status
   end
-  workers -->|await| manager["WingetManager"]
+  workers -->|await| manager["WingetManager"] & gallery["PowerShellGallery"]
   manager -->|asyncio subprocess| winget[["winget"]]
   winget -->|text output| manager
-  manager -->|"Package objects"| workers
+  gallery -->|asyncio subprocess| powershell[["PowerShell"]]
+  powershell -->|JSON lines| gallery
+  manager & gallery -->|"Package objects"| workers
 ```
 
 Each winget command is a child process that the app awaits, and its text output is
-parsed into `Package` objects. The app scans for updates when it starts; the
+parsed into `Package` objects. PowerShell runs constant scripts that answer in JSON; names
+and versions reach them as environment variables. A list asks both sources at the same
+time and shows each one's packages when they arrive. The app scans for updates when it starts; the
 **Installed** tab stays empty until **Refresh List** is chosen. Several selected packages are handled one
 after the other. Only one action runs at a time, and none starts while the list it would
 use is loading.

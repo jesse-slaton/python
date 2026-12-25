@@ -3,7 +3,7 @@
 Three tools for managing Windows software, and the tooling they share:
 
 - **Package Manager TUI**: a terminal interface to search, install, update and
-  remove packages with winget. See its
+  remove packages with winget and the PowerShell Gallery. See its
   [command line](https://jesse-slaton.github.io/python/reference/cli/packagemanager-tui/)
   and [API](https://jesse-slaton.github.io/python/reference/packagemanager-tui/).
 - **Update Catalog Fetcher**: a command-line tool that downloads a Windows update
