@@ -591,7 +591,9 @@ class PackageManagerTUI(App):
             The packages of the sources that answered, and what the others reported
         """
         self.checks = {
-            source: asyncio.create_task(MANAGERS[source].get_installed()) for source in sources
+            source: asyncio.create_task(MANAGERS[source].get_installed())
+            for source in sources
+            if not self._is_left_out(source)  # it can be turned off before this starts
         }
         results = await asyncio.gather(*self.checks.values(), return_exceptions=True)
         packages: list[Package] = []

@@ -540,6 +540,34 @@ def test_a_source_turned_off_does_not_stop_the_others_from_uninstalling(
     assert removed == ["Git.Git"]
 
 
+def test_a_source_turned_off_before_the_check_is_not_asked(monkeypatch: pytest.MonkeyPatch) -> None:
+    asked: list[str] = []
+
+    async def installed() -> list[Package]:
+        asked.append("gallery")
+        return [PESTER]
+
+    for manager in (WingetManager, PowerShellGallery):
+        monkeypatch.setattr(manager, "get_updates", staticmethod(nothing))
+        monkeypatch.setattr(manager, "uninstall", staticmethod(worked))
+    monkeypatch.setattr(WingetManager, "get_installed", staticmethod(git))
+    monkeypatch.setattr(PowerShellGallery, "get_installed", staticmethod(installed))
+
+    async def scenario() -> None:
+        app = PackageManagerTUI()
+        async with app.run_test(size=(120, 40)) as pilot:
+            await settle(pilot)
+            app.start_action("installed", [PESTER, GIT], app.uninstall)
+            # The worker of the action has not run yet.
+            app.enabled.discard(PackageSource.PSGALLERY)
+            app._drop(PackageSource.PSGALLERY)
+            await settle(pilot)
+            assert shown(app, "installed").startswith("Successfully uninstalled 1 package(s)")
+
+    asyncio.run(scenario())
+    assert asked == []
+
+
 def test_two_applications_do_not_undo_each_other(
     monkeypatch: pytest.MonkeyPatch, settings_file: Path
 ) -> None:
