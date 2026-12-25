@@ -277,7 +277,7 @@ function Uninstall-PSResource {
     if ($Version -eq '6.6') { Write-Warning 'Cannot uninstall it' }
 }
 function Find-Module {
-    [CmdletBinding()] param([string[]]$Name, $Repository, $RequiredVersion, [switch]$IncludeDependencies)
+    [CmdletBinding()] param([string[]]$Name, $Repository, $RequiredVersion, [switch]$IncludeDependencies, [switch]$AllowPrerelease)
     $PSBoundParameters.Tls = [bool]([int][Net.ServicePointManager]::SecurityProtocol -band 3072)
     Write-Call $PSBoundParameters
     # PowerShellGet looks for a type that Windows PowerShell does not have, and copes.
@@ -298,14 +298,21 @@ function Get-InstalledModule {
     Write-Call $PSBoundParameters
     if ($RequiredVersion -eq '6.6') { Write-Error 'Not installed after all'; return }
     if ($AllVersions) { New-Module $Name '1.0.0-rc1' '/home/me/Modules' }
+    if ($RequiredVersion -like '2.0*') { New-Module Tool $RequiredVersion '/home/me/Modules'; return }
     New-Module Tool '1.0.0' ($env:ProgramFiles + '/WindowsPowerShell/Modules')
 }
 function Install-Module {
-    [CmdletBinding()] param($Name, $RequiredVersion, $Repository, $Scope, [switch]$Force)
+    [CmdletBinding()] param($Name, $RequiredVersion, $Repository, $Scope, [switch]$Force, [switch]$AllowPrerelease)
     Write-Call $PSBoundParameters
 }
 function Uninstall-Module {
     [CmdletBinding()] param($Name, $RequiredVersion, [switch]$Force, [switch]$AllowPrerelease)
+    Write-Call $PSBoundParameters
+}
+"""
+OLD_FIND = r"""
+function Find-Module {
+    [CmdletBinding()] param([string[]]$Name, $Repository, $RequiredVersion, [switch]$IncludeDependencies)
     Write-Call $PSBoundParameters
 }
 """
@@ -449,6 +456,22 @@ def test_installing_with_the_real_script(real: RealPowerShell) -> None:
     for variables in ({}, FALLBACK):
         failed, _ = real.run(PowerShellGallery.install("Tool", "6.6"), **variables)
         assert failed == ("Not installed after all", [])
+    # A copy for all users was there before and does not mean that it worked.
+    failed, _ = real.run(PowerShellGallery.install("Tool", "3.0"), **FALLBACK)
+    assert failed == ("it was not installed for the current user", [])
+
+
+def test_installing_a_prerelease_with_powershellget(real: RealPowerShell) -> None:
+    done, calls = real.run(PowerShellGallery.install("Tool", "2.0-rc1"), **FALLBACK)
+    assert done is True
+    assert [(call[0], call[1]) for call in calls] == [
+        ("Find-Module", "True"),  # AllowPrerelease comes first in the alphabet
+        ("Install-Module", "True"),
+        ("Get-InstalledModule", "True"),
+    ]
+    done, calls = real.run(PowerShellGallery.install("Tool", "2.0-rc1"), OLD_FIND, **FALLBACK)
+    assert done is True
+    assert calls[1][:2] == ("Install-Module", "Stop")
 
 
 def test_a_license_is_never_accepted_silently(real: RealPowerShell) -> None:
@@ -474,6 +497,7 @@ def test_uninstalling_with_the_real_script(real: RealPowerShell) -> None:
     assert done is True
     assert calls[-1] == ("Uninstall-Module", "True", "Stop", "True", "Tool", "1.0-rc1")
     done, calls = uninstall("1.0-rc1", "AllUsers", OLD_UNINSTALL, **FALLBACK)
+    assert done is True
     assert calls[-1] == ("Uninstall-Module", "Stop", "True", "Tool", "1.0-rc1")
     # The copy it would remove is the one for all users.
     refused, calls = uninstall("1.0", "CurrentUser", **FALLBACK)

@@ -135,6 +135,11 @@ INSTALL = r"""
             -TrustRepository
         Get-InstalledPSResource @module -Version $version -Scope CurrentUser | Out-Null
     } else {
+        # Prereleases need this parameter, which the oldest PowerShellGet does not have.
+        $known = (Get-Command Find-Module -ErrorAction Stop).Parameters
+        if ($version -like '*-*' -and $known.ContainsKey('AllowPrerelease')) {
+            $module.AllowPrerelease = $true
+        }
         # It would accept a license without asking, also that of a dependency.
         $licensed = @(Find-Module @module -RequiredVersion $version -Repository PSGallery `
             -IncludeDependencies |
@@ -145,7 +150,10 @@ INSTALL = r"""
         # Force: without it, a module that has an older version installed is skipped.
         Install-Module @module -RequiredVersion $version -Repository PSGallery `
             -Scope CurrentUser -Force
-        Get-InstalledModule @module -RequiredVersion $version | Out-Null
+        # Of two copies, it tells the one of the current user.
+        if ((Get-ScopeOf (Get-InstalledModule @module -RequiredVersion $version)) -ne 'CurrentUser') {
+            throw 'it was not installed for the current user'
+        }
     }
 """
 UNINSTALL = r"""
@@ -162,7 +170,7 @@ UNINSTALL = r"""
         if ($env:PMTUI_VERSION -like '*-*' -and $known.ContainsKey('AllowPrerelease')) {
             $module.AllowPrerelease = $true
         }
-        # It cannot be told a scope, so check which copy it would remove.
+        # It cannot be told a scope, so check which copy it would remove: the one it tells.
         if ((Get-ScopeOf (Get-InstalledModule @module)) -ne $env:PMTUI_SCOPE) {
             throw 'PowerShellGet would remove the copy of another scope'
         }
