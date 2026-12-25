@@ -72,7 +72,7 @@ function Wait-Inventory {
         if (& $Condition) { return $true }
         Start-Sleep -Seconds 30
     }
-    return $false
+    return [bool](& $Condition)
 }
 
 # Both the signer and the authority that vouches for it must be Microsoft
@@ -113,6 +113,22 @@ function Invoke-Setup {
     }
 }
 
+# Two of these scripts at once would delete each other's downloads. The file is where only
+# administrators can write, and Windows closes it when the script ends, however it ends.
+# ProgramW6432 is the same folder for the 32-bit and the 64-bit PowerShell.
+function Open-Lock {
+    $Folder = $env:ProgramW6432
+    if (-not $Folder) { $Folder = $env:ProgramFiles }
+    $Path = Join-Path $Folder 'M365AppsStage.lock'
+    try {
+        # Not New-Object IO.FileStream: it takes the option for another parameter
+        return [IO.File]::Create($Path, 1, 'DeleteOnClose')
+    }
+    catch {
+        throw "Only one Microsoft 365 Apps package can run at a time. Another one may be running: $_"
+    }
+}
+
 # Interrupted downloads outlive the script that started them
 function Stop-OldDownload {
     Get-BitsTransfer -Name $JobName -ErrorAction SilentlyContinue | Remove-BitsTransfer
@@ -134,6 +150,9 @@ catch {
     Write-Error "__ACTION__ failed: $_" -ErrorAction Continue
     Stop-Transcript
     exit 1
+}
+finally {
+    if ($Lock) { $Lock.Dispose() }
 }
 """
 
@@ -157,13 +176,15 @@ __WHEN_MISSING__        return $false
     if ($Office.Platform -ne $Platform) {
         throw "Office '$($Office.Platform)' is installed, and this package is $Platform"
     }
-__WHEN_OTHER__    if ($Office.Version -ge $Version) {
-        if ($Office.HasProduct) { return $true }
+__WHEN_OTHER__    $OnChannel = $Office.Channel -like "*/$ChannelId*"
+    if ($Office.Version -ge $Version) {
+        if ($Office.HasProduct -and ($OnChannel -or -not $SwitchChannel)) { return $true }
+        # setup.exe would downgrade it
         if ($Office.Version -gt $Version) {
-            throw "Another Office product has the newer version $($Office.Version)"
+            throw "Office on this computer has the newer version $($Office.Version)"
         }
     }
-    if (-not $SwitchChannel -and $Office.Channel -notlike "*/$ChannelId*") {
+    if (-not $SwitchChannel -and -not $OnChannel) {
         throw "Office is on another channel, '$($Office.Channel)'"
     }
     return $false
@@ -233,7 +254,9 @@ function Save-OfficeFile {
     }
 }
 
+$Lock = $null
 try {
+    $Lock = Open-Lock
     $UpToDate = Test-UpToDate
     if (-not $UpToDate) {
         Assert-Setup
@@ -262,9 +285,11 @@ try {
     else {
         Invoke-Setup $ConfigurationPath
         $Done = { $Now = Get-InstalledOffice
-            $null -ne $Now -and $Now.HasProduct -and $Now.Version -ge $Version }
+            $null -ne $Now -and $Now.HasProduct -and $Now.Version -ge $Version -and
+                (-not $SwitchChannel -or $Now.Channel -like "*/$ChannelId*") }
         if (-not (Wait-Inventory $Done)) {
-            throw "setup.exe reported success, but $Product $Version is not installed"
+            $Where = $(if ($SwitchChannel) { ' on this channel' })
+            throw "setup.exe reported success, but $Product $Version is not installed$Where"
         }
         Write-Host "$Product $((Get-InstalledOffice).Version) is installed"
     }
@@ -278,7 +303,9 @@ function Test-Installed {
     return $null -ne $Office -and $Office.HasProduct
 }
 
+$Lock = $null
 try {
+    $Lock = Open-Lock
     if (Test-Installed) {
         Invoke-Setup (Join-Path $PSScriptRoot '__REMOVE_CONFIGURATION_FILE__')
         if (-not (Wait-Inventory { -not (Test-Installed) })) {

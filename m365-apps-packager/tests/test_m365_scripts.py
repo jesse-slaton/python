@@ -20,7 +20,7 @@ from m365_apps_packager.script_generator import (
     generate_install_script,
     generate_remove_script,
 )
-from tanium_common.powershell import save_script
+from tanium_common.powershell import literal, save_script
 
 PWSH = shutil.which("pwsh")
 # CI must run these, so there a missing PowerShell is a failure, not a skip.
@@ -93,7 +93,10 @@ function expand.exe { param($Cab, $Filter, $Folder)
     $Text = Get-Content -LiteralPath $Cab -Raw
     [IO.File]::WriteAllText((Join-Path $Folder $Name), $Text, $Encoding)
 }
-function Start-Sleep { param($Seconds) Add-Content $Calls "sleep $Seconds" }
+function Start-Sleep { param($Seconds) Add-Content $Calls "sleep $Seconds"
+    $Sleeps = @(Get-Content $Calls | Where-Object { $_ -like 'sleep*' }).Count
+    if ($env:AFTER_LAST_SLEEP -and $Sleeps -eq 10) { Set-Installed $env:AFTER_LAST_SLEEP }
+}
 function Start-Process {
     param($FilePath, $ArgumentList, [switch]$Wait, [switch]$PassThru, [switch]$NoNewWindow)
     Add-Content $Calls "$(Split-Path -Leaf $FilePath) $ArgumentList wait=$Wait"
@@ -101,6 +104,9 @@ function Start-Process {
     if ($env:RESULT -eq 'removed') { Remove-Item $State }
     elseif ($env:RESULT) { Set-Installed $env:RESULT }
     [pscustomobject]@{ ExitCode = [int]$env:SETUP_EXIT }
+}
+if ($env:OTHER_RUNS) {
+    $Other = New-Object IO.FileStream "$env:ProgramFiles/M365AppsStage.lock", 'Create', 'Write', 'None'
 }
 """
 CANCEL = "cancel job M365AppsStage"
@@ -115,6 +121,7 @@ class Computer:
         self.stage = root / "Program Files" / "M365AppsStage"
         (root / "cdn").mkdir()
         self.package.mkdir()
+        self.stage.parent.mkdir()
         self.publish("v64.cab", DESCRIPTOR.encode())
         self.publish("s640.cab", HASH.encode())
         self.publish("a.dat", STREAM)
@@ -169,7 +176,7 @@ class Computer:
         path = save_script(script, self.package / "script.ps1")
         assert PWSH is not None
         return subprocess.run(  # noqa: S603  fixed command; every Windows command is a stub
-            [PWSH, "-NoProfile", "-NonInteractive", "-Command", f"{STUBS}; & '{path}'"],
+            [PWSH, "-NoProfile", "-NonInteractive", "-Command", f"{STUBS}; & {literal(str(path))}"],
             env={
                 **os.environ,
                 "STATE": str(self.root),
@@ -189,12 +196,13 @@ class Computer:
         result = self.run(script, **env)
         assert result.returncode == 1, result.stdout
         assert message in result.stderr
+        assert "OTHER_RUNS" in env or not list(self.stage.parent.glob("*.lock"))
 
     def succeeds(self, message: str, script: str, **env: Any) -> None:
         result = self.run(script, **env)
         assert result.returncode == 0, result.stdout + result.stderr
         assert message in result.stdout
-        assert not self.stage.exists()
+        assert list(self.stage.parent.iterdir()) == []  # neither downloads nor the lock
 
 
 @pytest.fixture
@@ -280,6 +288,39 @@ def test_a_channel_changes_only_when_asked(computer: Computer) -> None:
 
 
 @needs_powershell
+def test_the_same_version_can_change_its_channel(computer: Computer) -> None:
+    computer.install(VERSION, channel=MONTHLY)
+    computer.succeeds(DONE, SWITCH, RESULT=VERSION)
+    assert computer.work[-1].startswith(SETUP_FILE)
+    computer.succeeds("nothing to do", SWITCH)
+
+
+@needs_powershell
+def test_a_channel_change_never_downgrades(computer: Computer) -> None:
+    computer.install(NEW, channel=MONTHLY)
+    computer.fails(f"has the newer version {NEW}", SWITCH)
+    assert computer.work == []
+
+
+@needs_powershell
+def test_a_channel_change_must_arrive(computer: Computer) -> None:
+    computer.install(OLD, channel=MONTHLY)
+    old_channel = f"http://officecdn.microsoft.com/pr/{MONTHLY}"
+    computer.fails("on this channel", SWITCH, RESULT=VERSION, CHANNEL=old_channel)
+
+
+@needs_powershell
+@pytest.mark.parametrize("script", [INSTALL, UPDATE, REMOVE], ids=["install", "update", "remove"])
+def test_only_one_package_runs_at_a_time(computer: Computer, script: str) -> None:
+    computer.install(OLD)
+    download = computer.stage / "of the other package"
+    download.mkdir(parents=True)
+    computer.fails("Another one may be running", script, OTHER_RUNS=1)
+    assert computer.calls == []
+    assert download.exists()
+
+
+@needs_powershell
 @pytest.mark.parametrize("content", [b"another setup", b"bad"], ids=["other hash", "unsigned"])
 @pytest.mark.parametrize("remove", [False, True])
 def test_a_changed_setup_is_not_run(computer: Computer, content: bytes, remove: bool) -> None:
@@ -361,10 +402,15 @@ def test_success_needs_the_new_version(computer: Computer, result: str) -> None:
 
 
 @needs_powershell
+def test_the_last_wait_is_not_in_vain(computer: Computer) -> None:
+    computer.succeeds(DONE, INSTALL, AFTER_LAST_SLEEP=VERSION)
+
+
+@needs_powershell
 @pytest.mark.parametrize("version", [VERSION, ""])
 def test_remove(computer: Computer, version: str) -> None:
     computer.install(version)
-    computer.stage.mkdir(parents=True)
+    computer.stage.mkdir()
     computer.succeeds(f"{PRODUCT} is removed", REMOVE, RESULT="removed")
     configuration = computer.package / REMOVE_CONFIGURATION_FILE
     assert computer.calls == [f'setup.exe /configure "{configuration}" wait=True', CANCEL]
@@ -381,7 +427,7 @@ def test_remove_fails_when_the_product_stays(computer: Computer) -> None:
 def test_remove_without_the_product_clears_old_downloads(computer: Computer, products: str) -> None:
     if products:
         computer.install(VERSION, products)
-    computer.stage.mkdir(parents=True)
+    computer.stage.mkdir()
     computer.succeeds("nothing to do", REMOVE)
     assert computer.calls == [CANCEL]
 
