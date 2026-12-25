@@ -25,6 +25,12 @@ def test_text_cannot_close_a_comment() -> None:
 
 def test_the_log_is_named_after_the_script() -> None:
     assert '"Install-KB1.log"' in log_setup("Install-KB1")
+    assert '"Install-KB1.log"' in log_setup("Install-KB1", user=True)
+
+
+def test_a_user_script_logs_to_the_users_folder() -> None:
+    assert "SUPPORT_LOGS_PATH" in log_setup("Install-X")
+    assert "SUPPORT_LOGS_PATH" not in log_setup("Install-X", user=True)
 
 
 def test_scripts_have_a_byte_order_mark(tmp_path: Path) -> None:

@@ -21,6 +21,11 @@ $LogPath = Join-Path $LogDir "__LOG_NAME__.log"
 Start-Transcript -Path $LogPath -Append"""
 
 
+_USER_LOG_SETUP_TEMPLATE = r"""# Set up logging in the user's own folder
+$LogDir = $env:TEMP
+$LogPath = Join-Path $LogDir "__LOG_NAME__.log"
+Start-Transcript -Path $LogPath -Append"""
+
 _SCRIPT_END = r"""    Stop-Transcript
     exit 0
 }
@@ -33,9 +38,15 @@ catch {
 """
 
 
-def log_setup(name: str) -> str:
-    """Return the lines that start a transcript in ``<name>.log``."""
-    return _LOG_SETUP_TEMPLATE.replace("__LOG_NAME__", name)
+def log_setup(name: str, user: bool = False) -> str:
+    """Return the lines that start a transcript in ``<name>.log``.
+
+    Args:
+        name: Name of the log without its extension
+        user: The script runs as a user, who may not write to the machine's folders
+    """
+    template = _USER_LOG_SETUP_TEMPLATE if user else _LOG_SETUP_TEMPLATE
+    return template.replace("__LOG_NAME__", name)
 
 
 def script_end(action: str) -> str:
