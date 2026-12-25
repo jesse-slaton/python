@@ -7,7 +7,7 @@ Modern terminal user interface for managing Windows packages from winget and Pow
 - **Discover Tab**: Search and install packages from winget and the PowerShell Gallery
 - **Updates Tab**: View and install available package updates
 - **Installed Tab**: View and uninstall installed packages
-- **Settings Tab**: Turn package sources on and off; also shows the keyboard shortcuts
+- **Settings Tab**: Turn package sources on and off and choose a dark or light theme; also shows the keyboard shortcuts
 - **Async Operations**: The screen stays usable while winget and PowerShell run: an animated indicator shows that something runs, and bulk operations show which package of how many is being changed
 - **Multi-Select**: Use checkboxes to select multiple packages for bulk operations
 - **Adapts to the Terminal**: Column widths follow the window. When it is narrow, the longest names and IDs are cut with `…` first
@@ -140,7 +140,7 @@ your organization have set stays as it is, and an error tells when it is in the 
 
 ### Settings
 
-The Settings tab has a switch for each package source. `Up` and `Down` go from one to
+The Settings tab has a switch for each package source and one for the light theme. `Up` and `Down` go from one to
 the next, `Space` or `Enter` changes it. A source that is off is not asked for anything,
 and its packages leave the lists at once. After turning a source on, refresh a list to
 see its packages.
@@ -152,6 +152,9 @@ The choice is saved in `%APPDATA%\packagemanager-tui\settings.toml` (on other sy
 [sources]
 winget = true
 powershell_gallery = false
+
+[display]
+theme = "light"
 ```
 
 The application changes only the line of the switch that you change, so other settings and

@@ -8,11 +8,11 @@ Built with Textual framework for async operations and rich UI.
 import argparse
 import asyncio
 import sys
-from collections.abc import Awaitable, Callable, Collection
+from collections.abc import Awaitable, Callable, Collection, Iterable
 from typing import Any, ClassVar
 
 from rich.text import Text
-from textual.app import App, ComposeResult
+from textual.app import App, ComposeResult, SystemCommand
 from textual.binding import Binding, BindingType
 from textual.containers import Horizontal, Vertical
 from textual.notifications import SeverityLevel
@@ -193,16 +193,33 @@ class PackageManagerTUI(App):
         # Tabs whose status shows an action or its result: a listing does not replace it
         self.quiet: set[str] = set()
         self.settings_file = settings.settings_path()
-        self.settings_error = ""
+        problems: dict[str, list[str]] = {}  # what cannot be read or used, and the effects
         try:
             self.enabled = settings.load_sources(self.settings_file)
         except settings.SettingsError as e:
             self.enabled = set(PackageSource)
-            self.settings_error = f"Every source is on: {e!s}"
+            problems.setdefault(str(e), []).append("every source is on")
+        self.light = False
+        try:
+            self.light = settings.load_theme(self.settings_file) == "light"
+        except settings.SettingsError as e:
+            problems.setdefault(str(e), []).append("the theme is dark")
+        text = "; ".join(f"{' and '.join(effects)}: {e}" for e, effects in problems.items())
+        self.settings_error = text[:1].upper() + text[1:]
 
     def get_default_screen(self) -> Screen[None]:
         """Create the main screen, with the shortcuts that dialogs must not have."""
         return MainScreen(id="_default")
+
+    def get_system_commands(self, screen: Screen[Any]) -> Iterable[SystemCommand]:
+        """List what the command palette offers.
+
+        Not Textual's own choice of a theme: it would leave the switch for the theme wrong,
+        and save nothing.
+        """
+        for command in super().get_system_commands(screen):
+            if command.callback != self.action_change_theme:
+                yield command
 
     def compose(self) -> ComposeResult:
         """Create child widgets."""
@@ -267,6 +284,10 @@ class PackageManagerTUI(App):
                 with Horizontal(classes="setting_row"):
                     yield Switch(source in self.enabled, id=f"source_{source.name.lower()}")
                     yield Label(source.value)
+            yield Label("Display:")
+            with Horizontal(classes="setting_row"):
+                yield Switch(self.light, id="light_theme")
+                yield Label("Light theme")
             yield StatusBar(id="settings_status")
             info = (
                 f"Version: {VERSION}\n"
@@ -296,17 +317,27 @@ class PackageManagerTUI(App):
         # focus, and a click on it leaves the list ready for the next key.
         self.query_one(Tabs).can_focus = False
         self.action_focus_list()
+        self._show_theme()
         if self.settings_error:
             self.query_one("#settings_status", StatusBar).set_error(self.settings_error)
             self.notify(self.settings_error, severity="error", timeout=15, markup=False)
         self.start_listing("updates", self.load_updates)
 
     def on_switch_changed(self, event: Switch.Changed) -> None:
-        """Turn a source on or off and save that.
+        """Change a setting and save it.
 
         Args:
             event: Switch changed event
         """
+        if event.switch.id == "light_theme":
+            if event.value != self.light:
+                self.light = event.value
+                self._show_theme()
+                theme = "light" if self.light else "dark"
+                self._save(
+                    lambda: settings.save_theme(self.settings_file, theme), f"the theme is {theme}"
+                )
+            return
         source = next(s for s in MANAGERS if f"source_{s.name.lower()}" == event.switch.id)
         if event.value == (source in self.enabled):
             return  # the switch shows its first value
@@ -315,14 +346,25 @@ class PackageManagerTUI(App):
             self._drop(source)
         for tab in self.listings:
             self._show_listing(tab)
+        effect = "on: refresh a list to see its packages" if event.value else "off"
+        self._save(
+            lambda: settings.save_sources(self.settings_file, {source: event.value}),
+            f"{source.value} is {effect}",
+        )
+
+    def _show_theme(self) -> None:
+        """Use the colors of the chosen theme."""
+        self.theme = settings.THEMES["light" if self.light else "dark"]
+
+    def _save(self, save: Callable[[], None], what: str) -> None:
+        """Save a setting that is already in use, and show how that went."""
         status_bar = self.query_one("#settings_status", StatusBar)
         try:
-            settings.save_sources(self.settings_file, {source: event.value})
+            save()
         except settings.SettingsError as e:
             status_bar.set_error(f"Only changed until you quit: {e!s}")
-            return
-        effect = "on: refresh a list to see its packages" if event.value else "off"
-        status_bar.set_success(f"Saved, {source.value} is {effect}")
+        else:
+            status_bar.set_success(f"Saved, {what}")
 
     def _drop(self, source: PackageSource) -> None:
         """Take a source out of every list and out of the running action.
