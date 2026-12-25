@@ -44,6 +44,20 @@ def test_checkbox_marks_are_visible() -> None:
     assert "[x]" in after
 
 
+def test_names_are_shown_literally() -> None:
+    async def scenario() -> str:
+        app = _Harness()
+        async with app.run_test(size=(100, 12)) as pilot:
+            name = "Tool [beta] [/x]"
+            app.query_one(PackageTable).load_packages([Package("A[1]", name, "[2]", source="[s]")])
+            await pilot.pause()
+            return _screen_text(app)
+
+    shown = asyncio.run(scenario())
+    for text in ("Tool [beta] [/x]", "A[1]", "[2]", "[s]"):
+        assert text in shown
+
+
 def test_status_bar_marks_are_visible(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("NO_GLYPHS", "1")
 

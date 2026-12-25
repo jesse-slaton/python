@@ -75,7 +75,7 @@ python packagemanager_tui.py
 - `Space` - Toggle package selection. A row marked `[-]` cannot be selected: winget shortened its ID, so the package cannot be named
 - `Ctrl+A` - Select all packages
 - `Ctrl+D` - Deselect all packages
-- `Ctrl+R` - Refresh current tab
+- `Ctrl+R` - Refresh current tab; on the Discover tab, repeat the last search
 - `Q` - Quit application
 
 ### One Action at a Time
@@ -87,6 +87,8 @@ middle of an action asks what to do:
 - **Keep running** goes back to the application
 - **Finish package, then quit** lets winget end the current package and skips the rest
 - **Quit now** stops winget, which can leave the current package half done
+
+The last answer counts: **Keep running** also takes back an earlier **Finish package, then quit**.
 
 ### Command Line Options
 

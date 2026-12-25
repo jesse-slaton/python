@@ -107,6 +107,7 @@ class PackageManagerTUI(App):
         self.updates_table: PackageTable | None = None
         self.installed_table: PackageTable | None = None
         self.leaving = False  # quit as soon as the package being changed is done
+        self.last_search = ""
 
     def compose(self) -> ComposeResult:
         """Create child widgets."""
@@ -192,6 +193,7 @@ class PackageManagerTUI(App):
             message: Search submitted message containing the query
         """
         if message.query:
+            self.last_search = message.query
             self.start_listing("discover", lambda: self.search(message.query))
 
     def _unfinished(self, group: str) -> Worker[Any] | None:
@@ -244,8 +246,8 @@ class PackageManagerTUI(App):
             self.screen.action_decline()
         elif self._unfinished(ACTIONS):
             question = (
-                "Packages are being changed. Quitting now stops winget, which can leave "
-                "the current package half done."
+                "winget is installing, updating or removing packages. Quitting now stops "
+                "it, which can leave the current package half done."
             )
             choices = {
                 "stay": "Keep running",
@@ -257,7 +259,8 @@ class PackageManagerTUI(App):
             self.exit()
 
     def _leave(self, choice: str | None) -> None:
-        """Do what the user chose when quitting during an action."""
+        """Do what the user chose when quitting during an action; the last answer counts."""
+        self.leaving = False
         if choice == "now" or (choice == "finish" and not self._unfinished(ACTIONS)):
             self.exit()
         elif choice == "finish":
@@ -360,15 +363,22 @@ class PackageManagerTUI(App):
             )
             tried += 1
             try:
-                done += await change(package)
+                changed = await change(package)
             except Exception as e:
+                changed = False
                 error = error or f": {package.id}: {e!s}"
+            done += changed
+            if changed and self.discover_table:
+                # The search results stay, and Enter must not install a package twice.
+                self.discover_table.deselect(package)
 
         if reload and not self.leaving:
             note += _refresh_note(await reload())
         # Last, because reloading has its own status.
         action = words[1]
-        if tried < total:
+        if not tried:
+            status_bar.set_error(f"Nothing {action}, stopped before the {total} package(s)")
+        elif tried < total:
             stopped = f", stopped before the other {total - tried}"
             status_bar.set_error(f"{action.capitalize()} {done}/{tried} package(s){stopped}{error}")
         elif done < total:
@@ -520,7 +530,9 @@ class PackageManagerTUI(App):
         tabbed_content = self.query_one(TabbedContent)
         active_tab = tabbed_content.active
 
-        if active_tab == "updates_tab":
+        if active_tab == "discover_tab" and self.last_search:
+            self.start_listing("discover", lambda: self.search(self.last_search))
+        elif active_tab == "updates_tab":
             self.start_listing("updates", self.load_updates)
         elif active_tab == "installed_tab":
             self.start_listing("installed", self.load_installed)

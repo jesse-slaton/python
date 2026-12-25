@@ -425,6 +425,124 @@ def test_quitting_during_an_action_asks_first(
     assert (message or "") in capsys.readouterr().err
 
 
+async def answer(pilot: Pilot[None], choice: str) -> None:
+    """Ask to quit and pick an answer."""
+    await pilot.press("ctrl+q")
+    await pilot.click(f"#{choice}")
+    await pilot.pause()
+
+
+def test_keep_running_takes_back_an_earlier_finish(monkeypatch: pytest.MonkeyPatch) -> None:
+    winget = Winget(monkeypatch)
+
+    async def scenario() -> None:
+        winget.hold("One")
+        app = PackageManagerTUI()
+        async with app.run_test(size=(120, 40)) as pilot:
+            await start_updating(pilot, "One", "Two")
+            await answer(pilot, "finish")
+            await answer(pilot, "stay")
+            winget.release("One")
+            await settle(pilot)
+            assert not app._exit
+            assert shown(app, "updates") == "Successfully updated 2 package(s)"
+
+    asyncio.run(scenario())
+    assert winget.started == ["upgrade", "One", "Two", "upgrade"]
+
+
+def test_stopping_before_the_first_package_says_so(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    winget = Winget(monkeypatch)
+
+    async def scenario() -> None:
+        app = PackageManagerTUI()
+        async with app.run_test(size=(120, 40)) as pilot:
+            await settle(pilot)
+            table = app.query_one("#installed_table", PackageTable)
+            table.load_packages([Package("li", "Tool", "1.0")])
+            table.action_select_all()
+            winget.hold("list")
+            app.query_one("#uninstall_button", Button).press()
+            await pilot.pause()
+            await answer(pilot, "finish")
+            winget.release("list")
+            await settle(pilot)
+
+    asyncio.run(scenario())
+    assert winget.started == ["upgrade", "list"]
+    assert "Nothing uninstalled, stopped before the 1 package(s)" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("width", [40, 50, 60, 79, 80, 120])
+def test_every_answer_is_on_the_screen(monkeypatch: pytest.MonkeyPatch, width: int) -> None:
+    winget = Winget(monkeypatch)
+
+    async def scenario() -> None:
+        winget.hold("One")
+        app = PackageManagerTUI()
+        async with app.run_test(size=(width, 24)) as pilot:
+            await start_updating(pilot, "One")
+            await pilot.press("ctrl+q")
+            await pilot.pause()
+            text = "\n".join(line.text for line in app.screen._compositor.render_strips())
+            for label in ("Keep running", "Finish package, then quit", "Quit now"):
+                assert label in text
+            app.exit()
+
+    asyncio.run(scenario())
+
+
+def test_two_answers_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    winget = Winget(monkeypatch)
+
+    async def scenario() -> None:
+        winget.hold("One")
+        app = PackageManagerTUI()
+        async with app.run_test(size=(120, 40)) as pilot:
+            await start_updating(pilot, "One")
+            await pilot.press("ctrl+q")
+            question = app.screen
+            for choice in ("stay", "now"):
+                question.query_one(f"#{choice}", Button).press()
+            await pilot.pause()
+            assert (len(app.screen_stack), app._exit) == (1, False)
+            winget.release("One")
+            await settle(pilot)
+
+    asyncio.run(scenario())
+
+
+def test_an_installed_package_is_no_longer_selected(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def install(package_id: str, source: str) -> bool:
+        return package_id != "Bad"
+
+    winget = Winget(monkeypatch)
+    monkeypatch.setattr(WingetManager, "install", staticmethod(install))
+
+    async def scenario() -> None:
+        app = PackageManagerTUI()
+        async with app.run_test() as pilot:
+            await settle(pilot)
+            table = app.query_one("#discover_table", PackageTable)
+            table.load_packages([GIT, Package("Bad", "Bad", "1.0")])
+            table.action_select_all()
+            await press(pilot, "install_selected")
+            assert [p.id for p in table.get_selected_packages()] == ["Bad"]
+
+            # Refreshing repeats the last search.
+            await pilot.press("ctrl+r")
+            assert winget.started == ["upgrade"]
+            app.query_one(SearchBox).post_message(SearchBox.SearchSubmitted("git"))
+            await settle(pilot)
+            await pilot.press("ctrl+r")
+            await settle(pilot)
+            assert winget.started == ["upgrade", "git", "git"]
+
+    asyncio.run(scenario())
+
+
 def test_a_package_that_cannot_be_changed_does_not_stop_the_others(
     monkeypatch: pytest.MonkeyPatch, commands: list[list[str]]
 ) -> None:

@@ -65,14 +65,15 @@ class PackageTable(DataTable):
 
         for index, pkg in enumerate(packages):
             checkbox = UNAVAILABLE if pkg.id_is_shortened else UNCHECKED
-            row_data = [checkbox, pkg.name, pkg.id, pkg.version]
+            texts = [pkg.name, pkg.id, pkg.version]
 
             if self.show_updates:
-                row_data.append(pkg.available_version or "")
+                texts.append(pkg.available_version or "")
 
-            row_data.append(pkg.source)
+            texts.append(pkg.source)
 
-            self.add_row(*row_data, key=str(index))
+            # Text, not str: as markup, "[beta]" in a name disappears and "[/x]" is an error.
+            self.add_row(checkbox, *map(Text, texts), key=str(index))
 
     def _select(self, index: int, selected: bool) -> None:
         """Select or deselect a row; a package with a shortened ID stays unselected."""
@@ -97,6 +98,16 @@ class PackageTable(DataTable):
         """Deselect all packages."""
         for index in range(len(self.packages)):
             self._select(index, False)
+
+    def deselect(self, package: Package) -> None:
+        """Deselect one package, if it is still in the table.
+
+        Args:
+            package: A package this table was given
+        """
+        for index, listed in enumerate(self.packages):
+            if listed is package:
+                self._select(index, False)
 
     def get_selected_packages(self) -> list[Package]:
         """Get list of selected packages.
@@ -245,6 +256,9 @@ class ChoiceScreen(ModalScreen[str]):
     or holding it down cannot pick another one.
     """
 
+    # The buttons stand side by side only where three of them fit.
+    HORIZONTAL_BREAKPOINTS = [(0, "-stacked"), (80, "-side-by-side")]  # noqa: RUF012
+
     BINDINGS: ClassVar[list[BindingType]] = [("escape", "decline", "Cancel")]
 
     DEFAULT_CSS = """
@@ -266,6 +280,14 @@ class ChoiceScreen(ModalScreen[str]):
         margin-top: 1;
         align: center middle;
     }
+
+    ChoiceScreen.-stacked Horizontal {
+        layout: vertical;
+    }
+
+    ChoiceScreen.-stacked Button {
+        width: 100%;
+    }
     """
 
     def __init__(self, question: str, choices: dict[str, str]) -> None:
@@ -278,6 +300,7 @@ class ChoiceScreen(ModalScreen[str]):
         super().__init__()
         self.question = question
         self.choices = choices
+        self.answered = False
 
     def compose(self) -> ComposeResult:
         """Compose the question and its buttons."""
@@ -294,8 +317,14 @@ class ChoiceScreen(ModalScreen[str]):
             event: Button pressed event
         """
         event.stop()
-        self.dismiss(event.button.id)
+        self._answer(event.button.id)
 
     def action_decline(self) -> None:
         """Answer with the first, harmless choice."""
-        self.dismiss(next(iter(self.choices)))
+        self._answer(next(iter(self.choices)))
+
+    def _answer(self, choice: str | None) -> None:
+        """Close with an answer; a second one, from a key pressed twice, is too late."""
+        if not self.answered:
+            self.answered = True
+            self.dismiss(choice)
