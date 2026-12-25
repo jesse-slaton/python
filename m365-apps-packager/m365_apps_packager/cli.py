@@ -2,9 +2,11 @@
 
 import argparse
 import re
+import shutil
 import sys
 import traceback
 from pathlib import Path
+from uuid import uuid4
 
 from .filelist_client import ARCHITECTURES, CHANNELS, LANGUAGE, VERSION, FileList, FileListClient
 from .package_builder import EXCLUDABLE_APPS, PRODUCTS, PackageOptions, write_package
@@ -84,7 +86,7 @@ Examples:
     parser.add_argument(
         "--switch-channel",
         action="store_true",
-        help="Also move an older Office from another channel to this one (default: leave it)",
+        help="Also move an Office that is not newer from another channel to this one (default: leave it)",
     )
     parser.add_argument(
         "--disable-updates",
@@ -152,10 +154,19 @@ def _run(args: argparse.Namespace) -> int:
     )
     name = f"M365Apps-{file_list.channel}-{file_list.version}-{file_list.architecture}"
     package_dir = args.output / name
-    package_dir.mkdir(parents=True, exist_ok=True)
-    print("\nDownloading setup.exe (its signature is checked on each computer)...")
-    setup_sha256 = client.download_setup(package_dir / SETUP_FILE)
-    write_package(package_dir, file_list, options, setup_sha256)
+    # It can have other options or be in use, and the name does not tell
+    if package_dir.exists():
+        raise ValueError(f"{package_dir} already exists: delete it or choose another --output")
+    # Under another name until it is complete, so that nobody uploads half a package
+    unfinished = args.output / f"{name}.{uuid4().hex}.partial"
+    unfinished.mkdir(parents=True)
+    try:
+        print("\nDownloading setup.exe (its signature is checked on each computer)...")
+        setup_sha256 = client.download_setup(unfinished / SETUP_FILE)
+        write_package(unfinished, file_list, options, setup_sha256)
+        unfinished.rename(package_dir)
+    finally:
+        shutil.rmtree(unfinished, ignore_errors=True)
     print(f"Package created: {package_dir}")
     for item in sorted(package_dir.iterdir()):
         print(f"  {item.stat().st_size:>13,}  {item.name}")

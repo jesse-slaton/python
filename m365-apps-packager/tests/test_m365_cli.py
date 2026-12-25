@@ -156,3 +156,27 @@ def test_a_package_is_built(
     output = capsys.readouterr().out
     assert f"Package created: {package}" in output
     assert "Install-M365Apps.ps1" in output
+
+
+def test_an_existing_package_is_never_changed(
+    run: Callable[..., int], capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    assert run("--output", str(tmp_path)) == 0
+    (package,) = tmp_path.iterdir()
+    before = {path.name: path.read_bytes() for path in package.iterdir()}
+    assert run("--output", str(tmp_path), "--product", "O365BusinessRetail") == 1
+    assert "already exists" in capsys.readouterr().err
+    assert {path.name: path.read_bytes() for path in package.iterdir()} == before
+    assert list(tmp_path.iterdir()) == [package]
+
+
+def test_a_failed_build_leaves_nothing(
+    run: Callable[..., int], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    def fail(folder: Path, *_: object) -> None:
+        (folder / "configuration.xml").write_text("half")
+        raise OSError("disk full")
+
+    monkeypatch.setattr(cli, "write_package", fail)
+    assert run("--output", str(tmp_path)) == 1
+    assert list(tmp_path.iterdir()) == []

@@ -35,6 +35,7 @@ _PRODUCTS = rf"{_CLICK_TO_RUN}\Inventory\Office\16.0\OfficeProductReleaseIds"
 _VERSION = rf"{_CLICK_TO_RUN}\Inventory\Office\16.0\OfficePackageVersion"
 _PLATFORM = rf"{_CLICK_TO_RUN}\Configuration\Platform"
 _CHANNEL = rf"{_CLICK_TO_RUN}\Configuration\UpdateChannel"
+_CDN = rf"{_CLICK_TO_RUN}\Configuration\CDNBaseUrl"
 _INSTALL_TIMEOUT = 4 * 60 * 60  # seconds; most of it is the download of about 4 GB
 _REMOVE_TIMEOUT = 60 * 60
 
@@ -92,6 +93,56 @@ def generate_remove_configuration(options: PackageOptions) -> str:
     return _to_xml(root, options)
 
 
+def _any_of(*groups: list[str]) -> str:
+    """Join conditions: each group needs all of its own, and one group is enough."""
+    return " OR ".join(" AND ".join(group) for group in groups)
+
+
+def _generate_rules(file_list: FileList, options: PackageOptions) -> dict[str, str]:
+    """Generate the rules, which offer only what the scripts do and do not refuse.
+
+    A rule on data that does not exist is false.
+    """
+
+    def data(path: str, test: str, value: str) -> str:
+        return f'Registry Data "{path}" {test} "{value}"'
+
+    def version(test: str) -> str:
+        return data(_VERSION, test, file_list.version)
+
+    def channel(test: str) -> list[list[str]]:
+        # Like the scripts: without an UpdateChannel, the address of the installation counts
+        missing = f'Registry Path "{_CHANNEL}" does not exist'
+        channel_id = file_list.channel_id
+        return [[data(_CHANNEL, test, channel_id)], [missing, data(_CDN, test, channel_id)]]
+
+    # setup.exe cannot change the architecture
+    platform = data(_PLATFORM, "is equal to", file_list.architecture)
+    installed = [data(_PRODUCTS, "contains", options.product), platform]
+    older = [*installed, version("is less than")]
+    same = [*installed, version("is equal to")]
+    good = [*installed, version("is greater than or equal to")]
+    # Another Office product shares its version and channel with this one
+    other = [
+        data(_PRODUCTS, "does not contain", options.product),
+        platform,
+        version("is less than or equal to"),
+    ]
+    no_office = [f'Registry Path "{_PRODUCTS}" does not exist']
+    here = channel("contains")
+    if options.switch_channel:
+        return {
+            "install_requirements": _any_of(no_office, other),
+            "update_detection": _any_of(older, *(same + c for c in channel("does not contain"))),
+            "install_verification": _any_of(*(good + c for c in here)),
+        }
+    return {
+        "install_requirements": _any_of(no_office, *(other + c for c in here)),
+        "update_detection": _any_of(*(older + c for c in here)),
+        "install_verification": _any_of(good),
+    }
+
+
 def generate_metadata(file_list: FileList, options: PackageOptions) -> TaniumDeployMetadata:
     """Generate suggested settings for Tanium Deploy."""
 
@@ -99,10 +150,6 @@ def generate_metadata(file_list: FileList, options: PackageOptions) -> TaniumDep
         return f'powershell.exe -ExecutionPolicy Bypass -File ".\\{script}"'
 
     name = PRODUCTS[options.product]
-    # Only an Office with the same architecture: setup.exe cannot change it
-    fits = f'Registry Data "{_PRODUCTS}" contains "{options.product}"'
-    fits += f' AND Registry Data "{_PLATFORM}" is equal to "{file_list.architecture}"'
-    channel = f' AND Registry Data "{_CHANNEL}" contains "{file_list.channel_id}"'
     return TaniumDeployMetadata(
         vendor="Microsoft",
         product_name=name,
@@ -124,19 +171,7 @@ def generate_metadata(file_list: FileList, options: PackageOptions) -> TaniumDep
         remove_success_codes=[0],
         timeout_unit="seconds",
         self_service_name=name,
-        # A rule on data that does not exist is false, so the first part covers no Office
-        install_requirements=(
-            f'Registry Path "{_PRODUCTS}" does not exist'
-            f' OR Registry Data "{_PRODUCTS}" does not contain "{options.product}"'
-        ),
-        update_detection=(
-            f'{fits} AND Registry Data "{_VERSION}" is less than "{file_list.version}"'
-            + ("" if options.switch_channel else channel)
-        ),
-        install_verification=(
-            f'{fits} AND Registry Data "{_VERSION}"'
-            f' is greater than or equal to "{file_list.version}"'
-        ),
+        **_generate_rules(file_list, options),
     )
 
 
@@ -144,10 +179,12 @@ def generate_readme(
     file_list: FileList, options: PackageOptions, metadata: TaniumDeployMetadata, setup_sha256: str
 ) -> str:
     """Generate the README of the package."""
-    other_channel = "is moved to this one" if options.switch_channel else "is left alone"
+    other_channel = (
+        "is moved to this one, unless it is newer" if options.switch_channel else "is left alone"
+    )
     return f"""# {metadata.product_name} {file_list.version}
 
-- **Channel**: {file_list.channel}. An older Office on another channel {other_channel}
+- **Channel**: {file_list.channel}. An Office on another channel {other_channel}
 - **Office architecture**: {file_list.architecture}
 - **Languages**: {", ".join(file_list.languages)}
 - **Left out**: {", ".join(options.excluded_apps) or "nothing"}
@@ -169,7 +206,8 @@ as SYSTEM, and only exit code 0 is a success.
 - **Update detection**: `{metadata.update_detection}`
 - **Install verification**: `{metadata.install_verification}`
 
-Test the rules on one computer first. Tanium's documentation describes versions with three
+Test the rules on one computer first. In a rule, `AND` binds more tightly than `OR`:
+each part between two `OR` is a group of its own. Tanium's documentation describes versions with three
 parts, and this one has four. It does not say whether rules read the 64-bit registry, where
 these values are.
 

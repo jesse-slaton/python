@@ -1,6 +1,7 @@
 """Tests for the configuration, the metadata and the files of a package."""
 
 import json
+import re
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
@@ -81,26 +82,90 @@ def test_metadata(office: str, computer: str, memory: int) -> None:
         assert operation["successCodes"] == [0]
 
 
+OLD, NEW = "16.0.20527.20278", "16.0.20729.20116"
+SUITE, OTHER_CHANNEL = "O365ProPlusRetail", "55336b82-a18d-4dd6-b5f6-9e5095c314a6"
+VALUES = {
+    "product": r"Inventory\Office\16.0\OfficeProductReleaseIds",
+    "version": r"Inventory\Office\16.0\OfficePackageVersion",
+    "platform": r"Configuration\Platform",
+    "channel": r"Configuration\UpdateChannel",
+    "cdn": r"Configuration\CDNBaseUrl",
+}
+
+
+def holds(rule: str, **office: str) -> bool:
+    """Evaluate a rule as Tanium documents it: data that does not exist is false."""
+    registry = {rf"{KEY}\{VALUES[name]}": value for name, value in office.items()}
+
+    def part_holds(part: str) -> bool:
+        path, test, wanted = re.fullmatch(  # type: ignore[union-attr]
+            r'Registry (?:Data|Path) "([^"]+)" ([a-z ]+?)(?: "([^"]+)")?', part
+        ).groups()
+        data = registry.get(path)
+        if test == "does not exist":
+            return data is None
+        if data is None:
+            return False
+        if "contain" in test:
+            return (wanted in data) == (test == "contains")
+        # All versions here have parts of the same length, so text compares them too
+        return {
+            "is equal to": data == wanted,
+            "is less than": data < wanted,
+            "is less than or equal to": data <= wanted,
+            "is greater than or equal to": data >= wanted,
+        }[test]
+
+    return any(all(map(part_holds, group.split(" AND "))) for group in rule.split(" OR "))
+
+
+@pytest.mark.parametrize("channel_value", ["channel", "cdn"])
+@pytest.mark.parametrize(
+    ("changes", "plain", "switching"),
+    [
+        # what is different from the package        install, update, verified; then with a switch
+        ({}, (False, False, True), (False, False, True)),
+        ({"version": OLD}, (False, True, False), (False, True, False)),
+        ({"version": NEW}, (False, False, True), (False, False, True)),
+        ({"id": OTHER_CHANNEL}, (False, False, True), (False, True, False)),
+        ({"id": OTHER_CHANNEL, "version": OLD}, (False, False, False), (False, True, False)),
+        ({"id": OTHER_CHANNEL, "version": NEW}, (False, False, True), (False, False, False)),
+        ({"platform": "x86", "version": OLD}, (False, False, False), (False, False, False)),
+        ({"product": "Visio"}, (True, False, False), (True, False, False)),
+        ({"product": "Visio", "version": OLD}, (True, False, False), (True, False, False)),
+        ({"product": "Visio", "version": NEW}, (False, False, False), (False, False, False)),
+        ({"product": "Visio", "platform": "x86"}, (False, False, False), (False, False, False)),
+        ({"product": "Visio", "id": OTHER_CHANNEL}, (False, False, False), (True, False, False)),
+    ],
+)
+def test_the_rules_offer_what_the_scripts_can_do(
+    channel_value: str,
+    changes: dict[str, str],
+    plain: tuple[bool, ...],
+    switching: tuple[bool, ...],
+) -> None:
+    office = {"product": f"{SUITE},Project", "version": VERSION, "platform": "x64", **changes}
+    office[channel_value] = f"http://officecdn.microsoft.com/pr/{office.pop('id', CHANNEL)}"
+    for switch, expected in ((False, plain), (True, switching)):
+        options = PackageOptions(switch_channel=switch)
+        metadata = generate_metadata(make_file_list(), options).to_dict()
+        rules = ("requirements", "updateDetection", "installVerification")
+        assert tuple(holds(metadata[rule], **office) for rule in rules) == expected
+
+
 @pytest.mark.parametrize("switch", [False, True])
-@pytest.mark.parametrize("office", ["x64", "x86"])
-def test_rules_need_the_same_architecture_and_channel(office: str, switch: bool) -> None:
-    options = PackageOptions(switch_channel=switch)
-    metadata = generate_metadata(make_file_list(office), options).to_dict()
-    products = rf"{KEY}\Inventory\Office\16.0\OfficeProductReleaseIds"
-    fits = (
-        f'Registry Data "{products}" contains "O365ProPlusRetail"'
-        rf' AND Registry Data "{KEY}\Configuration\Platform" is equal to "{office}"'
-        rf' AND Registry Data "{KEY}\Inventory\Office\16.0\OfficePackageVersion"'
-    )
-    channel = rf' AND Registry Data "{KEY}\Configuration\UpdateChannel" contains "{CHANNEL}"'
-    assert metadata["updateDetection"] == (
-        f'{fits} is less than "{VERSION}"' + ("" if switch else channel)
-    )
-    assert metadata["installVerification"] == f'{fits} is greater than or equal to "{VERSION}"'
-    assert metadata["requirements"] == (
-        f'Registry Path "{products}" does not exist'
-        f' OR Registry Data "{products}" does not contain "O365ProPlusRetail"'
-    )
+def test_a_computer_without_office_gets_only_the_installation(switch: bool) -> None:
+    metadata = generate_metadata(make_file_list(), PackageOptions(switch_channel=switch)).to_dict()
+    assert holds(metadata["requirements"])
+    assert not holds(metadata["updateDetection"])
+    assert not holds(metadata["installVerification"])
+
+
+def test_an_update_channel_wins_over_an_old_address() -> None:
+    rule = generate_metadata(make_file_list(), PackageOptions()).to_dict()["updateDetection"]
+    office = {"product": SUITE, "version": OLD, "platform": "x64", "cdn": f"x/{CHANNEL}"}
+    assert holds(rule, **office)
+    assert not holds(rule, **office, channel=f"x/{OTHER_CHANNEL}")
 
 
 def test_the_package_is_complete(tmp_path: Path) -> None:

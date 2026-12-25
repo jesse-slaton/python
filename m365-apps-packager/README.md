@@ -36,7 +36,8 @@ m365-apps-packager --channel MonthlyEnterprise --version 16.0.20625.20204 \
                         O365BusinessRetail
   --exclude-app APP     App to leave out; repeat it for more
   --force-app-shutdown  Close running Office apps, which can lose unsaved work
-  --switch-channel      Also move an older Office from another channel to this one
+  --switch-channel      Also move an Office that is not newer from another channel to
+                        this one
   --disable-updates     Stop Office from updating itself
   --allow-cdn-fallback  Let setup.exe download languages that are installed but not in
                         the package
@@ -97,11 +98,14 @@ these for detection, and says not to use `VersionToReport`. The architecture com
 ## Good to Know
 
 - **No downgrade.** The scripts do nothing when the same or a newer version is installed,
-  even from another channel. They look again after the download.
+  also when it is on another channel, unless you use `--switch-channel`. They look again
+  after the download.
 - **Channels change only with `--switch-channel`.** Without it, the scripts and the update
   rule leave an Office on another channel alone. With it, the script succeeds only when
   Office is on the new channel in the end. It fails when Office is newer than the package,
   and when an update policy keeps the old channel.
+- **An existing package folder is never changed.** Its name does not show every option, so
+  the tool refuses to build into it. Delete it, or choose another `--output`.
 - **One package at a time.** A script fails at once while another one of this tool runs on
   the computer. Run it again later.
 - **Only administrators may be able to write to the folder a package runs from.** SYSTEM
