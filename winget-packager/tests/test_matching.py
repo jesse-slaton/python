@@ -83,6 +83,11 @@ def test_the_name_of_a_package(name: str, matching: list[str], other: list[str])
             ["JDK with Hotspot 17.0.9+21 (x64)", "JDK with Hotspot 25.0.1+8 (x64)"],
         ),
         (
+            *("V.App.2.0", "2.0beta", "2.0beta", "App 2.0beta"),
+            ["App 2.0rc1", "App 2.0-rc1", "App 2.0.1", "App 2.0"],
+            ["App 2.1beta", "App 2.0x", "App 2.0betamax", "App 2.01"],
+        ),
+        (
             *("V.JDK.8.JDK", "8.0.514.1", "8.0.514.1", "JDK 8u514-b01 (x64)"),
             ["JDK 8u472-b08 (x64)"],
             ["JDK 11u8-b01 (x64)", "JDK 81.2 (x64)"],
@@ -200,5 +205,11 @@ def test_the_limits_keep_rivals_out() -> None:
 
 def test_a_guid() -> None:
     assert is_guid("{4b647ea4-79d5-48b4-b7f2-1ab9014a898e}")
-    for text in ("App_is1", "{4B647EA4-79D5-48B4-B7F2-1AB9014A898E}_is1", "{}", ""):
+    for text in (
+        "4b647ea4-79d5-48b4-b7f2-1ab9014a898e",
+        "App_is1",
+        "{4B647EA4-79D5-48B4-B7F2-1AB9014A898E}_is1",
+        "{}",
+        "",
+    ):
         assert not is_guid(text)

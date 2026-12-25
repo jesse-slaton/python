@@ -8,7 +8,8 @@ from .versions import LANGUAGES, Limits, find_limits, is_newer, numbers_in_id, t
 _GUID = re.compile(r"\{[0-9A-F]{8}(?:-[0-9A-F]{4}){3}-[0-9A-F]{12}\}", re.IGNORECASE)
 # A version in the name of a program: 1.2, 2.0-rc1, 21.0.9+10 or 8u472-b08. A number alone
 # can be a part of the name, and so can letters other than these.
-_PART = r"[0-9]+(?:(?:alpha|beta|preview|pre|rc|sp|[abpr])[0-9]*)?"
+_SUFFIX = r"(?:alpha|beta|preview|pre|rc|sp|[abpr])[0-9]*"
+_PART = rf"[0-9]+(?:{_SUFFIX})?"
 _MORE = rf"(?:[.+]{_PART})*(?:-(?:alpha|beta|preview|pre|rc|b)?\.?[0-9]+)?"
 _VERSION = rf"[0-9]+(?:u[0-9]+|[.+]{_PART}){_MORE}"
 _WHOLE_NUMBER = r"(?<![0-9A-Za-z.])[0-9]+(?![0-9A-Za-z.-])"
@@ -23,7 +24,11 @@ _LANGUAGE = rf"(?:{LANGUAGES})(?:-(?:{_REGIONS}))?"
 
 
 def is_guid(text: str) -> bool:
-    """Tell whether a product code is one that Windows Installer gives to one version."""
+    """Tell whether a product code is one that Windows Installer gives to one version.
+
+    Only in braces, as Windows Installer writes it: the scripts compare it with the key of an
+    entry in Windows' list.
+    """
     return _GUID.fullmatch(text) is not None
 
 
@@ -52,7 +57,7 @@ def _generalize(found: str, numbers: list[str], versions: tuple[str, ...]) -> st
     """
     for number in numbers:
         if _starts_with(found, number):
-            return rf"{re.escape(number)}(?:u[0-9]+)?{_MORE}"
+            return rf"{re.escape(number)}(?:u[0-9]+|{_SUFFIX})?{_MORE}"
     is_whole = found.isdecimal()
     if not is_whole and any(_is_same(found, version) for version in versions):
         return _VERSION
