@@ -4,11 +4,21 @@ from typing import Any, ClassVar
 
 from rich.text import Text
 from textual.app import ComposeResult
-from textual.binding import BindingType
-from textual.containers import Container, Horizontal, Vertical
+from textual.binding import Binding, BindingType
+from textual.containers import Container, Horizontal, Vertical, VerticalScroll
 from textual.message import Message
 from textual.screen import ModalScreen
-from textual.widgets import Button, DataTable, Input, Label, LoadingIndicator, ProgressBar, Static
+from textual.widgets import (
+    Button,
+    DataTable,
+    Input,
+    Label,
+    LoadingIndicator,
+    ProgressBar,
+    Static,
+    TabbedContent,
+    TabPane,
+)
 
 from glyphs import status_mark
 from package_manager import Package
@@ -27,6 +37,11 @@ class PackageTable(DataTable):
         ("space", "toggle_selection", "Toggle Selection"),
         ("ctrl+a", "select_all", "Select All"),
         ("ctrl+d", "deselect_all", "Deselect All"),
+        # Not DataTable's RowSelected message: a mouse click sends that too.
+        ("enter", "app.apply", "Apply"),
+        # A row cursor has no use for these, so they switch tabs as they do elsewhere.
+        Binding("left", "app.show_tab(-1)", "Previous tab", show=False),
+        Binding("right", "app.show_tab(1)", "Next tab", show=False),
     ]
 
     def __init__(self, show_updates: bool = False, *args: Any, **kwargs: Any) -> None:
@@ -116,6 +131,31 @@ class PackageTable(DataTable):
             List of selected Package objects
         """
         return [self.packages[index] for index in sorted(self.selected_rows)]
+
+
+class PackageTabs(TabbedContent):
+    """The tabs of the application, which only change when something sets the active one."""
+
+    def on_tab_pane_focused(self, event: TabPane.Focused) -> None:
+        """Do not go back to the tab of a widget that had the focus.
+
+        Textual activates it, but the message comes late: with quick keys the user has
+        left that tab, and the next key would act on the wrong list.
+
+        Args:
+            event: Tells that a widget in a tab got the focus
+        """
+        event.prevent_default()
+        event.stop()
+
+
+class SettingsPane(VerticalScroll):
+    """The scrolling content of the Settings tab; left and right switch tabs here too."""
+
+    BINDINGS: ClassVar[list[BindingType]] = [
+        Binding("left", "app.show_tab(-1)", "Previous tab", show=False),
+        Binding("right", "app.show_tab(1)", "Next tab", show=False),
+    ]
 
 
 class SearchBox(Container):
@@ -259,7 +299,13 @@ class ChoiceScreen(ModalScreen[str]):
     # The buttons stand side by side only where three of them fit.
     HORIZONTAL_BREAKPOINTS = [(0, "-stacked"), (80, "-side-by-side")]  # noqa: RUF012
 
-    BINDINGS: ClassVar[list[BindingType]] = [("escape", "decline", "Cancel")]
+    BINDINGS: ClassVar[list[BindingType]] = [
+        ("escape", "decline", "Cancel"),
+        Binding("up", "scroll_details(-1)", "Scroll up", show=False),
+        Binding("down", "scroll_details(1)", "Scroll down", show=False),
+        Binding("pageup", "scroll_details(-8)", "Scroll up", show=False),
+        Binding("pagedown", "scroll_details(8)", "Scroll down", show=False),
+    ]
 
     DEFAULT_CSS = """
     ChoiceScreen {
@@ -270,9 +316,16 @@ class ChoiceScreen(ModalScreen[str]):
         width: 76;
         max-width: 95%;
         height: auto;
+        max-height: 95%;
+        overflow-y: auto;
         padding: 1 2;
         background: $panel;
         border: solid $primary;
+    }
+
+    ChoiceScreen .details {
+        height: auto;
+        max-height: 40vh;
     }
 
     ChoiceScreen Horizontal {
@@ -290,22 +343,28 @@ class ChoiceScreen(ModalScreen[str]):
     }
     """
 
-    def __init__(self, question: str, choices: dict[str, str]) -> None:
+    def __init__(self, question: str, choices: dict[str, str], details: str = "") -> None:
         """Initialize the question.
 
         Args:
             question: What to ask, as plain text
             choices: The answers as {value: button label}, the harmless one first
+            details: A longer text, which scrolls between the question and the answers
         """
         super().__init__()
         self.question = question
         self.choices = choices
+        self.details = details
         self.answered = False
 
     def compose(self) -> ComposeResult:
         """Compose the question and its buttons."""
         with Vertical():
             yield Static(Text(self.question))
+            if self.details:
+                # No focus, which belongs to the harmless answer: the keys below scroll it.
+                with VerticalScroll(classes="details", can_focus=False):
+                    yield Static(Text(self.details))
             with Horizontal():
                 for value, label in self.choices.items():
                     yield Button(label, id=value)
@@ -322,6 +381,15 @@ class ChoiceScreen(ModalScreen[str]):
     def action_decline(self) -> None:
         """Answer with the first, harmless choice."""
         self._answer(next(iter(self.choices)))
+
+    def action_scroll_details(self, lines: int) -> None:
+        """Scroll the longer text.
+
+        Args:
+            lines: How far to go down; negative goes up
+        """
+        for details in self.query(".details"):
+            details.scroll_relative(y=lines, animate=False)
 
     def _answer(self, choice: str | None) -> None:
         """Close with an answer; a second one, from a key pressed twice, is too late."""

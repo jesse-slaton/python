@@ -72,11 +72,20 @@ python packagemanager_tui.py
 
 ### Keyboard Shortcuts
 
+- `Tab`, `Shift+Tab`, `Left`, `Right` - Switch tabs. In the search box, left and right move the text cursor
+- `F6`, `Shift+F6` - Move between the list, the buttons and the search box
+- `Up`, `Down` - Move in the list. `Down` also goes from the search box or a button to the list
 - `Space` - Toggle package selection. A row marked `[-]` cannot be selected: winget shortened its ID, so the package cannot be named
 - `Ctrl+A` - Select all packages
 - `Ctrl+D` - Deselect all packages
+- `Enter` - Install, update or uninstall the selected packages, depending on the tab. In the search box it starts the search
+- `Ctrl+F` - Go to the search box on the Discover tab
 - `Ctrl+R` - Refresh current tab; on the Discover tab, repeat the last search
-- `Q` - Quit application
+- `Q`, `Esc` - Quit application. In the search box, `Q` is a letter and `Esc` goes to the list
+
+Uninstalling always asks first, and the question starts on **Cancel**, so pressing
+`Enter` twice uninstalls nothing. The question names every package. In a question, `Tab`
+moves between the answers, `Up` and `Down` scroll a long list and `Esc` cancels.
 
 ### One Action at a Time
 

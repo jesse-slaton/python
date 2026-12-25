@@ -22,8 +22,9 @@ pip install -r requirements.txt
 python packagemanager_tui.py
 ```
 
-The app opens on the **Discover** tab. Type a package name and press Enter to
-search, mark packages with Space, then choose **Install Selected**. The **Updates** tab
+The app opens on the **Discover** tab. Press Ctrl+F, type a package name and press Enter
+to search. Press Esc to go to the list, mark packages with Space, then press Enter or
+choose **Install Selected**. The **Updates** tab
 fills itself when the app starts. The **Installed** tab stays empty until you choose
 **Refresh List**. **Settings** lists the keyboard shortcuts.
 

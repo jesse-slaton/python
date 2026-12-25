@@ -49,6 +49,9 @@ async def settle(pilot: Pilot[None]) -> None:
 async def press(pilot: Pilot[None], action: str) -> None:
     """Press an action's button and wait until the work is done."""
     pilot.app.query_one(BUTTONS[action], Button).press()
+    await pilot.pause()
+    if isinstance(pilot.app.screen, ChoiceScreen):
+        await pilot.click("#uninstall")
     await settle(pilot)
 
 
@@ -641,6 +644,8 @@ def test_stopping_before_the_first_package_says_so(
             table.action_select_all()
             winget.hold("list")
             app.query_one("#uninstall_button", Button).press()
+            await pilot.pause()
+            await pilot.click("#uninstall")
             await pilot.pause()
             await answer(pilot, "finish")
             winget.release("list")
