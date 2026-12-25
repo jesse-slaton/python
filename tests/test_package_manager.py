@@ -1,6 +1,7 @@
 """Reading winget's tables (run_command replaced, no winget needed)."""
 
 import asyncio
+import signal
 import sys
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -8,7 +9,7 @@ from typing import Any
 import pytest
 from rich.cells import cell_len
 
-from package_manager import Package, WingetError, WingetManager
+from package_manager import Package, WingetError, WingetManager, _stop
 
 # Laid out as winget prints them: each column padded to its widest value.
 INSTALLED = """\
@@ -247,3 +248,74 @@ def test_giving_up_a_command_stops_winget(monkeypatch: pytest.MonkeyPatch) -> No
 
     asyncio.run(scenario())
     assert processes[0].returncode not in (None, 0)
+
+
+# What the program does until it is stopped. The last one starts a program that outlives it
+# and keeps its output open, as an installer that winget started would.
+STUBBORN_OUTPUT = {
+    "endless": "while True: sys.stdout.write('x' * 65536)",
+    "both": "while True: sys.stdout.write('x' * 65536); sys.stderr.write('x' * 65536)",
+    "megabytes": "sys.stdout.write('x' * 8_000_000); sys.stdout.flush(); time.sleep(60)",
+    "kept open": "subprocess.Popen(['sleep', '8']); print('x', flush=True); time.sleep(60)",
+}
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="uses sleep and POSIX signals")
+@pytest.mark.parametrize("output", STUBBORN_OUTPUT)
+def test_stopping_a_program_does_not_wait_for_its_output(
+    monkeypatch: pytest.MonkeyPatch, output: str
+) -> None:
+    """In Python 3.12, Process.wait() waits for the end of the output: it never came."""
+    start = asyncio.create_subprocess_exec
+    processes: list[asyncio.subprocess.Process] = []
+
+    async def stand_in(program: str, *args: str, **kwargs: Any) -> asyncio.subprocess.Process:
+        code = f"import subprocess, sys, time\n{STUBBORN_OUTPUT[output]}"
+        processes.append(await start(sys.executable, "-c", code, **kwargs))
+        return processes[-1]
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", stand_in)
+    monkeypatch.setattr("package_manager.DRAIN_LIMIT", 0.2)
+
+    async def give_up(delay: float) -> None:
+        task = asyncio.create_task(WingetManager.run_command(["list"]))
+        while len(processes) < 6:
+            await asyncio.sleep(0.01)
+        await asyncio.sleep(delay)
+        task.cancel()
+        # The limit is for a failure: wait() would block here for ever.
+        await asyncio.wait({task}, timeout=5)
+        assert task.cancelled()
+
+    async def scenario() -> None:
+        # At different moments, so that some find the output piled up.
+        await asyncio.gather(*(give_up(0.05 + 0.03 * n) for n in range(6)))
+
+    asyncio.run(scenario())
+    assert [process.returncode for process in processes] == [-signal.SIGKILL] * 6
+    # Nothing is left for Python to clean up, and to complain about, after the event loop.
+    transports = [process._transport for process in processes]  # type: ignore[attr-defined]
+    assert all(transport.is_closing() for transport in transports)
+
+
+@pytest.mark.parametrize("ends", [True, False])
+def test_stopping_waits_for_the_end_but_not_for_ever(
+    monkeypatch: pytest.MonkeyPatch, ends: bool
+) -> None:
+    class Slow:
+        """A program that ends some time after it was killed, or never."""
+
+        returncode: int | None = None
+
+        def kill(self) -> None:
+            if ends:
+                asyncio.get_running_loop().call_later(0.2, setattr, self, "returncode", 1)
+
+        async def communicate(self) -> None:
+            await asyncio.sleep(60)
+
+    monkeypatch.setattr("package_manager.DRAIN_LIMIT", 0.05)
+    monkeypatch.setattr("package_manager.END_LIMIT", 5 if ends else 0.1)
+    process: Any = Slow()
+    asyncio.run(asyncio.wait_for(_stop(process), 3))
+    assert process.returncode == (1 if ends else None)

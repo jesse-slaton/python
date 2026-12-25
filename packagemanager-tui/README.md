@@ -86,7 +86,7 @@ middle of an action asks what to do:
 
 - **Keep running** goes back to the application
 - **Finish package, then quit** lets winget end the current package and skips the rest
-- **Quit now** stops winget, which can leave the current package half done
+- **Quit now** stops winget, which can leave the current package half done. The application waits until winget has stopped, ten seconds at most, and says so when it has not
 
 The last answer counts: **Keep running** also takes back an earlier **Finish package, then quit**.
 

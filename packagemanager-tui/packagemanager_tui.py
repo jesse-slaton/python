@@ -23,10 +23,13 @@ from updater import Updater
 from version import VERSION
 from widgets import ChoiceScreen, PackageTable, SearchBox, StatusBar
 
+SHOWN_FAILURES = 3  # how many failed packages the status names; a notification has them all
+STOP_LIMIT = 10.0  # seconds that "Quit now" waits for winget to stop
 REFRESH_FAILED = "; the list could not be refreshed: "
 
 # Worker groups. Everything winget does runs in a worker, so the screen stays usable.
 ACTIONS = "actions"
+QUITTING = "quitting"
 LISTINGS = "listings:"  # followed by the tab, "discover" for example
 
 
@@ -107,6 +110,7 @@ class PackageManagerTUI(App):
         self.updates_table: PackageTable | None = None
         self.installed_table: PackageTable | None = None
         self.leaving = False  # quit as soon as the package being changed is done
+        self.failures: list[str] = []  # of the last action, one for each package
         self.last_search = ""
 
     def compose(self) -> ComposeResult:
@@ -232,8 +236,10 @@ class PackageManagerTUI(App):
         async def work() -> None:
             await action()
             if self.leaving:
-                result = self.query_one(f"#{tab}_status", StatusBar).status_text
-                self.exit(message=Text(result))
+                result = [self.query_one(f"#{tab}_status", StatusBar).status_text]
+                if len(self.failures) > SHOWN_FAILURES:
+                    result += self.failures
+                self.exit(message=Text("\n".join(result)))
 
         if self._unfinished(ACTIONS):
             self.notify("Wait until the running action is done.", severity="warning")
@@ -246,6 +252,8 @@ class PackageManagerTUI(App):
         """Quit, but not in the middle of changing a package without asking."""
         if isinstance(self.screen, ChoiceScreen):
             self.screen.action_decline()
+        elif self._unfinished(QUITTING):
+            self.notify("Quitting as soon as winget has stopped.")
         elif self._unfinished(ACTIONS):
             question = (
                 "winget is installing, updating or removing packages. Quitting now stops "
@@ -262,12 +270,32 @@ class PackageManagerTUI(App):
 
     def _leave(self, choice: str | None) -> None:
         """Do what the user chose when quitting during an action; the last answer counts."""
-        self.leaving = False
-        if choice == "now" or (choice == "finish" and not self._unfinished(ACTIONS)):
+        self.leaving = choice == "now"  # before anything else: no package may start now
+        if choice == "now":
+            _: Worker[None] = self.run_worker(self._stop_and_exit, group=QUITTING)
+        elif choice == "finish" and not self._unfinished(ACTIONS):
             self.exit()
         elif choice == "finish":
             self.leaving = True
             self.notify("Quitting as soon as this package is done.")
+
+    async def _stop_and_exit(self) -> None:
+        """Stop the running action, wait until winget has ended, then quit.
+
+        The application would otherwise be gone while winget still changes something.
+        """
+        message = None
+        if action := self._unfinished(ACTIONS):
+            self.notify("Stopping winget...")
+            action.cancel()
+            try:
+                async with asyncio.timeout(STOP_LIMIT):
+                    # Not action.wait(), which would hide that the time is up.
+                    while self._unfinished(ACTIONS):
+                        await asyncio.sleep(0.05)
+            except TimeoutError:
+                message = Text("winget did not stop in time and may still be running.")
+        self.exit(message=message)
 
     async def search(self, query: str) -> str:
         """Search for packages; return the error shown, if any.
@@ -356,7 +384,7 @@ class PackageManagerTUI(App):
         status_bar = self.query_one(f"#{tab}_status", StatusBar)
         total = len(packages)
         tried = done = 0
-        error = ""
+        self.failures = []
         for package in packages:
             if self.leaving:
                 break
@@ -366,10 +394,13 @@ class PackageManagerTUI(App):
             tried += 1
             try:
                 changed = await change(package)
+                failure = package.id
             except Exception as e:
                 changed = False
-                error = error or f": {package.id}: {e!s}"
+                failure = f"{package.id}: {e!s}"
             done += changed
+            if not changed:
+                self.failures.append(failure)
             if changed and self.discover_table:
                 # The search results stay, and Enter must not install a package twice.
                 self.discover_table.deselect(package)
@@ -378,6 +409,7 @@ class PackageManagerTUI(App):
             note += _refresh_note(await reload())
         # Last, because reloading has its own status.
         action = words[1]
+        error = self._describe_failures(action)
         if not tried:
             status_bar.set_error(f"Nothing {action}, stopped before the {total} package(s)")
         elif tried < total:
@@ -391,6 +423,17 @@ class PackageManagerTUI(App):
             status_bar.set_error(f"{action.capitalize()} {done} package(s){note}")
         else:
             status_bar.set_success(f"Successfully {action} {done} package(s){note}")
+
+    def _describe_failures(self, action: str) -> str:
+        """Return the first failures for the status, and show all of them if there are more."""
+        shown = self.failures[:SHOWN_FAILURES]
+        if more := len(self.failures) - len(shown):
+            shown.append(f"and {more} more")
+            everything = "\n".join(self.failures)
+            self.notify(
+                everything, title=f"Not {action}", severity="error", timeout=60, markup=False
+            )
+        return f": {'; '.join(shown)}" if shown else ""
 
     async def install_selected(self) -> None:
         """Install selected packages from discover tab."""

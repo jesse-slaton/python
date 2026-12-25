@@ -1,8 +1,11 @@
 """The commands the TUI gives winget for the rows a user selects."""
 
 import asyncio
+import contextlib
 import gc
+import sys
 import warnings
+from typing import Any
 
 import pytest
 from textual.pilot import Pilot
@@ -416,6 +419,8 @@ def test_quitting_during_an_action_asks_first(
                 await pilot.press("ctrl+q")
             await pilot.click(answer)
             await pilot.pause()
+            if answer == "#now":
+                await settle(pilot)
             assert app._exit == (answer == "#now")
             if answer != "#now":
                 winget.release("One")
@@ -432,6 +437,175 @@ async def answer(pilot: Pilot[None], choice: str) -> None:
     await pilot.press("ctrl+q")
     await pilot.click(f"#{choice}")
     await pilot.pause()
+
+
+def test_no_package_starts_after_quit_now(monkeypatch: pytest.MonkeyPatch) -> None:
+    winget = Winget(monkeypatch)
+
+    async def scenario() -> None:
+        winget.hold("One")
+        app = PackageManagerTUI()
+        async with app.run_test(size=(120, 40)) as pilot:
+            await start_updating(pilot, "One", "Two")
+            # The first package is done at the very moment of the answer.
+            winget.release("One")
+            app._leave("now")
+            await settle(pilot)
+            assert app._exit
+
+    asyncio.run(scenario())
+    assert winget.started == ["upgrade", "One"]
+
+
+def test_quit_now_ends_winget_first(monkeypatch: pytest.MonkeyPatch) -> None:
+    start = asyncio.create_subprocess_exec
+    updates: list[asyncio.subprocess.Process] = []
+    at_exit: list[int | None] = []
+
+    async def stand_in(program: str, *args: str, **kwargs: Any) -> asyncio.subprocess.Process:
+        # It writes all the time, as winget does with its progress bar.
+        code = "while True: print('x' * 9999)" if "--id" in args else ""
+        process = await start(sys.executable, "-c", code, **kwargs)
+        if "--id" in args:
+            updates.append(process)
+        return process
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", stand_in)
+
+    async def scenario() -> None:
+        app = PackageManagerTUI()
+        leave = app.exit
+
+        def exit_app(*args: Any, **kwargs: Any) -> None:
+            at_exit.extend(process.returncode for process in updates)
+            leave(*args, **kwargs)
+
+        monkeypatch.setattr(app, "exit", exit_app)
+        async with app.run_test(size=(120, 40)) as pilot:
+            await start_updating(pilot, "One", "Two")
+            while not updates:
+                await pilot.pause(0.05)
+            await pilot.pause(0.2)
+            await answer(pilot, "now")
+            await settle(pilot)
+
+    asyncio.run(asyncio.wait_for(scenario(), 20))
+    assert len(updates) == 1
+    assert len(at_exit) == 1 and at_exit[0] not in (None, 0)
+
+
+@pytest.fixture
+def unstoppable(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Make winget go on after it was stopped; return the packages it was started for."""
+    started: list[str] = []
+
+    async def run(args: list[str]) -> tuple[str, str, int]:
+        if "--id" in args:
+            started.append(args[2])
+            with contextlib.suppress(asyncio.CancelledError):
+                await asyncio.sleep(60)
+            await asyncio.sleep(60)
+        return "", "", 0
+
+    monkeypatch.setattr(WingetManager, "run_command", staticmethod(run))
+    return started
+
+
+def test_quit_now_waits_for_winget(unstoppable: list[str]) -> None:
+    async def scenario() -> None:
+        app = PackageManagerTUI()
+        async with app.run_test(size=(120, 40)) as pilot:
+            await start_updating(pilot, "One", "Two")
+            await answer(pilot, "now")
+            assert not app._exit
+            # Asking again meanwhile changes nothing.
+            await pilot.press("ctrl+q")
+            assert (len(app.screen_stack), app._exit) == (1, False)
+            app.exit()
+
+    asyncio.run(asyncio.wait_for(scenario(), 20))
+    assert unstoppable == ["One"]
+
+
+def test_quit_now_does_not_wait_for_ever(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], unstoppable: list[str]
+) -> None:
+    monkeypatch.setattr("packagemanager_tui.STOP_LIMIT", 0.1)
+
+    async def scenario() -> None:
+        app = PackageManagerTUI()
+        async with app.run_test(size=(120, 40)) as pilot:
+            await start_updating(pilot, "One", "Two")
+            app._leave("now")
+            while not app._exit:
+                await asyncio.sleep(0.05)
+
+    asyncio.run(asyncio.wait_for(scenario(), 20))
+    assert unstoppable == ["One"]
+    assert "winget did not stop in time and may still be running." in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("bad", "result"),
+    [
+        ("AC", "Updated 4/6 package(s), some failed: A: no A; C"),
+        ("ABCDE", "Updated 1/6 package(s), some failed: A: no A; B: no B; C; and 2 more"),
+    ],
+)
+def test_every_failed_package_is_named(
+    monkeypatch: pytest.MonkeyPatch, bad: str, result: str
+) -> None:
+    Winget(monkeypatch)
+    failing_upgrades(monkeypatch, bad)
+
+    async def scenario() -> None:
+        app = PackageManagerTUI()
+        async with app.run_test(size=(120, 40)) as pilot:
+            await start_updating(pilot, *"ABCDEF")
+            await settle(pilot)
+            assert shown(app, "updates") == result
+            messages = [n.message for n in app._notifications]
+            assert messages == (["A: no A\nB: no B\nC\nD\nE"] if "more" in result else [])
+
+    asyncio.run(scenario())
+
+
+def failing_upgrades(monkeypatch: pytest.MonkeyPatch, bad: str) -> None:
+    """Let some packages fail: A and B with an error, the others without."""
+
+    async def upgrade(package_id: str, source: str) -> bool:
+        if package_id in bad and package_id in "AB":
+            raise OSError(f"no {package_id}")
+        return package_id not in bad
+
+    monkeypatch.setattr(WingetManager, "upgrade", staticmethod(upgrade))
+
+
+@pytest.mark.parametrize("bad", ["AB", "ABCDE"])
+def test_failures_are_named_when_the_action_was_stopped(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], bad: str
+) -> None:
+    Winget(monkeypatch)
+    failing_upgrades(monkeypatch, bad)
+    upgrade = WingetManager.upgrade
+
+    async def scenario() -> None:
+        app = PackageManagerTUI()
+
+        async def last(package_id: str, source: str) -> bool:
+            app.leaving = package_id == "E"
+            return await upgrade(package_id, source)
+
+        monkeypatch.setattr(WingetManager, "upgrade", staticmethod(last))
+        async with app.run_test(size=(120, 40)) as pilot:
+            await start_updating(pilot, *"ABCDEF")
+            await settle(pilot)
+
+    asyncio.run(scenario())
+    error = capsys.readouterr().err
+    assert "/5 package(s), stopped before the other 1: A: no A; B: no B" in error
+    # The notifications are gone with the application, so the terminal has all the names.
+    assert ("C\nD\nE" in error) == (bad == "ABCDE")
 
 
 def test_keep_running_takes_back_an_earlier_finish(monkeypatch: pytest.MonkeyPatch) -> None:
