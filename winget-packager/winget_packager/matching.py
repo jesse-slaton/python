@@ -5,6 +5,12 @@ import re
 from .manifest import Package
 from .versions import LANGUAGES, Limits, find_limits, is_newer, numbers_in_id, tie
 
+# What can follow the words of a publisher's name, as winget compares publishers
+LEGAL_FORMS = (
+    "AB AD AG APS AS ASA BV CO CV DOO EV GES GESMBH GMBH INC KG KS PS LLC LP LTD LTDA MBH NV PLC"
+    " SL PTY PVT SA SARL SC SCA SP SPA SRL SRO COMPANY CORP CORPORATION HOLDING HOLDINGS"
+    " INCORPORATED LIMITED SUBSIDIARY"
+)
 _GUID = re.compile(r"\{[0-9A-F]{8}(?:-[0-9A-F]{4}){3}-[0-9A-F]{12}\}", re.IGNORECASE)
 # A version in the name of a program: 1.2, 2.0-rc1, 21.0.9+10 or 8u472-b08. A number alone
 # can be a part of the name, and so can letters other than these.
