@@ -100,12 +100,16 @@ middle of an action asks what to do:
 
 The last answer counts: **Keep running** also takes back an earlier **Finish package, then quit**.
 
+After an update or a removal the result is shown at once and the list is refreshed. The
+result stays while the list fills again; a problem with the refresh is a notification.
+
 ### Package Sources
 
 Every list asks winget and the PowerShell Gallery at the same time and shows the packages
 of each as soon as it answers. They can be used at once, also while the list still waits
-for the other source; only **Update All** needs the whole list. When one source fails, the
-list shows the packages of the other one and the error.
+for the other source; only **Update All** waits until both have answered. When one source
+fails, the list shows the packages of the other one and the error. **Update All** then
+updates what is listed, and its result names the source that is missing.
 
 For the PowerShell Gallery:
 
@@ -113,9 +117,14 @@ For the PowerShell Gallery:
 - It uses PSResourceGet when it is there, else PowerShellGet. A Windows PowerShell that never used the gallery first needs `Install-PackageProvider NuGet`; the error says so
 - The search finds modules whose name contains the text, from three letters on. Scripts are not listed
 - A list that takes longer than two minutes is given up
-- Installing and updating is always for the current user, and needs no administrator rights
+- Installing and updating is always for the current user, and needs no administrator rights. Updating a module that is there for all users leaves that copy as it is, and the result says so
 - An update is installed next to the old version, as PowerShell does it. The Installed tab lists every version, so the old one can be uninstalled there
 - Uninstalling a module that is there for all users needs an administrator's terminal
+
+**Privacy:** the scan for updates sends the names of your installed modules that came from
+the gallery to the gallery, to ask for their newest versions. It runs when the application
+starts and whenever the Updates tab is refreshed. Modules from other repositories are not
+part of it.
 
 Before you install a module, know that:
 

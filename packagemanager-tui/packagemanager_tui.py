@@ -15,6 +15,7 @@ from rich.text import Text
 from textual.app import App, ComposeResult
 from textual.binding import Binding, BindingType
 from textual.containers import Horizontal, Vertical
+from textual.notifications import SeverityLevel
 from textual.screen import Screen
 from textual.widget import Widget
 from textual.widgets import (
@@ -37,7 +38,7 @@ from version import VERSION
 from widgets import ChoiceScreen, PackageTable, PackageTabs, SearchBox, SettingsPane, StatusBar
 
 NOTHING_SELECTED = "Nothing selected: press Space on a package first."
-SHOWN_FAILURES = 3  # how many failed packages the status names; a notification has them all
+SHOWN_DETAILS = 3  # how many failed packages the status names; a notification has them all
 STOP_LIMIT = 10.0  # seconds that "Quit now" waits for the running command
 
 # Worker groups. Everything winget does runs in a worker, so the screen stays usable.
@@ -168,11 +169,13 @@ class PackageManagerTUI(App):
         self.updates_table: PackageTable | None = None
         self.installed_table: PackageTable | None = None
         self.leaving = False  # quit as soon as the package being changed is done
-        self.failures: list[str] = []  # of the last action, one for each package
+        self.details: list[str] = []  # of the last action, what its status had to shorten
         self.last_search = ""
         # The sources that each tab's list still waits for
         self.loading: dict[str, set[PackageSource]] = {tab: set() for tab in TABS}
-        # Tabs whose status belongs to an action that started during a listing
+        # What kept each tab's list from being complete
+        self.problems: dict[str, list[str]] = {tab: [] for tab in TABS}
+        # Tabs whose status shows an action or its result: a listing does not replace it
         self.quiet: set[str] = set()
 
     def get_default_screen(self) -> Screen[None]:
@@ -288,15 +291,23 @@ class PackageManagerTUI(App):
             tab: The tab whose table is filled
             listing: Fills the table
         """
-        action = self._unfinished(ACTIONS)
-        if action and action.name == tab:
+        if self._is_changing(tab):
             self.notify("Wait until the running action is done.", severity="warning")
             return
+        self.quiet.discard(tab)
+        self._run_listing(tab, listing)
+
+    def _is_changing(self, tab: str) -> bool:
+        """Check whether an action runs that was started on a tab."""
+        action = self._unfinished(ACTIONS)
+        return action is not None and action.name == tab
+
+    def _run_listing(self, tab: str, listing: Callable[[], Awaitable[Any]]) -> None:
+        """Start a listing in the background. From here on, no action can use the old rows."""
 
         async def work() -> None:
             await listing()
 
-        # Until the worker runs, the old rows are still there.
         self.loading[tab] = set(MANAGERS)
         # The function, not a coroutine: one that is replaced at once is never awaited.
         # The type is for mypy, which cannot tell what run_worker returns.
@@ -335,9 +346,7 @@ class PackageManagerTUI(App):
             await action(packages)
             if self.leaving:
                 result = [self.query_one(f"#{tab}_status", StatusBar).status_text]
-                if len(self.failures) > SHOWN_FAILURES:
-                    result += self.failures
-                self.exit(message=Text("\n".join(result)))
+                self.exit(message=Text("\n".join(result + self.details)))
 
         if self._is_ready(tab, packages):
             self.quiet.add(tab)
@@ -429,12 +438,20 @@ class PackageManagerTUI(App):
         return self.query_one(TABS[tab], PackageTable).get_selected_packages()
 
     def _update_all(self) -> None:
-        """Update every package on the list, which must be complete for that."""
+        """Update every package on the list, once every source has answered or failed."""
         listed = list(self.query_one(TABS["updates"], PackageTable).packages)
         if self.loading["updates"]:
             self.notify("Wait until the list is loaded.", severity="warning")
         elif listed:
             self.start_action("updates", listed, self.update_all)
+        else:
+            missing = self._describe_problems("updates")
+            self.notify(f"Nothing to update{missing}", markup=False)
+
+    def _describe_problems(self, tab: str) -> str:
+        """Return which sources a list lacks, or only has in part, as an addition to a text."""
+        problems = "; ".join(self.problems[tab])
+        return f"; could not list every update: {problems}" if problems else ""
 
     def _leave(self, choice: str | None) -> None:
         """Do what the user chose when quitting during an action; the last answer counts."""
@@ -465,8 +482,8 @@ class PackageManagerTUI(App):
                 message = Text("winget or PowerShell did not stop in time and may still run.")
         self.exit(message=message)
 
-    async def search(self, query: str) -> dict[PackageSource, str]:
-        """Search for packages; return what the sources reported that failed.
+    async def search(self, query: str) -> None:
+        """Search for packages.
 
         Args:
             query: What to search for
@@ -475,7 +492,7 @@ class PackageManagerTUI(App):
         if len(query.strip()) < GALLERY_LETTERS:
             sources.remove(PackageSource.PSGALLERY)
             note = f"the PowerShell Gallery needs {GALLERY_LETTERS} letters or more"
-        return await self._load(
+        await self._load(
             "discover",
             (f"Searching for '{query}'...", "Search failed"),
             lambda manager: manager.search(query),
@@ -512,7 +529,7 @@ class PackageManagerTUI(App):
         listing: Callable[[Manager], Awaitable[list[Package]]],
         sources: Collection[PackageSource] = tuple(MANAGERS),
         note: str = "",
-    ) -> dict[PackageSource, str]:
+    ) -> None:
         """Fill a tab's table with what the sources list, each as soon as it answers.
 
         The table is emptied first: actions must not use rows from an older list.
@@ -523,16 +540,15 @@ class PackageManagerTUI(App):
             listing: Gets the packages of one source
             sources: The sources to ask
             note: More to tell when all is done
-
-        Returns:
-            What the sources reported that failed
         """
         table = self.query_one(TABS[tab], PackageTable)
         status_bar = self.query_one(f"#{tab}_status", StatusBar)
         waiting = self.loading[tab] = set(sources)
-        self.quiet.discard(tab)
         table.load_packages([])
-        status_bar.show_loading(texts[0])
+        if tab in self.quiet:
+            status_bar.spinner.display = True  # next to the result of the action
+        else:
+            status_bar.show_loading(texts[0])
         errors: dict[PackageSource, str] = {}
 
         async def ask(source: PackageSource) -> None:
@@ -548,15 +564,16 @@ class PackageManagerTUI(App):
                 status_bar.show_loading(f"{len(table.packages)} package(s), waiting for {names}...")
 
         await asyncio.gather(*(ask(source) for source in sources))
+        self.problems[tab] = list(errors.values())
         if tab in self.quiet:
+            status_bar.spinner.display = self._is_changing(tab)
             for error in errors.values():
-                self.notify(error, title=texts[1], severity="error", markup=False)
+                self.notify(error, title=texts[1], severity="error", timeout=15, markup=False)
         elif errors:
             listed = f" ({len(table.packages)} package(s) listed)" if table.packages else ""
             status_bar.set_error(f"{texts[1]}: {'; '.join(errors.values())}{listed}")
         else:
             status_bar.set_ready(len(table.packages), note)
-        return errors
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         """Handle button press events.
@@ -587,7 +604,10 @@ class PackageManagerTUI(App):
         change: Callable[[Package], Awaitable[bool]],
         note: str = "",
     ) -> None:
-        """Change packages one after the other, then reload the list and show the result.
+        """Change packages one after the other, show the result, and refresh the list.
+
+        The refresh is not part of the action: a source that is slow to list its packages
+        does not hold back the next action on another one.
 
         Args:
             tab: The tab whose status bar shows the progress
@@ -600,7 +620,9 @@ class PackageManagerTUI(App):
         status_bar = self.query_one(f"#{tab}_status", StatusBar)
         total = len(packages)
         tried = done = 0
-        self.failures = []
+        failures: list[str] = []
+        copies: list[str] = []
+        self.details = []
         for package in packages:
             if self.leaving:
                 break
@@ -616,47 +638,45 @@ class PackageManagerTUI(App):
                 failure = f"{package.id}: {e!s}"
             done += changed
             if not changed:
-                self.failures.append(failure)
+                failures.append(failure)
+            elif package.scope == "AllUsers" and package.available_version:
+                copies.append(
+                    f"{package.id}: installed {package.available_version} for the current user; "
+                    f"the copy for all users, {package.version}, is unchanged"
+                )
             if changed and self.discover_table:
                 # The search results stay, and Enter must not install a package twice.
                 self.discover_table.deselect(package)
 
         action = words[1]
-        failed: set[PackageSource] = set()
-        if reload and not self.leaving:
-            # A listing that is still running would add its rows to the new list.
-            self.workers.cancel_group(self, LISTINGS + tab)
-            errors = await reload()
-            failed = errors.keys() & {package.manager for package in packages}
-            if errors:
-                note += f"; the list could not be refreshed: {'; '.join(errors.values())}"
-        # Last, because reloading has its own status.
-        error = self._describe_failures(action)
+        if copies:
+            note += f". {self._shorten(copies, 'Installed for the current user', 'warning')}"
+        error = f": {self._shorten(failures, f'Not {action}', 'error')}" if failures else ""
         if not tried:
             status_bar.set_error(f"Nothing {action}, stopped before the {total} package(s)")
         elif tried < total:
             stopped = f", stopped before the other {total - tried}"
-            status_bar.set_error(f"{action.capitalize()} {done}/{tried} package(s){stopped}{error}")
+            status_bar.set_error(
+                f"{action.capitalize()} {done}/{tried} package(s){stopped}{error}{note}"
+            )
         elif done < total:
             status_bar.set_error(
                 f"{action.capitalize()} {done}/{total} package(s), some failed{error}{note}"
             )
-        elif failed:
-            status_bar.set_error(f"{action.capitalize()} {done} package(s){note}")
         else:
-            # Another source that cannot be listed does not make this a failure.
             status_bar.set_success(f"Successfully {action} {done} package(s){note}")
+        if reload and not self.leaving:
+            self._run_listing(tab, reload)
 
-    def _describe_failures(self, action: str) -> str:
-        """Return the first failures for the status, and show all of them if there are more."""
-        shown = self.failures[:SHOWN_FAILURES]
-        if more := len(self.failures) - len(shown):
+    def _shorten(self, texts: list[str], title: str, severity: SeverityLevel) -> str:
+        """Return the first texts for the status; if there are more, a notification has all."""
+        shown = texts[:SHOWN_DETAILS]
+        if more := len(texts) - len(shown):
             shown.append(f"and {more} more")
-            everything = "\n".join(self.failures)
-            self.notify(
-                everything, title=f"Not {action}", severity="error", timeout=60, markup=False
-            )
-        return f": {'; '.join(shown)}" if shown else ""
+            self.details += texts
+            everything = "\n".join(texts)
+            self.notify(everything, title=title, severity=severity, timeout=60, markup=False)
+        return "; ".join(shown)
 
     async def install(self, packages: list[Package]) -> None:
         """Install packages from the discover tab.
@@ -726,6 +746,7 @@ class PackageManagerTUI(App):
         all_packages = [pkg for pkg in listed if not pkg.id_is_shortened]
         skipped = len(listed) - len(all_packages)
         note = f" ({skipped} skipped: winget shortened the ID)" if skipped else ""
+        note += self._describe_problems("updates")
         if not all_packages:
             status_bar.set_error(f"Nothing updated{note}")
             return
@@ -765,17 +786,24 @@ class PackageManagerTUI(App):
 
         # Ask the sources again: the list on screen can be old. winget can only be told
         # an ID and a version, so copies that share both (an x86 and an x64 one, say) can
-        # be removed together but not one of them. A PowerShell module has a scope too.
+        # be removed together but not one of them. A PowerShell module has a scope too, and
+        # another one of the same name can have taken its place from another repository.
         sources = dict.fromkeys(pkg.manager for pkg in selected)
         current, error = await self._list(sources, lambda manager: manager.get_installed())
         if error:
             status_bar.set_error(f"Nothing uninstalled, could not list the packages: {error}")
             return
-        installed = [(pkg.id, pkg.version, pkg.scope, pkg.manager) for pkg in current]
-        chosen = [(pkg.id, pkg.version, pkg.scope, pkg.manager) for pkg in selected]
+
+        def identify(pkg: Package) -> tuple[str, str, str, str, PackageSource]:
+            repository = pkg.source if pkg.manager is PackageSource.PSGALLERY else ""
+            return pkg.id, pkg.version, pkg.scope, repository, pkg.manager
+
+        installed = [identify(pkg) for pkg in current]
+        chosen = [identify(pkg) for pkg in selected]
         for key in chosen:
             if chosen.count(key) > installed.count(key):
-                status_bar.set_error(f"{key[0]} {key[1]} is no longer listed: refresh the list")
+                changed = "is no longer listed as you confirmed it: refresh the list"
+                status_bar.set_error(f"{key[0]} {key[1]} {changed}")
                 return
             if chosen.count(key) < installed.count(key):
                 status_bar.set_error(
@@ -798,17 +826,17 @@ class PackageManagerTUI(App):
             uninstall,
         )
 
-    async def load_updates(self) -> dict[PackageSource, str]:
-        """Load packages with available updates; return what the sources reported that failed."""
-        return await self._load(
+    async def load_updates(self) -> None:
+        """Load packages with available updates."""
+        await self._load(
             "updates",
             ("Scanning for updates...", "Failed to load updates"),
             lambda manager: manager.get_updates(),
         )
 
-    async def load_installed(self) -> dict[PackageSource, str]:
-        """Load installed packages; return what the sources reported that failed."""
-        return await self._load(
+    async def load_installed(self) -> None:
+        """Load installed packages."""
+        await self._load(
             "installed",
             ("Loading installed packages...", "Failed to load installed packages"),
             lambda manager: manager.get_installed(),

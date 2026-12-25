@@ -42,8 +42,10 @@ BUTTONS = {
 async def settle(pilot: Pilot[None]) -> None:
     """Wait until every worker is done and its result is on the screen."""
     await pilot.pause()
-    await pilot.app.workers.wait_for_complete()
-    await pilot.pause()
+    # An action starts a refresh when it is done.
+    while len(pilot.app.workers):
+        await pilot.app.workers.wait_for_complete()
+        await pilot.pause()
 
 
 async def press(pilot: Pilot[None], action: str) -> None:
@@ -161,7 +163,11 @@ UNINSTALL_GIT = ["uninstall", "--id", "Git.Git", "--exact", *ACCEPT]
         ([0, 1], [COPY, COPY, GIT], ([UNINSTALL_COPY] * 2, "uninstalled 2 package(s)")),
         ([2], [COPY, COPY, GIT], ([UNINSTALL_GIT], "uninstalled 1 package(s)")),
         # The list on screen is older than winget's.
-        ([0, 1], [COPY, GIT], ([], "7zip.7zip 23.01 is no longer listed: refresh the list")),
+        (
+            [0, 1],
+            [COPY, GIT],
+            ([], "7zip.7zip 23.01 is no longer listed as you confirmed it: refresh"),
+        ),
         ([2], [COPY, COPY, GIT, GIT], ([], "Git.Git 2.0 is installed more than once")),
     ],
 )
@@ -212,12 +218,12 @@ def test_a_winget_failure_is_shown(
 @pytest.mark.parametrize(
     ("tab", "action", "result"),
     [
-        ("updates", "update_selected", "Updated 1 package(s); the list could not be refreshed"),
-        ("updates", "update_all", "Updated 1 package(s); the list could not be refreshed"),
-        ("installed", "uninstall_selected", "Uninstalled 1 package(s); the list could not be"),
+        ("updates", "update_selected", "Successfully updated 1 package(s)"),
+        ("updates", "update_all", "Successfully updated 1 package(s)"),
+        ("installed", "uninstall_selected", "Successfully uninstalled 1 package(s)"),
     ],
 )
-def test_a_failed_refresh_shows_with_the_result(
+def test_a_failed_refresh_does_not_change_the_result(
     monkeypatch: pytest.MonkeyPatch, tab: str, action: str, result: str
 ) -> None:
     changed = False
@@ -231,10 +237,12 @@ def test_a_failed_refresh_shows_with_the_result(
             return "source is broken\n", "", 1
         return "Name Id      Version Source\n-----\nGit  Git.Git 2.0     winget\n", "", 0
 
+    told: list[str] = []
     monkeypatch.setattr(WingetManager, "run_command", staticmethod(fake))
-    shown = run_action(tab, action, [0], [GIT])
-    assert result in shown
-    assert "source is broken" in shown
+    monkeypatch.setattr(PackageManagerTUI, "notify", lambda _, text, **__: told.append(text))
+    monkeypatch.setenv("NO_GLYPHS", "1")
+    assert run_action(tab, action, [0], [GIT]) == f"[OK] {result}"
+    assert told == ["winget: source is broken"]
 
 
 @pytest.mark.parametrize(

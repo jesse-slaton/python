@@ -1,16 +1,17 @@
 """winget and the PowerShell Gallery together in the TUI."""
 
 import asyncio
+from dataclasses import replace
 from typing import Any
 
 import pytest
-from test_tui_actions import GIT, press, run_action, settle, shown
+from test_tui_actions import BUTTONS, GIT, press, run_action, settle, shown
 from textual.widgets import Button
 
 from package_manager import Package, PackageSource, WingetManager
-from packagemanager_tui import PackageManagerTUI
+from packagemanager_tui import ACTIONS, PackageManagerTUI
 from powershell_gallery import GalleryError, PowerShellGallery
-from widgets import PackageTable, SearchBox
+from widgets import PackageTable, SearchBox, StatusBar
 
 
 def tool(version: str, scope: str = "", available: str | None = None) -> Package:
@@ -323,18 +324,261 @@ def test_the_gallery_is_not_asked_for_two_letters(
     assert status == ("| 2 packages" if asked else note)
 
 
-def test_a_failed_reload_of_another_source_is_only_a_note(
+async def start(pilot: Any, action: str) -> None:
+    """Press an action's button without waiting for the refresh that follows it."""
+    pilot.app.query_one(BUTTONS[action], Button).press()
+    await pilot.pause()
+
+
+def test_a_slow_refresh_does_not_hold_back_the_next_action(
     calls: list[Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("NO_GLYPHS", "1")
+    gallery = SlowGallery(monkeypatch)
+    gallery.answer.set()
+
+    async def scenario() -> None:
+        app = PackageManagerTUI()
+        async with app.run_test(size=(120, 40)) as pilot:
+            await settle(pilot)
+            table = app.query_one("#updates_table", PackageTable)
+            status = app.query_one("#updates_status", StatusBar)
+            gallery.answer.clear()
+            for number in (1, 2):
+                # Only winget's rows are new. That is enough for its next action.
+                table.move_cursor(row=0)
+                table.action_toggle_selection()
+                await start(pilot, "update_selected")
+                await pilot.pause()
+                assert len(calls) == number
+                assert shown(app, "updates") == "Successfully updated 1 package(s)"
+                assert (table.packages, status.spinner.display) == ([GIT], True)
+
+            # Quitting needs no question: nothing is being changed.
+            assert app._unfinished(ACTIONS) is None
+            gallery.answer.set()
+            await settle(pilot)
+            assert table.packages == [GIT, tool("2.0", available="3.0")]
+            assert shown(app, "updates") == "Successfully updated 1 package(s)"
+            assert not status.spinner.display
+
+    asyncio.run(scenario())
+
+
+def test_a_refresh_that_ends_during_an_action_leaves_its_progress(
+    calls: list[Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gallery = SlowGallery(monkeypatch)
+    going = asyncio.Event()
+
+    async def upgrade(*_: str) -> bool:
+        await going.wait()
+        return True
+
+    monkeypatch.setattr(WingetManager, "upgrade", staticmethod(upgrade))
+
+    async def scenario() -> None:
+        app = PackageManagerTUI()
+        async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.pause()
+            app.query_one("#updates_table", PackageTable).action_select_all()
+            await start(pilot, "update_selected")
+            gallery.answer.set()
+            await pilot.pause()
+            await pilot.pause()
+            assert not app.loading["updates"]
+            assert shown(app, "updates") == "Updating package 1 of 1: Git.Git"
+            assert app.query_one("#updates_status", StatusBar).spinner.display
+            going.set()
+            await settle(pilot)
+
+    asyncio.run(scenario())
+
+
+def test_no_action_on_rows_that_are_older_than_a_change(
+    calls: list[Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gallery = SlowGallery(monkeypatch)
+    gallery.answer.set()
+
+    async def scenario() -> None:
+        app = PackageManagerTUI()
+        async with app.run_test(size=(120, 40)) as pilot:
+            await settle(pilot)
+            table = app.query_one("#updates_table", PackageTable)
+            old = table.packages[1]
+            assert old.manager is PackageSource.PSGALLERY
+            gallery.answer.clear()
+            table.move_cursor(row=1)
+            table.action_toggle_selection()
+            refresh = app._run_listing
+
+            def at_the_end(tab: str, listing: Any) -> None:
+                # Right after the change and before the first step of the refresh.
+                refresh(tab, listing)
+                app.call_next(app.start_action, "updates", [old], app.update_selected)
+
+            monkeypatch.setattr(app, "_run_listing", at_the_end)
+            await start(pilot, "update_selected")
+            await pilot.pause()
+            # The gallery has not answered yet: its rows are gone, and cannot be used.
+            app.start_action("updates", [old], app.update_selected)
+            await pilot.pause()
+            assert table.packages == [GIT]
+            assert [n.message for n in app._notifications][-1] == "Wait until the list is loaded."
+            gallery.answer.set()
+            await settle(pilot)
+
+    asyncio.run(scenario())
+    assert calls == [("PowerShellGallery", "install", "Tool", "3.0")]
+
+
+@pytest.mark.parametrize("choice", ["finish", "now"])
+def test_no_refresh_when_the_user_quits(
+    calls: list[Any], monkeypatch: pytest.MonkeyPatch, choice: str
+) -> None:
+    going = asyncio.Event()
+    listed: list[str] = []
+
+    async def upgrade(*_: str) -> bool:
+        await going.wait()
+        return True
+
+    async def scenario() -> None:
+        app = PackageManagerTUI()
+        async with app.run_test(size=(120, 40)) as pilot:
+            await settle(pilot)
+
+            async def listing() -> list[Package]:
+                listed.append("updates")
+                return []
+
+            monkeypatch.setattr(WingetManager, "get_updates", staticmethod(listing))
+            monkeypatch.setattr(WingetManager, "upgrade", staticmethod(upgrade))
+            await start(pilot, "update_all")
+            # The package is done at the moment of the answer.
+            going.set()
+            app._leave(choice)
+            await settle(pilot)
+            assert app._exit
+            assert app.loading["updates"] == set()
+
+    asyncio.run(scenario())
+    assert listed == []
+
+
+def test_quitting_during_a_refresh_asks_nothing(
+    calls: list[Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gallery = SlowGallery(monkeypatch)
+    gallery.answer.set()
+
+    async def scenario() -> None:
+        app = PackageManagerTUI()
+        async with app.run_test(size=(120, 40)) as pilot:
+            await settle(pilot)
+            gallery.answer.clear()
+            await start(pilot, "update_all")
+            await pilot.pause()
+            assert app.loading["updates"] == {PackageSource.PSGALLERY}
+            await pilot.press("ctrl+q")
+            assert app._exit
+
+    asyncio.run(scenario())
+
+
+def test_the_copy_for_all_users_is_mentioned(calls: list[Any]) -> None:
+    async def scenario(*packages: Package) -> tuple[str, list[str]]:
+        app = PackageManagerTUI()
+        async with app.run_test(size=(120, 40)) as pilot:
+            await settle(pilot)
+            table = app.query_one("#updates_table", PackageTable)
+            table.load_packages(list(packages))
+            table.action_select_all()
+            await press(pilot, "update_selected")
+            return shown(app, "updates"), [n.message for n in app._notifications]
+
+    everybody = tool("2.0", "AllUsers", "3.0")
+    copy = "installed 3.0 for the current user; the copy for all users, 2.0, is unchanged"
+    result = asyncio.run(
+        scenario(GIT, everybody, replace(everybody, id="Other", scope="CurrentUser"))
+    )
+    assert result == (f"Successfully updated 3 package(s). Tool: {copy}", [])
+    text, told = asyncio.run(scenario(*(replace(everybody, id=name) for name in "ABCDE")))
+    assert text == f"Successfully updated 5 package(s). A: {copy}; B: {copy}; C: {copy}; and 2 more"
+    assert told == ["\n".join(f"{name}: {copy}" for name in "ABCDE")]
+
+
+def test_update_all_tells_which_source_is_missing(
+    calls: list[Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
     gallery = SlowGallery(monkeypatch)
     gallery.answer.set()
     gallery.error = "timeout"
-    note = "the list could not be refreshed: PowerShell Gallery: timeout"
-    result = run_action("updates", "update_selected", [0], [GIT])
-    assert result == f"[OK] Successfully updated 1 package(s); {note}"
-    result = run_action("updates", "update_selected", [0], [tool("1.0", available="2.0")])
-    assert result == f"[FAIL] Updated 1 package(s); {note}"
+
+    async def nothing() -> list[Package]:
+        return []
+
+    async def scenario() -> None:
+        app = PackageManagerTUI()
+        async with app.run_test(size=(120, 40)) as pilot:
+            await settle(pilot)
+            missing = "could not list every update: PowerShell Gallery: timeout"
+            await press(pilot, "update_all")
+            # The gallery told what it had, and that this was not all.
+            assert len(calls) == 2
+            assert shown(app, "updates") == f"Successfully updated 2 package(s); {missing}"
+            # The scan after it is complete.
+            gallery.error = ""
+            await press(pilot, "load_updates")
+            assert shown(app, "updates") == "| 2 packages"
+            await press(pilot, "update_all")
+            assert shown(app, "updates") == "Successfully updated 2 package(s)"
+
+            monkeypatch.setattr(WingetManager, "get_updates", staticmethod(nothing))
+            gallery.error = "timeout"
+            await press(pilot, "load_updates")
+            app.query_one("#updates_table", PackageTable).load_packages([])
+            await press(pilot, "update_all")
+            assert app._notifications and f"Nothing to update; {missing}" in [
+                n.message for n in app._notifications
+            ]
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    "now",
+    [
+        replace(tool("1.0", "CurrentUser"), source="Private"),
+        tool("1.0", "AllUsers"),
+        tool("1.1", "CurrentUser"),
+    ],
+)
+def test_only_the_module_that_was_confirmed_is_uninstalled(
+    calls: list[Any], monkeypatch: pytest.MonkeyPatch, now: Package
+) -> None:
+    async def installed() -> list[Package]:
+        return [now]
+
+    monkeypatch.setattr(PowerShellGallery, "get_installed", staticmethod(installed))
+    result = run_action("installed", "uninstall_selected", [0], [tool("1.0", "CurrentUser")])
+    assert result.endswith("Tool 1.0 is no longer listed as you confirmed it: refresh the list")
+    assert calls == []
+
+
+def test_copies_from_different_winget_sources_are_still_ambiguous(
+    calls: list[Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """winget is told no source when it uninstalls, so it cannot tell these apart."""
+    copies = [GIT, replace(GIT, source="")]
+
+    async def installed() -> list[Package]:
+        return copies
+
+    monkeypatch.setattr(WingetManager, "get_installed", staticmethod(installed))
+    result = run_action("installed", "uninstall_selected", [0], copies)
+    assert result.endswith("Git.Git 2.0 is installed more than once: select every copy or none")
+    assert calls == []
 
 
 def test_columns_fit_rows_that_come_later(calls: list[Any]) -> None:
