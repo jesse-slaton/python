@@ -210,6 +210,8 @@ def _download(
         print(f"\nDownload complete, {file.digest[0].upper()} digest matches")
         size += path.stat().st_size
     update.package_mb = math.ceil(size / 1024**2)
+    if main_name.endswith(".exe") and not update.is_removal_tool:
+        print("Warning: .exe updates do not share their switches. Test the install script first.")
     return main_name
 
 

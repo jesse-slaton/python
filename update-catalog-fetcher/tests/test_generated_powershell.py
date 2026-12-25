@@ -381,3 +381,26 @@ def test_powershell_parses_every_script(tmp_path: Path) -> None:
         # An install script has one switch: .msu, .cab and .exe, plus default.
         clauses = "3" if line.startswith("install") else ""
         assert line.endswith(f" errors=0 clauses={clauses} injected=0"), line
+
+
+@needs_powershell
+def test_the_removal_tool_gets_only_switches_it_knows(tmp_path: Path) -> None:
+    update = make_update()
+    update.kb = "KB890830"
+    result, calls = run_install(tmp_path, update, {"main.exe": 0})
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert calls == ["main.exe /quiet"]
+
+
+@needs_powershell
+def test_nothing_is_removed_for_the_removal_tool(tmp_path: Path) -> None:
+    update = make_update()
+    update.kb = "KB890830"
+    stubs = "; ".join(
+        f"function {name} {{ throw 'must not run' }}"
+        for name in ("Get-HotFix", "dism", "Start-Process")
+    )
+    script = PowerShellScriptGenerator.generate_remove_script(update)
+    result = run_with_stubs(script, tmp_path / "remove.ps1", stubs)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Nothing to remove" in result.stdout
