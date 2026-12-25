@@ -6,7 +6,7 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 
 from tanium_common.metadata import TaniumDeployMetadata, save_metadata
-from tanium_common.powershell import save_script
+from tanium_common.powershell import save_script, script_command
 
 from .filelist_client import FileList
 from .script_generator import (
@@ -149,9 +149,6 @@ def _generate_rules(file_list: FileList, options: PackageOptions) -> dict[str, s
 def generate_metadata(file_list: FileList, options: PackageOptions) -> TaniumDeployMetadata:
     """Generate suggested settings for Tanium Deploy."""
 
-    def command(script: str) -> str:
-        return f'powershell.exe -ExecutionPolicy Bypass -File ".\\{script}"'
-
     name = PRODUCTS[options.product]
     return TaniumDeployMetadata(
         vendor="Microsoft",
@@ -163,13 +160,13 @@ def generate_metadata(file_list: FileList, options: PackageOptions) -> TaniumDep
         disk_space_mb=math.ceil(file_list.total_size * 2 / 1024**2),
         # Microsoft's minimum
         memory_mb=4096 if file_list.architecture == "x64" else 2048,
-        install_command=command(INSTALL_SCRIPT),
+        install_command=script_command(INSTALL_SCRIPT),
         install_timeout=_INSTALL_TIMEOUT,
         install_success_codes=[0],
-        update_command=command(UPDATE_SCRIPT),
+        update_command=script_command(UPDATE_SCRIPT),
         update_timeout=_INSTALL_TIMEOUT,
         update_success_codes=[0],
-        remove_command=command(REMOVE_SCRIPT),
+        remove_command=script_command(REMOVE_SCRIPT),
         remove_timeout=_REMOVE_TIMEOUT,
         remove_success_codes=[0],
         timeout_unit="seconds",

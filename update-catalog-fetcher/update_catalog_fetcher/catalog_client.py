@@ -1,16 +1,15 @@
 """Client for interacting with Microsoft Update Catalog."""
 
 import base64
-import hashlib
 import re
 from collections.abc import Callable, Iterator
 from datetime import datetime
 from pathlib import Path
-from urllib.parse import urljoin
-from uuid import uuid4
 
 import requests
 from bs4 import BeautifulSoup
+
+from tanium_common.download import download
 
 from .models import CatalogFile, PackageFiles, WindowsUpdate
 
@@ -26,7 +25,6 @@ UPDATE_FILE_NAME = re.compile(r"[a-z0-9._-]*kb[0-9]+[a-z0-9._-]*\.msu")
 DOWNLOAD_LINK = re.compile(
     r"https?://[a-zA-Z0-9.-]+\.(?:windowsupdate|delivery\.mp\.microsoft)\.com/[^\s'\"]+"
 )
-MAX_REDIRECTS = 5
 
 
 class UpdateCatalogClient:
@@ -251,22 +249,6 @@ class UpdateCatalogClient:
         used = [main, *required, *alternatives]
         return PackageFiles(main, required, alternatives, [f for f in files if f not in used])
 
-    def _open_download(self, url: str) -> requests.Response:
-        """Request a file, following redirects only to the services in DOWNLOAD_LINK.
-
-        The digest protects the file, but not the hosts that a redirect could reach.
-        """
-        for _ in range(MAX_REDIRECTS + 1):
-            response = self.session.get(url, stream=True, allow_redirects=False)
-            if not response.is_redirect:
-                response.raise_for_status()
-                return response
-            response.close()
-            url = urljoin(url, response.headers["location"])
-            if not DOWNLOAD_LINK.fullmatch(url):
-                raise ValueError(f"The download was redirected to {url}")
-        raise ValueError("The download was redirected too many times")
-
     def download_update(
         self,
         file: CatalogFile,
@@ -289,31 +271,13 @@ class UpdateCatalogClient:
                 file is left behind
         """
         algorithm, expected = file.digest
-        response = self._open_download(file.url)
-
-        total_size = int(response.headers.get("content-length", 0))
-        downloaded = 0
-        digest = hashlib.new(algorithm, usedforsecurity=algorithm != "sha1")
-
-        # Under another name until it is checked, so that neither a partial nor a
-        # wrong download is ever taken for the update, and an earlier good one stays.
-        # The name is this download's own: another run may write to the same folder.
-        path = Path(output_path)
-        partial = path.with_name(f"{path.name}.{uuid4().hex}.partial")
-        partial.touch(exist_ok=False)
-        try:
-            with partial.open("wb") as f:
-                for chunk in response.iter_content(chunk_size=8192):
-                    if chunk:
-                        f.write(chunk)
-                        digest.update(chunk)
-                        downloaded += len(chunk)
-                        if progress_callback:
-                            progress_callback(downloaded, total_size)
-
-            if base64.b64encode(digest.digest()).decode() != expected:
-                raise ValueError(f"The download does not match the catalog's {algorithm} digest")
-            partial.replace(path)
-        finally:
-            partial.unlink(missing_ok=True)
+        download(
+            self.session,
+            file.url,
+            Path(output_path),
+            algorithm=algorithm,
+            expected=base64.b64decode(expected),
+            allowed=lambda url: DOWNLOAD_LINK.fullmatch(url) is not None,
+            progress=progress_callback,
+        )
         return output_path
