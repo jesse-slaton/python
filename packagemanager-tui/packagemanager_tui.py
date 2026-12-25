@@ -348,7 +348,10 @@ class PackageManagerTUI(App):
         if event.pane.id == event.tabbed_content.active and (
             focused is None or event.pane not in focused.ancestors
         ):
-            event.pane.query(TABS[event.pane.id.removesuffix("_tab")]).focus()
+            # Not focus(), which waits: it would undo a Ctrl+F that comes in between.
+            event.pane.screen.set_focus(
+                event.pane.query_one(TABS[event.pane.id.removesuffix("_tab")])
+            )
 
     def action_show_tab(self, step: int) -> None:
         """Switch to another tab and focus its list.

@@ -287,6 +287,23 @@ def test_a_key_right_after_another_goes_to_the_new_place(winget: Winget) -> None
     asyncio.run(scenario())
 
 
+def test_ctrl_f_right_after_a_click_on_a_tab_wins(winget: Winget) -> None:
+    async def scenario() -> None:
+        app = PackageManagerTUI()
+        async with app.run_test(size=(120, 40)) as pilot:
+            await settle(pilot)
+            # The key arrives while the change of the tab is being handled, at any moment
+            for steps in range(30):
+                app.query_one(TabbedContent).active = "updates_tab"
+                for _ in range(steps):
+                    await asyncio.sleep(0)
+                burst(app, "ctrl+f")
+                await pilot.pause()
+                assert (active(app), focused(app)) == ("discover", "search_input"), steps
+
+    asyncio.run(scenario())
+
+
 def test_the_list_has_the_focus_from_the_start(winget: Winget) -> None:
     async def scenario() -> None:
         app = PackageManagerTUI()
