@@ -56,7 +56,7 @@ class FakeResponse:
         self.headers = {"Content-Length": "10"}
 
     def raise_for_status(self) -> None:
-        assert self.status_code == 200
+        assert self.status_code < 400
 
     def json(self) -> Any:
         return self.answer
@@ -72,9 +72,10 @@ class FakeSession:
         self.headers: dict[str, str] = {}
         self.requests: list[tuple[str, Any]] = []
 
-    def get(self, url: str, params: Any, timeout: int) -> FakeResponse:
+    def get(self, url: str, params: Any, timeout: int, allow_redirects: bool) -> FakeResponse:
+        assert not allow_redirects
         self.requests.append((url, params))
-        return FakeResponse(self.answer)
+        return FakeResponse(self.answer, 302 if self.missing in url else 200)
 
     def head(self, url: str, timeout: int) -> FakeResponse:
         self.requests.append((url, None))
@@ -138,8 +139,9 @@ def test_a_file_can_have_another_name_on_the_cdn() -> None:
 def test_x86_is_called_x32_in_the_answer() -> None:
     files = [
         stream("stream.x86.en-us.dat", "s.cab", languageType="core"),
+        stream("stream.x86.x-none.dat", "s.cab"),
         entry("s.cab"),
-        entry("v32.cab", "/office/data/"),
+        entry("v32.cab", "/office/data/", f"v32_{VERSION}.cab"),
     ]
     client, _ = make_client(make_answer(architecture="x32", files=files))
     assert client.get_file_list("Current", "x86", ["en-us"]).architecture == "x86"
@@ -172,6 +174,9 @@ def test_an_answer_to_another_question_is_refused(changes: dict[str, str], messa
         (entry("a.dat", hashLocation="s640.cab/a.hash", hashAlgorithm="Sha1"), "no SHA-256"),
         (entry("a.dat", hashLocation="s640.cab/../a", hashAlgorithm="Sha256"), "no SHA-256"),
         (stream("a.dat", "other.cab"), "has no other.cab"),
+        (stream("a.dat", "stream.x64.x-none.dat"), "no SHA-256"),
+        (entry("v64.cab", "/office/data/", "v64_16.0.20625.20174.cab"), "from v64_16"),
+        (entry("a.cab", source="b.cab"), "from b.cab"),
     ],
 )
 def test_a_file_that_cannot_be_trusted_is_refused(bad: dict[str, str], message: str) -> None:
@@ -193,6 +198,34 @@ def test_a_version_that_is_not_on_the_cdn_is_refused(status: int) -> None:
 def test_the_list_needs_the_cabinet_with_the_version() -> None:
     client, _ = make_client(make_answer(files=make_answer()["files"][1:]))
     with pytest.raises(ValueError, match=r"has no office/data/v64\.cab"):
+        client.get_file_list("Current", "x64", ["en-us"])
+
+
+def test_the_list_needs_the_part_for_all_languages() -> None:
+    files = [file for file in make_answer()["files"] if "x-none" not in file["name"]]
+    client, _ = make_client(make_answer(files=files))
+    with pytest.raises(ValueError, match=r"has no .*stream\.x64\.x-none\.dat"):
+        client.get_file_list("Current", "x64", ["en-us"])
+
+
+def test_a_language_of_the_other_architecture_does_not_count() -> None:
+    answer = make_answer()
+    answer["files"].append(stream("stream.x86.fr-fr.dat", "s640.cab", languageType="core"))
+    client, _ = make_client(answer)
+    with pytest.raises(ValueError, match="No language pack for fr-fr"):
+        client.get_file_list("Current", "x64", ["en-us", "fr-fr"])
+
+
+def test_without_a_language_nothing_is_asked() -> None:
+    client, session = make_client(make_answer())
+    with pytest.raises(ValueError, match="at least one language"):
+        client.get_file_list("Current", "x64", [])
+    assert session.requests == []
+
+
+def test_a_redirect_of_the_api_is_refused() -> None:
+    client, _ = make_client(make_answer(), missing="filelist")
+    with pytest.raises(ValueError, match="answered with HTTP 302"):
         client.get_file_list("Current", "x64", ["en-us"])
 
 

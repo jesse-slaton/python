@@ -100,12 +100,14 @@ class FileListClient:
             ValueError: If the answer is not for this request, a file has no published
                 hash, or a file is not on the CDN
         """
+        if not languages:
+            raise ValueError("Name at least one language")
         params: dict[str, Any] = {"channel": channel, "arch": architecture, "lid": list(languages)}
         if version:
             params["version"] = version
         answer = self._get_json(self.API_URL, params)
         _check_answer(answer, channel, architecture, version)
-        _check_languages(answer["files"], languages)
+        _check_languages(answer["files"], architecture, languages)
 
         base = _BASE_URL.fullmatch(answer["baseUrl"])
         if base is None:
@@ -114,10 +116,14 @@ class FileListClient:
             self._read_file(raw, answer["version"], f"https://{base[1]}") for raw in answer["files"]
         ]
         paths = {file.path for file in files}
-        # The scripts read the version from this one before they download the rest
-        version_cab = f"office/data/{'v64' if architecture == 'x64' else 'v32'}.cab"
-        if version_cab not in paths:
-            raise ValueError(f"The list has no {version_cab}, which names the version")
+        for needed in (
+            # The scripts read the version from this one before they download the rest
+            f"office/data/{'v64' if architecture == 'x64' else 'v32'}.cab",
+            # The part of Office that does not depend on a language
+            f"office/data/{answer['version']}/stream.{architecture}.x-none.dat",
+        ):
+            if needed not in paths:
+                raise ValueError(f"The list has no {needed}")
         for file in files:
             if file.hash_cab and f"{file.path.rpartition('/')[0]}/{file.hash_cab}" not in paths:
                 raise ValueError(f"The list has no {file.hash_cab}, which holds a hash")
@@ -126,17 +132,24 @@ class FileListClient:
         return FileList(channel, answer["version"], architecture, tuple(languages), tuple(files))
 
     def _get_json(self, url: str, params: dict[str, Any]) -> Any:
-        response = self.session.get(url, params=params, timeout=_TIMEOUT)
+        response = self.session.get(url, params=params, timeout=_TIMEOUT, allow_redirects=False)
         response.raise_for_status()
+        # That accepts a redirect
+        if response.status_code != requests.codes.ok:
+            raise ValueError(f"The API answered with HTTP {response.status_code}")
         return response.json()
 
     def _read_file(self, raw: dict[str, str], version: str, base: str) -> OfficeFile:
         """Check one entry of the list and look the file up on the CDN."""
         name, folder = raw["name"], raw["relativePath"]
-        # The file to download can have another name: v64.cab is a copy of v64_<version>.cab.
+        # Only these two have another name on the CDN, where the cabinets of all versions
+        # are in one folder.
+        expected = f"{name[:3]}_{version}.cab" if name in ("v64.cab", "v32.cab") else name
         source = raw["url"].rpartition("/")[2]
-        if folder not in ("/office/data/", f"/office/data/{version}/") or not (
-            _FILE_NAME.fullmatch(name) and _FILE_NAME.fullmatch(source)
+        if (
+            folder not in ("/office/data/", f"/office/data/{version}/")
+            or _FILE_NAME.fullmatch(name) is None
+            or source != expected
         ):
             raise ValueError(f"Unexpected file in the list: {folder}{name} from {source}")
 
@@ -144,7 +157,9 @@ class FileListClient:
         if name.endswith(".dat"):
             cab, _, hash_file = raw["hashLocation"].partition("/")
             if raw["hashAlgorithm"].lower() != "sha256" or not (
-                _FILE_NAME.fullmatch(cab) and _FILE_NAME.fullmatch(hash_file)
+                cab.endswith(".cab")
+                and _FILE_NAME.fullmatch(cab)
+                and _FILE_NAME.fullmatch(hash_file)
             ):
                 raise ValueError(f"Microsoft publishes no SHA-256 for {name}")
         elif not name.endswith((".cab", ".cat")):
@@ -177,7 +192,9 @@ def _check_answer(
         raise ValueError(f"The API answered with version {answer['version']!r}, not {version}")
 
 
-def _check_languages(files: list[dict[str, str]], languages: Sequence[str]) -> None:
+def _check_languages(
+    files: list[dict[str, str]], architecture: str, languages: Sequence[str]
+) -> None:
     """Require a language pack for each language, and a "core" one for the first.
 
     The API leaves out languages it does not know. A "partial" language covers only some
@@ -185,7 +202,7 @@ def _check_languages(files: list[dict[str, str]], languages: Sequence[str]) -> N
     """
     found = {}
     for raw in files:
-        match = re.fullmatch(rf"stream\.x(?:64|86)\.({LANGUAGE.pattern})\.dat", raw["name"])
+        match = re.fullmatch(rf"stream\.{architecture}\.({LANGUAGE.pattern})\.dat", raw["name"])
         if match:
             found[match[1]] = raw.get("languageType")
     for language in languages:

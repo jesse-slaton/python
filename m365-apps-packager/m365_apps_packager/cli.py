@@ -62,8 +62,8 @@ Examples:
     return parser
 
 
-def _print_file_list(file_list: FileList, versions: list[str]) -> None:
-    """Show the chosen version, its files and what else the channel offers."""
+def _print_file_list(file_list: FileList) -> None:
+    """Show the chosen version and its files."""
     print(f"Channel:      {file_list.channel}")
     print(f"Version:      {file_list.version}")
     print(f"Architecture: {file_list.architecture}")
@@ -73,7 +73,16 @@ def _print_file_list(file_list: FileList, versions: list[str]) -> None:
         check = f"SHA-256 in {file.hash_cab}" if file.hash_cab else "Microsoft signature"
         print(f"  {file.size:>13,}  {file.path}  ({check})")
     print(f"  {file_list.total_size:>13,}  bytes in {len(file_list.files)} files")
-    print(f"\nVersions the API lists for this channel: {', '.join(versions)}")
+
+
+def _print_versions(client: FileListClient, channel: str) -> None:
+    """Show what else the channel offers. Without an answer, the chosen version is still good."""
+    try:
+        versions = ", ".join(client.get_versions(channel))
+    except (OSError, ValueError) as e:
+        print(f"\nWarning: could not list the versions of this channel: {e}", file=sys.stderr)
+    else:
+        print(f"\nVersions the API lists for this channel: {versions}")
 
 
 def _run(args: argparse.Namespace) -> int:
@@ -81,7 +90,8 @@ def _run(args: argparse.Namespace) -> int:
     client = FileListClient()
     languages = list(dict.fromkeys(args.language or ["en-us"]))
     file_list = client.get_file_list(args.channel, args.arch, languages, args.version)
-    _print_file_list(file_list, client.get_versions(args.channel))
+    _print_file_list(file_list)
+    _print_versions(client, args.channel)
     return 0
 
 

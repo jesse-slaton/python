@@ -25,6 +25,7 @@ def run(monkeypatch: pytest.MonkeyPatch) -> Callable[..., int]:
 
     class FakeClient:
         error: BaseException | None = None
+        versions_error: Exception | None = None
 
         def get_file_list(
             self, channel: str, architecture: str, languages: list[str], version: str | None
@@ -35,10 +36,15 @@ def run(monkeypatch: pytest.MonkeyPatch) -> Callable[..., int]:
             return make_file_list(tuple(languages))
 
         def get_versions(self, channel: str) -> list[str]:
+            if self.versions_error:
+                raise self.versions_error
             return [VERSION, "16.0.20625.20174"]
 
-    def run_cli(*args: str, error: BaseException | None = None) -> int:
+    def run_cli(
+        *args: str, error: BaseException | None = None, versions_error: Exception | None = None
+    ) -> int:
         FakeClient.error = error
+        FakeClient.versions_error = versions_error
         monkeypatch.setattr(cli, "FileListClient", FakeClient)
         monkeypatch.setattr(sys, "argv", ["m365-apps-packager", *args])
         return cli.main()
@@ -54,6 +60,16 @@ def test_the_files_are_listed(run: Callable[..., int], capsys: pytest.CaptureFix
     assert "2,000,000  office/data/a.dat  (SHA-256 in s640.cab)" in output
     assert "2,001,000  bytes in 2 files" in output
     assert f"{VERSION}, 16.0.20625.20174" in output
+
+
+@pytest.mark.parametrize("error", [OSError("no network"), ValueError("no such channel")])
+def test_the_files_are_shown_without_the_versions(
+    run: Callable[..., int], capsys: pytest.CaptureFixture[str], error: Exception
+) -> None:
+    assert run(versions_error=error) == 0
+    captured = capsys.readouterr()
+    assert "bytes in 2 files" in captured.out
+    assert f"could not list the versions of this channel: {error}" in captured.err
 
 
 @pytest.mark.parametrize(
