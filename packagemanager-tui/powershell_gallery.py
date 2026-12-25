@@ -1,8 +1,8 @@
 """PowerShell Gallery integration: PowerShell modules, through PowerShell itself.
 
-The scripts below are constants. A name is checked against a strict pattern and reaches
-PowerShell as the value of an environment variable, so it is never read as code.
-PowerShell answers with one JSON object per line and ends with a "done" one, so an
+The scripts below are constants. A name or a version is checked against a strict pattern
+and reaches PowerShell as the value of an environment variable, so it is never read as
+code. PowerShell answers with one JSON object per line and ends with a "done" one, so an
 answer that stops halfway is an error and not a shorter list.
 """
 
@@ -18,6 +18,8 @@ from typing import Any
 from package_manager import Package, PackageSource, run_process
 
 NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*")
+VERSION = re.compile(r"\d+(\.\d+){0,3}(-[A-Za-z0-9.-]+)?")
+SCOPES = ("CurrentUser", "AllUsers")
 KINDS = ("installed", "found", "problem", "error", "done")  # of the objects PowerShell writes
 LISTING_TIMEOUT = 120.0  # seconds; PowerShellGet can need 45 for a common word
 
@@ -124,6 +126,56 @@ UPDATES = r"""
     $installed | ForEach-Object { Write-Module 'installed' $_.module $_.scope }
     $names = @($installed | ForEach-Object { $_.module.Name } | Sort-Object -Unique)
     if ($names) { Find-InGallery $names | ForEach-Object { Write-Module 'found' $_ '' } }
+"""
+INSTALL = r"""
+    $module = @{ Name = $env:PMTUI_NAME; ErrorAction = 'Stop' }
+    $version = $env:PMTUI_VERSION
+    if ($resourceGet) {
+        Install-PSResource @module -Version $version -Repository PSGallery -Scope CurrentUser `
+            -TrustRepository
+        Get-InstalledPSResource @module -Version $version -Scope CurrentUser | Out-Null
+    } else {
+        # Prereleases need this parameter, which the oldest PowerShellGet does not have.
+        $known = (Get-Command Find-Module -ErrorAction Stop).Parameters
+        if ($version -like '*-*' -and $known.ContainsKey('AllowPrerelease')) {
+            $module.AllowPrerelease = $true
+        }
+        # It would accept a license without asking, also that of a dependency.
+        $licensed = @(Find-Module @module -RequiredVersion $version -Repository PSGallery `
+            -IncludeDependencies |
+            Where-Object { [string]$_.AdditionalMetadata.requireLicenseAcceptance -eq 'true' })
+        if ($licensed) {
+            throw 'the license of ' + $licensed[0].Name + ' must be accepted: install it with PowerShell'
+        }
+        # Force: without it, a module that has an older version installed is skipped.
+        Install-Module @module -RequiredVersion $version -Repository PSGallery `
+            -Scope CurrentUser -Force
+        # Of two copies, it tells the one of the current user.
+        if ((Get-ScopeOf (Get-InstalledModule @module -RequiredVersion $version)) -ne 'CurrentUser') {
+            throw 'it was not installed for the current user'
+        }
+    }
+"""
+UNINSTALL = r"""
+    $module = @{ Name = $env:PMTUI_NAME; ErrorAction = 'Stop' }
+    if ($resourceGet) {
+        # It only warns when it finds nothing to remove.
+        Uninstall-PSResource @module -Version $env:PMTUI_VERSION -Scope $env:PMTUI_SCOPE `
+            -WarningVariable warnings
+        if ($warnings) { throw [string]$warnings[0] }
+    } else {
+        $module.RequiredVersion = $env:PMTUI_VERSION
+        # The oldest PowerShellGet knows neither prereleases nor this parameter.
+        $known = (Get-Command Uninstall-Module -ErrorAction Stop).Parameters
+        if ($env:PMTUI_VERSION -like '*-*' -and $known.ContainsKey('AllowPrerelease')) {
+            $module.AllowPrerelease = $true
+        }
+        # It cannot be told a scope, so check which copy it would remove: the one it tells.
+        if ((Get-ScopeOf (Get-InstalledModule @module)) -ne $env:PMTUI_SCOPE) {
+            throw 'PowerShellGet would remove the copy of another scope'
+        }
+        Uninstall-Module @module -Force
+    }
 """
 
 
@@ -299,3 +351,52 @@ class PowerShellGallery:
             elif name in newest and _order(record["version"]) > _order(newest[name]["version"]):
                 updates.append(_to_package(newest[name], record["version"]))
         return _checked(records, updates)
+
+    @staticmethod
+    def _check(name: str, version: str) -> None:
+        """Refuse anything but one exact module.
+
+        Raises:
+            GalleryError: If the name or the version is not a plain one
+        """
+        if not NAME.fullmatch(name) or not VERSION.fullmatch(version):
+            raise GalleryError(f"not a module name and version: {name} {version}")
+
+    @staticmethod
+    async def install(name: str, version: str) -> bool:
+        """Install a version of a module for the current user, next to other versions.
+
+        Args:
+            name: The module's exact name
+            version: The exact version
+
+        Returns:
+            True; a failure raises
+
+        Raises:
+            GalleryError: If the module could not be installed
+        """
+        PowerShellGallery._check(name, version)
+        await PowerShellGallery.run_script(INSTALL, name=name, version=version)
+        return True
+
+    @staticmethod
+    async def uninstall(name: str, version: str, scope: str) -> bool:
+        """Uninstall one version of a module.
+
+        Args:
+            name: The module's exact name
+            version: The exact version
+            scope: CurrentUser or AllUsers, as the module was listed
+
+        Returns:
+            True; a failure raises
+
+        Raises:
+            GalleryError: If the module could not be uninstalled
+        """
+        PowerShellGallery._check(name, version)
+        if scope not in SCOPES:
+            raise GalleryError(f"not a scope: {scope}")
+        await PowerShellGallery.run_script(UNINSTALL, name=name, version=version, scope=scope)
+        return True
