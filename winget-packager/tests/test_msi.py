@@ -20,6 +20,9 @@ VALUES = {
 }
 
 
+CODECS = {0: "ascii", 1252: "cp1252", 28591: "latin-1", 65001: "utf-8"}
+
+
 def pack(name: str) -> str:
     """Pack a stream's name as Windows Installer does: ! first, then pairs of characters."""
     codes = [msi._CHARACTERS.index(character) for character in name]
@@ -36,7 +39,7 @@ def make_streams(
     pool = struct.pack("<I", code_page | (0x80000000 if wide else 0))
     data = b""
     for text in strings:
-        content = text.encode("utf-8" if code_page == 65001 else "cp1252")
+        content = text.encode(CODECS[code_page])
         # As in the MSI file of Node.js 26: a long string has its length in a second entry
         long = len(content) > 0xFFFF
         pool += struct.pack("<HH", 0, 1) + struct.pack("<I", len(content)) if long else b""
@@ -77,11 +80,27 @@ def fake_document(monkeypatch: pytest.MonkeyPatch, streams: dict[str, bytes]) ->
     monkeypatch.setattr(olefile, "OleFileIO", FakeDocument)
 
 
-@pytest.mark.parametrize("code_page", [1252, 65001])
+@pytest.mark.parametrize("code_page", [1252, 28591, 65001])
 @pytest.mark.parametrize("wide", [False, True])
 def test_the_product_is_read(monkeypatch: pytest.MonkeyPatch, code_page: int, wide: bool) -> None:
     fake_document(monkeypatch, make_streams(VALUES, code_page, wide))
     assert read_msi(io.BytesIO()) == MsiProduct(*VALUES.values())
+
+
+def test_only_the_text_that_is_used_must_be_readable(monkeypatch: pytest.MonkeyPatch) -> None:
+    name = "App \u00e9".encode("cp1252")
+    streams = make_streams({"Other": "App \u00e9", **VALUES, "ProductName": "App"})
+    # Another code page than that of the texts: only "Other" has a byte that it does not know
+    pool = pack("_StringPool")
+    streams[pool] = struct.pack("<I", 65001) + streams[pool][4:]
+    assert name in streams[pack("_StringData")]
+    fake_document(monkeypatch, streams)
+    assert read_msi(io.BytesIO()).name == "App"
+    streams = make_streams(VALUES)
+    streams[pool] = struct.pack("<I", 65001) + streams[pool][4:]
+    fake_document(monkeypatch, streams)
+    with pytest.raises(ValueError, match="Windows Installer file: UnicodeDecodeError"):
+        read_msi(io.BytesIO())
 
 
 def test_an_upgrade_code_is_optional(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -95,8 +114,10 @@ def test_an_upgrade_code_is_optional(monkeypatch: pytest.MonkeyPatch) -> None:
         ({}, "KeyError"),
         (make_streams({"ProductName": "App"}), "ProductVersion"),
         (make_streams(VALUES, extra=b"x"), "do not have the size"),
-        (make_streams(VALUES) | {pack("Property"): b"\xff\xff\xff\xff"}, "IndexError"),
-        (make_streams(VALUES) | {pack("_StringPool"): b"\0"}, "error"),
+        (make_streams(VALUES) | {pack("Property"): b"\xff\xff\xff\xff"}, "KeyError"),
+        (make_streams(VALUES) | {pack("Property"): b"\1\0\1\0\1"}, "half a row"),
+        (make_streams(VALUES) | {pack("Property"): b"\1\0"}, "half a row"),
+        (make_streams(VALUES) | {pack("_StringPool"): b"\0"}, "IndexError"),
         (make_streams(VALUES) | {pack("_StringPool"): b"\x01\0\0\0\0\0\1\0"}, "StopIteration"),
     ],
 )
@@ -136,8 +157,19 @@ def test_text_becomes_one_line(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_a_table_has_a_size_limit(monkeypatch: pytest.MonkeyPatch) -> None:
     fake_document(monkeypatch, make_streams(VALUES))
-    monkeypatch.setattr(msi, "_MAX_STREAM", 200000)
-    with pytest.raises(ValueError, match="table of more than 200,000 bytes"):
+    for name, limit in (("!_StringData", 200000), ("!Property", 10)):
+        with monkeypatch.context() as context:
+            context.setitem(msi._LIMITS, name, limit)
+            with pytest.raises(ValueError, match=f"{name[1:]} has more than {limit:,} bytes"):
+                read_msi(io.BytesIO())
+
+
+def test_a_folder_that_is_nested_too_deeply_is_reported(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fail(_: object) -> None:
+        raise RecursionError
+
+    monkeypatch.setattr(olefile, "OleFileIO", fail)
+    with pytest.raises(ValueError, match="not a Windows Installer file: RecursionError"):
         read_msi(io.BytesIO())
 
 

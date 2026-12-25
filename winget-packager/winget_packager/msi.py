@@ -17,9 +17,21 @@ from .matching import is_guid
 # The names of a database's streams are packed: two of these characters in one
 _PAIRS, _SINGLES, _TABLE = 0x3800, 0x4800, 0x4840  # where these start in Unicode
 _CHARACTERS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz._"
-_UTF8 = 65001
-# Bytes of one stream. The largest seen are a few megabytes, and a damaged file can say more
-_MAX_STREAM = 64 * 1024**2
+# Windows' numbers of code pages that Python knows by another name. 0 is for plain ASCII, and
+# UTF-8 reads that too
+_ENCODINGS = {
+    **dict.fromkeys((0, 65001), "utf-8"),
+    **{28590 + part: f"iso8859-{part}" for part in (*range(1, 10), 13, 15)},
+    **{20127: "ascii", 20866: "koi8-r", 21866: "koi8-u", 51949: "euc-kr", 54936: "gb18030"},
+}
+_PROPERTIES = ("ProductName", "ProductVersion", "Manufacturer", "ProductCode", "UpgradeCode")
+# Bytes of the streams that are read. The largest seen are a few megabytes, and a few
+# kilobytes for the properties. A damaged file can say more
+_LIMITS = {
+    "!_StringPool": 64 * 1024**2,
+    "!_StringData": 64 * 1024**2,
+    "!Property": 1024**2,
+}
 
 
 @dataclass(frozen=True)
@@ -47,22 +59,44 @@ def _stream_name(packed: str) -> str:
     return name
 
 
-def _read_strings(pool: bytes, data: bytes) -> list[str]:
-    """Return all strings of the database; the tables refer to them by number."""
-    (code_page,) = struct.unpack_from("<I", pool)
-    code_page &= 0x7FFFFFFF
-    encoding = f"cp{code_page}" if code_page not in (0, _UTF8) else "utf-8"
-    strings, position, entries = [""], 0, struct.iter_unpack("<HH", pool[4:])
-    for length, references in entries:
+def _read_strings(pool: bytes, data: bytes, wanted: set[int]) -> dict[int, bytes]:
+    """Return some strings of the database by their number, as the tables refer to them.
+
+    There can be very many others, and some have bytes that their code page does not know.
+    """
+    strings, position, entries = {0: b""}, 0, struct.iter_unpack("<HH", pool[4:])
+    for number, (size, references) in enumerate(entries, start=1):
+        length = size
         if length == 0 and references:
             # A string of 64 KB or more: the next entry is its length, in 32 bits
             low, high = next(entries)
-            length = high << 16 | low  # noqa: PLW2901
-        strings.append(data[position : position + length].decode(encoding, "replace"))
+            length = high << 16 | low
+        if number in wanted:
+            strings[number] = data[position : position + length]
         position += length
     if position != len(data):
         raise ValueError("its strings do not have the size that it says")
     return strings
+
+
+def _read_properties(pool: bytes, data: bytes, table: bytes) -> dict[str, str]:
+    """Return the values of the properties in _PROPERTIES that the database has."""
+    # Each column is stored as a whole. A number has 3 bytes when there are many strings
+    width = 3 if pool[3] & 0x80 else 2
+    if len(table) % (2 * width):
+        raise ValueError("its table of properties has half a row")
+    numbers = [
+        int.from_bytes(table[start : start + width], "little")
+        for start in range(0, len(table), width)
+    ]
+    strings = _read_strings(pool, data, set(numbers))
+    rows = len(numbers) // 2
+    found = {strings[numbers[row]]: strings[numbers[rows + row]] for row in range(rows)}
+    (code_page,) = struct.unpack_from("<I", pool)
+    code_page &= 0x7FFFFFFF
+    encoding = _ENCODINGS.get(code_page, f"cp{code_page}")
+    names = [name for name in _PROPERTIES if name.encode() in found]
+    return {name: found[name.encode()].decode(encoding) for name in names}
 
 
 def read_msi(file: IO[bytes]) -> MsiProduct:
@@ -74,19 +108,11 @@ def read_msi(file: IO[bytes]) -> MsiProduct:
     try:
         with olefile.OleFileIO(file) as document:
             paths = {_stream_name(path[0]): path for path in document.listdir() if len(path) == 1}
-            found = [paths[name] for name in ("!_StringPool", "!_StringData", "!Property")]
-            if max(map(document.get_size, found)) > _MAX_STREAM:
-                raise ValueError(f"it has a table of more than {_MAX_STREAM:,} bytes")
-            pool, data, table = (document.openstream(path).read() for path in found)
-        strings = _read_strings(pool, data)
-        # Each column is stored as a whole. A number has 3 bytes when there are many strings
-        width = 3 if pool[3] & 0x80 else 2
-        numbers = [
-            int.from_bytes(table[start : start + width], "little")
-            for start in range(0, len(table), width)
-        ]
-        rows = len(numbers) // 2
-        properties = {strings[numbers[row]]: strings[numbers[rows + row]] for row in range(rows)}
+            for name, limit in _LIMITS.items():
+                if document.get_size(paths[name]) > limit:
+                    raise ValueError(f"{name[1:]} has more than {limit:,} bytes")
+            pool, data, table = (document.openstream(paths[name]).read() for name in _LIMITS)
+        properties = _read_properties(pool, data, table)
         # The values end up in the same scripts and rules as those of a manifest
         product = MsiProduct(
             name=_text(properties["ProductName"]),
@@ -103,5 +129,8 @@ def read_msi(file: IO[bytes]) -> MsiProduct:
             if not is_guid(code):
                 raise ValueError(f"a code that is no GUID: {code!r}")
         return product
-    except (OSError, LookupError, StopIteration, struct.error, ValueError) as error:
+    except (
+        *(LookupError, OSError, RecursionError, StopIteration, ValueError),
+        struct.error,
+    ) as error:
         raise ValueError(f"This is not a Windows Installer file: {error!r}") from error
