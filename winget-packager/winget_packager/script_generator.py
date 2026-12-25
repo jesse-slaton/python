@@ -1,4 +1,4 @@
-"""The PowerShell scripts of a package."""
+"""The PowerShell scripts of a package, and how they recognize the software."""
 
 import re
 from dataclasses import dataclass
@@ -7,6 +7,7 @@ from typing import Any
 from tanium_common.powershell import in_comment, literal, log_setup, script_end
 
 from .manifest import MSI_TYPES, MSIX_TYPES, Installer, Package
+from .matching import LEGAL_FORMS, is_guid, name_pattern
 
 _HEADER = r"""<#
 .SYNOPSIS
@@ -21,6 +22,8 @@ param()
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
+# Otherwise -match and -like follow the language of the computer, and I is not i in Turkish
+[Threading.Thread]::CurrentThread.CurrentCulture = [Globalization.CultureInfo]::InvariantCulture
 
 # Tanium can start the 32-bit PowerShell, which has another view of the registry
 if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess) {
@@ -35,6 +38,156 @@ $UserScope = __USER_SCOPE__
 $Main = __MAIN__
 $RestartNeeded = $false
 $RestartCodes = @{ 3010 = 'rebootRequiredToFinish'; 1641 = 'rebootInitiated' }
+
+# Where Windows lists installed software, by the names that Tanium's rules use
+$Uninstall = 'Software\Microsoft\Windows\CurrentVersion\Uninstall'
+$Roots = @{
+    'Active User' = "HKCU:\$Uninstall"
+    '64-bit HKLM' = "HKLM:\$Uninstall"
+    '32-bit HKLM' = 'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall'
+}
+if (-not [Environment]::Is64BitOperatingSystem) {
+    $Roots['32-bit HKLM'] = $Roots['64-bit HKLM']
+    $Roots.Remove('64-bit HKLM')
+}
+
+# The words of a publisher's name before its legal form, as winget compares publishers
+$LegalForms = -split __LEGAL_FORMS__
+function Get-PublisherKey {
+    param([string]$Name)
+
+    $Words = @()
+    # Without remarks in brackets, and with s.r.o. as one word
+    $Name = $Name -replace '\([^()]*\)' -replace '(?<=\b\w)[./](?=\w\b)'
+    foreach ($Word in $Name -split '[\W_]+' | Where-Object { $_ }) {
+        if ($Words.Count -gt 0 -and $Word -in $LegalForms) { break }
+        $Words += $Word
+    }
+    return -join $Words
+}
+
+# The product codes of every installed version of a Windows Installer product
+function Get-RelatedProduct {
+    param($Software)
+
+    if ($Software.UpgradeCodes.Count -eq 0) { return }
+    try {
+        $Installer = New-Object -ComObject WindowsInstaller.Installer
+        foreach ($Code in $Software.UpgradeCodes) {
+            foreach ($Product in $Installer.RelatedProducts($Code)) { $Product }
+        }
+    }
+    catch { Write-Warning "Windows Installer cannot look for related products: $_" }
+}
+
+# Everything in parts of Windows' list
+function Get-Entry {
+    param([string[]]$Types)
+
+    foreach ($Type in $Types | Where-Object { $Roots[$_] }) {
+        foreach ($Key in Get-ChildItem -LiteralPath $Roots[$Type] -ErrorAction SilentlyContinue) {
+            [pscustomobject]@{
+                Path = $Key.PSPath
+                Id = $Key.PSChildName
+                Name = [string]$Key.GetValue('DisplayName')
+                Version = [string]$Key.GetValue('DisplayVersion')
+                Publisher = [string]$Key.GetValue('Publisher')
+                # Windows hides system components, such as the parts of a larger installer
+                IsHidden = $Key.GetValue('SystemComponent') -eq 1
+            }
+        }
+    }
+}
+
+# Everything in Windows' list that can be the software, in any version. Certain is true only
+# when all of this is:
+# - It has the name.
+# - It has the publisher, a product code that is a GUID, or the upgrade code.
+function Get-Listed {
+    param($Software)
+
+    $Publishers = @($Software.Publishers | ForEach-Object { Get-PublisherKey $_ })
+    $Related = @(Get-RelatedProduct $Software)
+    foreach ($Entry in Get-Entry $Software.Types | Where-Object { -not $_.IsHidden }) {
+        $HasName = $Entry.Name -and $Entry.Name -match $Software.NamePattern
+        $HasCode = $Entry.Id -in $Software.ProductCodes -or $Entry.Id -in $Related
+        if (-not $HasName -and -not $HasCode) { continue }
+        $Publisher = Get-PublisherKey $Entry.Publisher
+        $HasOrigin = $HasCode -or ($Publisher -and $Publisher -in $Publishers)
+        $Entry | Add-Member Certain ([bool]($HasName -and $HasOrigin))
+        $Entry
+    }
+}
+
+# Everything on this computer that surely is the software, in any version
+function Get-Installed {
+    param($Software)
+
+    Get-Listed $Software | Where-Object { $_.Certain }
+}
+
+# What can be the software, but is not certain to be: it is reported, and never touched
+function Get-Similar {
+    param($Software)
+
+    Get-Listed $Software | Where-Object { -not $_.Certain }
+}
+
+function Format-Entry {
+    param($Entries)
+
+    $Texts = foreach ($Entry in $Entries) {
+        $Version = $(if ($Entry.Version) { $Entry.Version } else { '(without a DisplayVersion)' })
+        "$($Entry.Name) $Version by '$($Entry.Publisher)', key $($Entry.Id)"
+    }
+    if ($Texts) { $Texts -join '; ' } else { 'nothing' }
+}
+
+# Compare as winget does: part by part, first the number and then the text, and a part
+# without text is newer (1.0-beta comes before 1.0). [version] takes only some versions.
+function Compare-Version {
+    param([string]$Left, [string]$Right)
+
+    $LeftParts, $RightParts = foreach ($Text in $Left, $Right) {
+        , ($Text.Trim() -replace '^[^0-9.]+(?=[0-9])').Split('.')
+    }
+    for ($i = 0; $i -lt [Math]::Max($LeftParts.Count, $RightParts.Count); $i++) {
+        $A, $B = foreach ($Part in $LeftParts[$i], $RightParts[$i]) {
+            $null = "$Part".Trim() -match '^([0-9]*)(.*)$'
+            @{ Number = [bigint]::Parse("0$($Matches[1])"); Text = $Matches[2] }
+        }
+        if ($A.Number -ne $B.Number) { return $(if ($A.Number -gt $B.Number) { 1 } else { -1 }) }
+        if ($A.Text -ne $B.Text) {
+            if (-not $A.Text) { return 1 }
+            if (-not $B.Text) { return -1 }
+            $Order = [StringComparison]::OrdinalIgnoreCase
+            return [Math]::Sign([string]::Compare($A.Text, $B.Text, $Order))
+        }
+    }
+    return 0
+}
+
+function Test-UpToDate {
+    param($Software)
+
+    foreach ($Entry in Get-Installed $Software) {
+        # Without a version, nothing shows that it is this one
+        if (-not $Entry.Version.Trim()) { continue }
+        if ((Compare-Version $Entry.Version $Software.Version) -ge 0) { return $true }
+    }
+    return $false
+}
+
+# Some installers go on in another process, so allow five minutes
+function Wait-For {
+    param([scriptblock]$Condition)
+
+    for ($Try = 0; $Try -lt 60; $Try++) {
+        if (& $Condition) { return $true }
+        Start-Sleep -Seconds 5
+    }
+    return [bool](& $Condition)
+}
 
 # Run a program and return its exit code. Start-Process -Wait would also wait for
 # everything it leaves running, such as the installed app.
@@ -96,8 +249,11 @@ function Install-Software {
 
     Write-Host "Installing $($Software.Name) $($Software.Version)"
     $Path = Get-Installer $Software
+    $Similar = @(Get-Similar $Software)
+    if ($Similar) { Write-Warning "Other software with this name is left alone: $(Format-Entry $Similar)" }
     $Arguments = $Software.Arguments
 
+    $Before = @(Get-Entry @($Roots.Keys) | ForEach-Object { "$($_.Path)|$($_.Name)|$($_.Version)" })
     $InstallerLog = [IO.Path]::ChangeExtension($LogPath, "$($Software.File).log")
     $Arguments = $Arguments.Replace('<LOGPATH>', $InstallerLog)
     if ($Software.IsMsi) {
@@ -107,11 +263,22 @@ function Install-Software {
     $Code = Invoke-Program $Path $Arguments
     Assert-ExitCode $Code $Software.Codes $Software.SuccessCodes 'The installer'
 
-    Write-Host "Installed: $($Software.Name) $($Software.Version)"
+    $Done = Wait-For { Test-UpToDate $Software }
+    $Found = Format-Entry @(Get-Installed $Software)
+    if (-not $Done) {
+        $New = Get-Entry @($Roots.Keys) | Where-Object { "$($_.Path)|$($_.Name)|$($_.Version)" -notin $Before }
+        throw "The installer reported success, but $($Software.Name) $($Software.Version) is not installed. Found: $Found. Not certain: $(Format-Entry @(Get-Similar $Software)). New in Windows' list: $(Format-Entry @($New))$(if ($RestartNeeded) { '. The installer asks for a restart: restart the computer, and then run this again' })"
+    }
+    Write-Host "Installed: $Found"
 }
 
 try {
-__USER_CHECK__    Install-Software $Main
+__USER_CHECK__    if (Test-UpToDate $Main) {
+        Write-Host "$($Main.Name) $($Main.Version) or newer is installed: nothing to do"
+    }
+    else {
+        Install-Software $Main
+    }
 """
 
 # After the end of the script, which this also follows when it has failed
@@ -136,13 +303,38 @@ _USER_CHECK = r"""    if ([Security.Principal.WindowsIdentity]::GetCurrent().IsS
 class Software:
     """One program that a script installs.
 
-    ``version`` is the one that the installer brings.
+    ``version`` is the one that the installer brings, as Windows shows it.
     """
 
     package: Package
     version: str
     file_name: str
     installer: Installer
+
+    @property
+    def name_pattern(self) -> str:
+        """A regular expression for the name in Windows' list, in any version."""
+        return name_pattern(self.package, self.version, self.installer.display_name)
+
+    @property
+    def product_codes(self) -> tuple[str, ...]:
+        """The product codes of all versions that say what an entry is.
+
+        Any program can have another key, so only a GUID does.
+        """
+        codes = (*self.installer.product_codes, *self.package.known_codes)
+        # The index has them in lower case
+        return tuple({code.lower(): code for code in reversed(codes) if is_guid(code)}.values())
+
+    def types(self, user: bool) -> tuple[str, ...]:
+        """Where Windows lists the software, by the names of Tanium's Type field."""
+        if user:
+            return ("Active User",)
+        if self.installer.type in MSI_TYPES:
+            views = {"x86": ("32-bit HKLM",), "neutral": ("64-bit HKLM", "32-bit HKLM")}
+            return views.get(self.installer.architecture, ("64-bit HKLM",))
+        # A 64-bit program often has a 32-bit installer
+        return ("64-bit HKLM", "32-bit HKLM")
 
 
 def _to_powershell(value: Any) -> str:
@@ -161,12 +353,21 @@ def _to_powershell(value: Any) -> str:
     return f"@({', '.join(map(_to_powershell, value))})"
 
 
-def _describe(software: Software) -> str:
+def _describe(software: Software, user: bool) -> str:
     """Write what the scripts know about a program as a PowerShell hashtable."""
     installer = software.installer
     values = {
         "Name": software.package.name,
         "Version": software.version,
+        "NamePattern": software.name_pattern,
+        "ProductCodes": software.product_codes,
+        "UpgradeCodes": tuple(filter(is_guid, installer.upgrade_codes))
+        if installer.type in MSI_TYPES
+        else (),
+        "Publishers": list(
+            dict.fromkeys(filter(None, (installer.display_publisher, software.package.publisher)))
+        ),
+        "Types": software.types(user),
         "File": software.file_name,
         "Hash": installer.sha256,
         "NestedFile": installer.nested_file,
@@ -188,7 +389,8 @@ def _fill(template: str, action: str, script: str, main: Software, user: bool) -
         "LOG_SETUP": log_setup(script, user),
         "USER_SCOPE": _to_powershell(user),
         "USER_CHECK": _USER_CHECK if user else "",
-        "MAIN": _describe(main),
+        "LEGAL_FORMS": _to_powershell(LEGAL_FORMS),
+        "MAIN": _describe(main, user),
     }
     # In one pass, so that no value is taken for a template
     text = re.sub("__([A-Z_]+?)__", lambda match: values[match[1]], _HEADER + template + _RESTART)

@@ -32,6 +32,8 @@ from winget_packager.versions import (
         ("1.0-beta", "1.0", False),
         ("1.0-RC", "1.0-beta", True),
         ("v2", "1", True),
+        ("20261015123456789", "20261015123456788", True),
+        ("20261015123456788", "20261015123456789", False),
         ("", "1", False),
         ("1", "", True),
     ],
