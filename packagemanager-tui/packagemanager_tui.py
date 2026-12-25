@@ -16,6 +16,7 @@ from textual.app import App, ComposeResult
 from textual.binding import Binding, BindingType
 from textual.containers import Horizontal, Vertical
 from textual.screen import Screen
+from textual.widget import Widget
 from textual.widgets import (
     Button,
     Footer,
@@ -78,6 +79,17 @@ class MainScreen(Screen[None]):
         # then starts the search again. With priority for Tab, it would act on another tab.
         Binding("ctrl+f", "app.find", "Search", priority=True),
     ]
+
+    def _reset_focus(self, widget: Widget, avoiding: list[Widget] | None = None) -> None:
+        """Take the focus from a widget that was hidden, unless it is back already.
+
+        Textual tells a widget later that it was hidden. When a key has shown its tab again
+        by then, the focus would jump to another widget: from the search box to the Install
+        button, where Enter installs. There is no public way to prevent that.
+        """
+        shown = all(node.display for node in widget.ancestors_with_self)
+        if avoiding or not (shown and widget.focusable):
+            super()._reset_focus(widget, avoiding)
 
 
 class PackageManagerTUI(App):

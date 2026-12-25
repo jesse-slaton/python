@@ -287,6 +287,24 @@ def test_a_key_right_after_another_goes_to_the_new_place(winget: Winget) -> None
     asyncio.run(scenario())
 
 
+def test_only_a_hidden_widget_loses_the_focus(winget: Winget) -> None:
+    async def scenario() -> None:
+        app = PackageManagerTUI()
+        async with app.run_test(size=(120, 40)) as pilot:
+            await settle(pilot)
+            await pilot.press("ctrl+f")
+            # A click on another tab hides the box and Ctrl+F shows it again, and only then
+            # is the first of these messages handled.
+            app.query_one("#search_input", Input).post_message(events.Hide())
+            await pilot.pause()
+            assert focused(app) == "search_input"
+            app.query_one(TabbedContent).active = "settings_tab"
+            await pilot.pause()
+            assert focused(app) == "settings_pane"
+
+    asyncio.run(scenario())
+
+
 def test_ctrl_f_right_after_a_click_on_a_tab_wins(winget: Winget) -> None:
     async def scenario() -> None:
         app = PackageManagerTUI()
