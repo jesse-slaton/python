@@ -211,9 +211,13 @@ function Find-Module {
     [CmdletBinding()] param([string[]]$Name, $Repository, $RequiredVersion, [switch]$IncludeDependencies)
     $PSBoundParameters.Tls = [bool]([int][Net.ServicePointManager]::SecurityProtocol -band 3072)
     Write-Call $PSBoundParameters
+    # PowerShellGet looks for a type that Windows PowerShell does not have, and copes.
+    try { [No.Such.Type] | Out-Null } catch { $null = $_ }
+    if ($Name -eq '*Tool*') { Write-Warning 'There is a newer PowerShellGet' }
     foreach ($one in $Name) {
         if ($one -eq '*offline*') { Write-Warning 'Unable to resolve package source' }
-        elseif ($one -eq 'Absent') { Write-Error 'Not there' -ErrorId NoMatchFoundForCriteria }
+        elseif ($one -eq '*Absent*') { Write-Error 'Not there' -ErrorId NoMatchFoundForCriteria }
+        elseif ($one -eq '*broken*') { Write-Error 'Server error'; New-Module 'broken-2' '1.0' }
         else { New-Module $one.Trim('*') '2.0.0' }
     }
     if ($IncludeDependencies) {
@@ -280,7 +284,7 @@ def test_searching_with_the_real_script(real: RealPowerShell) -> None:
     ]
     found, calls = real.run(PowerShellGallery.search("Tool"), **FALLBACK)
     assert brief(found) == [("Tool", "2.0.0", "")]
-    assert calls == [("Find-Module", "SilentlyContinue", "problems", "*Tool*", "PSGallery", "True")]
+    assert calls == [("Find-Module", "Continue", "*Tool*", "PSGallery", "True")]
 
 
 def test_no_connection_with_the_real_script(real: RealPowerShell) -> None:
@@ -288,6 +292,12 @@ def test_no_connection_with_the_real_script(real: RealPowerShell) -> None:
     assert offline == ("No \u00fc\U0001f680", [])
     offline, _ = real.run(PowerShellGallery.search("offline"), **FALLBACK)
     assert offline == ("Unable to resolve package source", [])
+    assert real.run(PowerShellGallery.search("Absent"), **FALLBACK)[0] == []
+    # An error is told with what was found, and never becomes an exception on the way.
+    (message, found), _ = real.run(
+        PowerShellGallery.search("broken"), "$ErrorActionPreference = 'Stop'\n", **FALLBACK
+    )
+    assert (message, brief(found)) == ("Server error", [("broken-2", "1.0", "")])
 
 
 def test_installed_modules_with_the_real_script(real: RealPowerShell) -> None:
@@ -315,7 +325,7 @@ def test_updates_with_the_real_script(real: RealPowerShell) -> None:
     assert calls[-1][3] == "Absent Bad Tool"
     updates, calls = real.run(PowerShellGallery.get_updates(), **FALLBACK)
     assert brief(updates) == [("Tool", "2.0.0", "AllUsers")]
-    assert calls[-1][3:5] == ("Tool", "PSGallery")
+    assert calls[-1][2:4] == ("Tool", "PSGallery")
 
 
 def test_only_a_missing_execution_policy_is_changed(real: RealPowerShell) -> None:

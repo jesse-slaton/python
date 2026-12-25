@@ -50,12 +50,19 @@ function Find-InGallery([string[]]$names) {
         # Installed modules can be missing from the gallery; anything else is a problem.
         $problems = @($problems | Where-Object FullyQualifiedErrorId -notlike 'PackageNotFound*')
     } else {
+        # Not ErrorVariable: Find-Module is a script, and that variable would also get the
+        # errors that it handles itself, as Windows PowerShell's version always has.
         $answer = @(Find-Module -Name $names -Repository PSGallery `
-            -ErrorAction SilentlyContinue -ErrorVariable problems 3>&1)
-        $modules = @($answer | Where-Object { $_ -isnot [Management.Automation.WarningRecord] })
-        $problems = @($problems | Where-Object FullyQualifiedErrorId -notlike 'NoMatchFound*')
+            -ErrorAction Continue 2>&1 3>&1)
+        $errors = @($answer | Where-Object { $_ -is [Management.Automation.ErrorRecord] })
+        $warnings = @($answer | Where-Object { $_ -is [Management.Automation.WarningRecord] })
+        $modules = @($answer | Where-Object {
+            $_ -isnot [Management.Automation.ErrorRecord] -and
+            $_ -isnot [Management.Automation.WarningRecord]
+        })
+        $problems = @($errors | Where-Object FullyQualifiedErrorId -notlike 'NoMatchFound*')
         # Without a connection it finds nothing and only warns.
-        if (-not $modules) { $problems += $answer }
+        if (-not $modules) { $problems += $warnings }
         $modules
     }
     # One name can fail and the others not, so this does not stop the script.
