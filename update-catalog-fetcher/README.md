@@ -22,9 +22,12 @@ cd python/update-catalog-fetcher
 # Install dependencies
 pip install -r requirements.txt
 
-# Install the package
-pip install -e .
+# Install the package, and the code it shares with other tools of this repository
+pip install ../tanium-common -e .
 ```
+
+The shared code is not on PyPI, so name both in one command. `python -m
+update_catalog_fetcher.cli` needs this installation too.
 
 ## Usage
 

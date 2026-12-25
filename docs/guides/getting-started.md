@@ -53,8 +53,10 @@ with `deactivate` and go back with `cd ..`.
 cd update-catalog-fetcher
 python -m venv .venv
 source .venv/bin/activate    # in PowerShell: .\.venv\Scripts\Activate.ps1
-pip install -e .
+pip install ../tanium-common -e .
 ```
+
+The code it shares with other tools is not on PyPI, so name both folders in one command.
 
 First list the updates that match a KB number. This downloads nothing:
 

@@ -25,6 +25,7 @@ addopts = [
     "--cov-report=xml",
 ]
 testpaths = ["tests"]
+pythonpath = ["tanium-common"]  # the test lock does not install it
 python_files = ["test_*.py", "*_test.py"]
 python_classes = ["Test*"]
 python_functions = ["test_*"]
@@ -76,7 +77,7 @@ exclude = [
     "node_modules",
     "venv",
 ]
-src = ["packagemanager-tui", "update-catalog-fetcher"]  # treat local modules as first-party for import sorting
+src = ["packagemanager-tui", "tanium-common", "update-catalog-fetcher"]  # treat local modules as first-party for import sorting
 target-version = "py312"
 line-length = 100
 indent-width = 4

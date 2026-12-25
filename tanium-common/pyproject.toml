@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=68.0.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tanium-common"
+# The tools pin this version. PyPI takes no version with a "+", so pip can only find it
+# in this repository and never installs a stranger's package of the same name.
+version = "0.1.0+repo"
+description = "Code shared by the tools that generate Tanium Deploy packages"
+requires-python = ">=3.12"
+license = {text = "MIT"}
+
+[tool.setuptools]
+packages = ["tanium_common"]
+
+[tool.ruff]
+extend = "../pyproject.toml"
+target-version = "py312"
