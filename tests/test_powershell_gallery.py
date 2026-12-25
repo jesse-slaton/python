@@ -1,0 +1,326 @@
+"""The PowerShell Gallery integration: what PowerShell is given and how it is read."""
+
+import asyncio
+import json
+import os
+import shutil
+from collections.abc import Awaitable
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+import powershell_gallery
+from package_manager import Package, PackageSource, run_process
+from powershell_gallery import GalleryError, PowerShellGallery, find_powershell
+
+RUN_SCRIPT = PowerShellGallery.run_script  # conftest.py replaces it for every test
+DONE = '{"kind":"done"}'
+
+
+def module(kind: str, name: str, version: str, scope: str = "") -> str:
+    """Return the line PowerShell writes for a module."""
+    record = {"kind": kind, "name": name, "version": version, "scope": scope}
+    return json.dumps(record | {"repository": "PSGallery"})
+
+
+class PowerShell:
+    """A PowerShell that writes the given lines."""
+
+    def __init__(self) -> None:
+        self.lines = [DONE]
+        self.stderr = ""
+        self.calls: list[tuple[str, list[str], dict[str, str]]] = []
+
+    async def run(
+        self, program: str, args: list[str], variables: dict[str, str]
+    ) -> tuple[str, str, int]:
+        self.calls.append((program, args, variables))
+        return "\r\n".join(self.lines), self.stderr, 1
+
+
+@pytest.fixture
+def powershell(monkeypatch: pytest.MonkeyPatch) -> PowerShell:
+    fake = PowerShell()
+    monkeypatch.setattr(PowerShellGallery, "run_script", staticmethod(RUN_SCRIPT))
+    monkeypatch.setattr(powershell_gallery, "run_process", fake.run)
+    monkeypatch.setattr(powershell_gallery, "find_powershell", lambda: "/bin/pwsh")
+    return fake
+
+
+def run(call: Awaitable[Any]) -> Any:
+    async def scenario() -> Any:
+        return await call
+
+    return asyncio.run(scenario())
+
+
+def test_search_puts_the_best_names_first(powershell: PowerShell) -> None:
+    names = ["lazy-git", "GitZ", "Git", "GitA"]
+    noise = ["noise", "{ not JSON }", '{"kind":"other"}', "[1]", "{}"]
+    powershell.lines = [*noise, *(module("found", name, "1.0") for name in names), DONE]
+    packages = run(PowerShellGallery.search(" git "))
+    assert [p.name for p in packages] == ["Git", "GitA", "GitZ", "lazy-git"]
+    assert packages[0] == Package(
+        "Git", "Git", "1.0", source="PSGallery", manager=PackageSource.PSGALLERY
+    )
+    assert powershell.calls[0][2] == {"PMTUI_NAME": "git"}
+    # No module name can have these, so PowerShell is not even started.
+    assert run(PowerShellGallery.search("visual studio")) == []
+    assert run(PowerShellGallery.search("*")) == []
+    assert len(powershell.calls) == 1
+
+
+@pytest.mark.parametrize(
+    ("installed", "gallery", "update"),
+    [
+        (["1.9.0"], "1.10.0", "1.9.0"),
+        (["1.0.0", "2.0.0"], "3.0.0", "2.0.0"),
+        (["2.0.0", "1.0.0"], "2.0.0", None),
+        (["1.0"], "1.0.0.0", None),
+        (["1.0.0-beta4"], "1.0.0", "1.0.0-beta4"),
+        (["2.0.0-beta1"], "1.0.0", None),
+        (["1.0.0"], None, None),
+    ],
+)
+def test_updates_compare_the_newest_installed_version(
+    powershell: PowerShell, installed: list[str], gallery: str | None, update: str | None
+) -> None:
+    lines = [module("installed", "Tool", version, "CurrentUser") for version in installed]
+    # The gallery's spelling of a name can differ from the installed one.
+    lines += [module("found", "tool", gallery)] if gallery else []
+    powershell.lines = [*lines, DONE]
+    updates = run(PowerShellGallery.get_updates())
+    assert [(p.id, p.version, p.available_version) for p in updates] == (
+        [("Tool", update, gallery)] if update else []
+    )
+
+
+def test_failures_say_what_happened(
+    powershell: PowerShell, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def expect(message: str) -> None:
+        with pytest.raises(GalleryError, match=f"^{message}$"):
+            run(PowerShellGallery.get_installed())
+
+    message = "Connection\n  refused Request sent: 'https://example.com'"
+    powershell.lines = [json.dumps({"kind": "error", "message": message})]
+    expect("Connection refused")
+    # Half an answer is a failure, not a shorter list.
+    powershell.lines = [module("installed", "Tool", "1.0")]
+    expect("PowerShell stopped early, exit code 1")
+    powershell.stderr = "out of\nmemory"
+    expect("out of memory")
+    monkeypatch.setattr(powershell_gallery, "find_powershell", lambda: None)
+    expect("PowerShell was not found")
+
+
+def test_one_name_that_fails_leaves_the_other_updates(powershell: PowerShell) -> None:
+    powershell.lines = [
+        module("installed", "Bad", "1.0"),
+        module("installed", "Tool", "1.0"),
+        json.dumps({"kind": "problem", "message": "Bad: server error"}),
+        module("found", "Tool", "2.0"),
+        DONE,
+    ]
+    with pytest.raises(GalleryError, match=r"^Bad: server error$") as caught:
+        run(PowerShellGallery.get_updates())
+    assert [(p.id, p.available_version) for p in caught.value.packages] == [("Tool", "2.0")]
+    with pytest.raises(GalleryError) as caught:
+        run(PowerShellGallery.search("tool"))
+    assert [p.id for p in caught.value.packages] == ["Tool"]
+
+
+def test_a_listing_does_not_wait_forever(
+    powershell: PowerShell, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def slow(*_: Any) -> tuple[str, str, int]:
+        await asyncio.sleep(0.05)
+        return DONE, "", 0
+
+    monkeypatch.setattr(powershell_gallery, "run_process", slow)
+    monkeypatch.setattr(powershell_gallery, "LISTING_TIMEOUT", 0.01)
+    for listing in (
+        PowerShellGallery.search("tool"),
+        PowerShellGallery.get_installed(),
+        PowerShellGallery.get_updates(),
+    ):
+        with pytest.raises(GalleryError, match=r"^no answer within 0 seconds$"):
+            run(listing)
+
+
+def test_powershell_is_not_taken_from_the_current_folder(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    here, five, seven = (tmp_path / name for name in ("here", "five", "seven"))
+    for folder, name in ((here, "pwsh"), (five, "powershell"), (seven, "pwsh")):
+        folder.mkdir()
+        (folder / name).touch(mode=0o755)
+    monkeypatch.chdir(here)
+    monkeypatch.setenv("PATH", os.pathsep.join(["", ".", str(five)]))
+    assert find_powershell() == str(five / "powershell")
+    monkeypatch.setenv("PATH", os.pathsep.join([str(five), str(seven)]))
+    assert find_powershell() == str(seven / "pwsh")
+    monkeypatch.setenv("PATH", ".")
+    assert find_powershell() is None
+
+
+# Functions win over cmdlets, so nothing here reaches the gallery or changes a setting.
+# Each one writes a line with the parameters it was given.
+STUBS = r"""
+function Write-Call($bound) {
+    $call = [ordered]@{ command = (Get-PSCallStack)[1].Command }
+    $bound.GetEnumerator() | Sort-Object Key | ForEach-Object { $call[$_.Key] = [string]$_.Value }
+    [Console]::Out.WriteLine('CALL ' + (ConvertTo-Json -Compress $call))
+}
+function New-Module($name, $version, $folder, $repository = 'PSGallery') {
+    [pscustomobject]@{ Name = $name; Version = $version; Type = 'Module'; Repository = $repository; InstalledLocation = $folder }
+}
+function Get-Command {
+    param($Name, $ErrorAction)
+    if ($Name -ne 'Find-PSResource' -or -not $env:FALLBACK) { Microsoft.PowerShell.Core\Get-Command $Name }
+}
+function Get-ExecutionPolicy {
+    param([switch]$List)
+    if (-not $List) { return $(if ($env:POLICY) { 'Restricted' } else { 'AllSigned' }) }
+    'MachinePolicy', 'LocalMachine' | ForEach-Object { [pscustomobject]@{ Scope = $_; ExecutionPolicy = $env:POLICY } }
+}
+function Set-ExecutionPolicy {
+    [CmdletBinding()] param($ExecutionPolicy, $Scope, [switch]$Force)
+    Write-Call $PSBoundParameters
+}
+function Find-PSResource {
+    [CmdletBinding()] param([string[]]$Name, $Type, $Repository)
+    Write-Call $PSBoundParameters
+    foreach ($one in $Name) {
+        if ($one -eq '*offline*') { Write-Error ('No ' + [char]0xFC + [char]0xD83D + [char]0xDE80) }
+        elseif ($one -eq 'Absent') { Write-Error 'Not there' -ErrorId PackageNotFound }
+        elseif ($one -eq 'Bad') { Write-Error 'Server error' }
+        else { New-Module $one.Trim('*') ([version]'2.0.0') }
+    }
+}
+function Get-InstalledPSResource {
+    [CmdletBinding()] param($Name, $Version, $Scope)
+    Write-Call $PSBoundParameters
+    if ($Version -eq '6.6') { Write-Error 'Not installed after all'; return }
+    if ($Scope -eq 'AllUsers') { Write-Error 'None' -ErrorId InstalledPackageNotFound; return }
+    foreach ($one in 'Tool', 'Absent', 'Bad') { New-Module $one ([version]'1.0.0') | Add-Member Prerelease rc1 -PassThru }
+    New-Module Other ([version]'1.0.0') '' Private
+}
+function Find-Module {
+    [CmdletBinding()] param([string[]]$Name, $Repository, $RequiredVersion, [switch]$IncludeDependencies)
+    $PSBoundParameters.Tls = [bool]([int][Net.ServicePointManager]::SecurityProtocol -band 3072)
+    Write-Call $PSBoundParameters
+    foreach ($one in $Name) {
+        if ($one -eq '*offline*') { Write-Warning 'Unable to resolve package source' }
+        elseif ($one -eq 'Absent') { Write-Error 'Not there' -ErrorId NoMatchFoundForCriteria }
+        else { New-Module $one.Trim('*') '2.0.0' }
+    }
+    if ($IncludeDependencies) {
+        New-Module Needed '1.0' | Add-Member AdditionalMetadata @{ requireLicenseAcceptance = [string]($Name -contains 'Licensed') } -PassThru
+    }
+}
+function Get-InstalledModule {
+    [CmdletBinding()] param($Name, $RequiredVersion, [switch]$AllVersions, [switch]$AllowPrerelease)
+    Write-Call $PSBoundParameters
+    if ($RequiredVersion -eq '6.6') { Write-Error 'Not installed after all'; return }
+    if ($AllVersions) { New-Module $Name '1.0.0-rc1' '/home/me/Modules' }
+    New-Module Tool '1.0.0' ($env:ProgramFiles + '/WindowsPowerShell/Modules')
+}
+"""
+
+
+class RealPowerShell:
+    """The scripts of the module in a real PowerShell, with stubs for the cmdlets."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        if shutil.which("pwsh") is None:
+            pytest.skip("needs PowerShell 7")
+        monkeypatch.setenv("DOTNET_SYSTEM_GLOBALIZATION_INVARIANT", "1")
+        monkeypatch.setattr(PowerShellGallery, "run_script", staticmethod(RUN_SCRIPT))
+        self.monkeypatch = monkeypatch
+
+    def run(self, call: Any, stubs: str = "", **variables: str) -> tuple[Any, list[Any]]:
+        """Return the result or the error's text, and the calls of the stubs."""
+        calls: list[Any] = []
+
+        async def with_stubs(
+            program: str, args: list[str], own: dict[str, str]
+        ) -> tuple[str, str, int]:
+            args = [*args[:-1], STUBS + stubs + args[-1]]
+            answer = await run_process(program, args, own | variables)
+            lines = [line[5:] for line in answer[0].splitlines() if line.startswith("CALL ")]
+            calls.extend(tuple(json.loads(line).values()) for line in lines)
+            return answer
+
+        self.monkeypatch.setattr(powershell_gallery, "run_process", with_stubs)
+        try:
+            return run(call), calls
+        except GalleryError as e:
+            return (str(e), e.packages), calls
+
+
+@pytest.fixture
+def real(monkeypatch: pytest.MonkeyPatch) -> RealPowerShell:
+    return RealPowerShell(monkeypatch)
+
+
+def brief(packages: list[Package]) -> list[tuple[str, str, str]]:
+    return [(p.name, p.available_version or p.version, p.scope) for p in packages]
+
+
+FALLBACK = {"FALLBACK": "1", "ProgramFiles": "/program files"}
+
+
+def test_searching_with_the_real_script(real: RealPowerShell) -> None:
+    found, calls = real.run(PowerShellGallery.search("Tool"))
+    assert brief(found) == [("Tool", "2.0.0", "")]
+    assert calls == [
+        ("Find-PSResource", "SilentlyContinue", "problems", "*Tool*", "PSGallery", "Module")
+    ]
+    found, calls = real.run(PowerShellGallery.search("Tool"), **FALLBACK)
+    assert brief(found) == [("Tool", "2.0.0", "")]
+    assert calls == [("Find-Module", "SilentlyContinue", "problems", "*Tool*", "PSGallery", "True")]
+
+
+def test_no_connection_with_the_real_script(real: RealPowerShell) -> None:
+    offline, _ = real.run(PowerShellGallery.search("offline"))
+    assert offline == ("No \u00fc\U0001f680", [])
+    offline, _ = real.run(PowerShellGallery.search("offline"), **FALLBACK)
+    assert offline == ("Unable to resolve package source", [])
+
+
+def test_installed_modules_with_the_real_script(real: RealPowerShell) -> None:
+    modules, calls = real.run(PowerShellGallery.get_installed())
+    assert brief(modules)[1:3] == [
+        ("Bad", "1.0.0-rc1", "CurrentUser"),
+        ("Other", "1.0.0", "CurrentUser"),
+    ]
+    assert calls == [
+        ("Get-InstalledPSResource", "Stop", scope) for scope in ("CurrentUser", "AllUsers")
+    ]
+    modules, calls = real.run(PowerShellGallery.get_installed(), **FALLBACK)
+    # PowerShellGet does not tell the scope: the folder does.
+    assert brief(modules) == [
+        ("Tool", "1.0.0-rc1", "CurrentUser"),
+        ("Tool", "1.0.0", "AllUsers"),
+    ]
+    assert calls[1] == ("Get-InstalledModule", "True", "Stop", "Tool")
+
+
+def test_updates_with_the_real_script(real: RealPowerShell) -> None:
+    (message, updates), calls = real.run(PowerShellGallery.get_updates())
+    # One module is not in the gallery, one fails, and one comes from another repository.
+    assert (message, brief(updates)) == ("Server error", [("Tool", "2.0.0", "CurrentUser")])
+    assert calls[-1][3] == "Absent Bad Tool"
+    updates, calls = real.run(PowerShellGallery.get_updates(), **FALLBACK)
+    assert brief(updates) == [("Tool", "2.0.0", "AllUsers")]
+    assert calls[-1][3:5] == ("Tool", "PSGallery")
+
+
+def test_only_a_missing_execution_policy_is_changed(real: RealPowerShell) -> None:
+    _, calls = real.run(PowerShellGallery.search("Tool"), POLICY="Undefined")
+    assert calls[0] == ("Set-ExecutionPolicy", "Stop", "RemoteSigned", "True", "Process")
+    refused, calls = real.run(PowerShellGallery.search("Tool"), POLICY="Restricted")
+    assert refused[0].startswith("the execution policy is set to Restricted")
+    assert calls == []

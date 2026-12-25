@@ -1,11 +1,13 @@
 """Make scripts/ and packagemanager-tui/ importable for the repo-level tests.
 
-Also strip every inherited GIT_* variable for each test (#86).
+Also strip every inherited GIT_* variable for each test (#86), and never let a test
+reach the PowerShell Gallery.
 """
 
 import os
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -25,3 +27,13 @@ def _no_inherited_git_env(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     for name in [k for k in os.environ if k.startswith("GIT_")]:
         monkeypatch.delenv(name)
+
+
+@pytest.fixture(autouse=True)
+def _no_real_gallery(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Give every test an empty gallery: the TUI asks for it at the start."""
+
+    async def nothing(script: str, **values: str) -> list[dict[str, Any]]:
+        return []
+
+    monkeypatch.setattr("powershell_gallery.PowerShellGallery.run_script", nothing)
