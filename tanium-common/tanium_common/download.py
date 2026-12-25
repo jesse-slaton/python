@@ -4,6 +4,7 @@ import hashlib
 from collections.abc import Callable, Iterator
 from contextlib import closing
 from pathlib import Path
+from typing import Any
 from urllib.parse import urljoin
 from uuid import uuid4
 
@@ -14,10 +15,22 @@ MAX_BYTES = 20 * 1024**3  # more than any installer needs, and less than most di
 _TIMEOUT = 60  # seconds without any answer
 
 
+def _drop_redirect_body(response: requests.Response, **_: Any) -> None:
+    """Close a redirect at once: Requests would read all of its body, of any size."""
+    if response.is_redirect:
+        response.close()
+
+
 def _open(session: requests.Session, url: str, allowed: Callable[[str], bool]) -> requests.Response:
     """Request a file, following only the redirects that ``allowed`` accepts."""
     for _ in range(MAX_REDIRECTS + 1):
-        response = session.get(url, stream=True, allow_redirects=False, timeout=_TIMEOUT)
+        response = session.get(
+            url,
+            stream=True,
+            allow_redirects=False,
+            timeout=_TIMEOUT,
+            hooks={"response": _drop_redirect_body},
+        )
         if not response.is_redirect:
             return response
         response.close()
@@ -94,9 +107,9 @@ def download(  # noqa: PLR0913  the digest is one value in two parts, and progre
         # download is ever taken for the file, and an earlier good one stays. The name is
         # this download's own: another run may write to the same folder.
         partial = path.with_name(f"{path.name}.{uuid4().hex}.partial")
-        partial.touch(exist_ok=False)
+        file = partial.open("xb")
         try:
-            with partial.open("wb") as file:
+            with file:
                 for chunk in _read(response, limit):
                     file.write(chunk)
                     digest.update(chunk)

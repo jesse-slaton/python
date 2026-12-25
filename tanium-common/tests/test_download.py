@@ -1,6 +1,7 @@
 """Tests for the checked downloads, with the HTTP session replaced."""
 
 import hashlib
+import io
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -8,6 +9,8 @@ from unittest import mock
 
 import pytest
 import requests
+import urllib3
+from requests.adapters import HTTPAdapter
 
 from tanium_common import download as module
 from tanium_common.download import download, fetch
@@ -104,6 +107,26 @@ def test_allowed_redirects_are_followed_by_hand(tmp_path: Path) -> None:
     calls = session.get.call_args_list
     assert [call.args[0] for call in calls] == [URL, "https://a.example/b", "https://c.example/d"]
     assert all(call.kwargs["allow_redirects"] is False for call in calls)
+
+
+def test_the_body_of_a_redirect_is_not_read() -> None:
+    """With the real session: Requests reads it all unless the answer is closed before."""
+    body = mock.Mock(wraps=io.BytesIO(b"x" * 1000), closed=False)
+    body.close.side_effect = lambda: setattr(body, "closed", True)
+
+    class Server(HTTPAdapter):
+        def send(self, request: requests.PreparedRequest, *_: Any, **__: Any) -> requests.Response:
+            raw = urllib3.HTTPResponse(
+                body, {"location": "http://b.example/"}, 302, preload_content=False
+            )
+            return self.build_response(request, raw)
+
+    session = requests.Session()
+    session.mount("https://", Server())
+    with pytest.raises(ValueError, match="redirected to http://b"):
+        fetch(session, URL, lambda url: False, 3)
+    assert body.close.called
+    assert not body.read.called
 
 
 @pytest.mark.parametrize(
