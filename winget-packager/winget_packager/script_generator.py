@@ -94,13 +94,17 @@ function Get-Entry {
                 Publisher = [string]$Key.GetValue('Publisher')
                 # Windows hides system components, such as the parts of a larger installer
                 IsHidden = $Key.GetValue('SystemComponent') -eq 1
+                IsMsi = $Key.GetValue('WindowsInstaller') -eq 1
+                IsBurn = [bool]$Key.GetValue('BundleCachePath')
+                Command = [string]$Key.GetValue('UninstallString')
+                QuietCommand = [string]$Key.GetValue('QuietUninstallString')
             }
         }
     }
 }
 
-# Everything in Windows' list that can be the software, in any version. Certain is true only
-# when all of this is:
+# Everything in Windows' list that can be the software, in any version. Removing the wrong
+# software is worse than removing none, so Certain is true only when all of this is:
 # - It has the name.
 # - It has the publisher, a product code that is a GUID, or the upgrade code.
 function Get-Listed {
@@ -114,6 +118,7 @@ function Get-Listed {
         if (-not $HasName -and -not $HasCode) { continue }
         $Publisher = Get-PublisherKey $Entry.Publisher
         $HasOrigin = $HasCode -or ($Publisher -and $Publisher -in $Publishers)
+        $Entry | Add-Member HasOrigin ([bool]($HasName -and $HasOrigin))
         $Entry | Add-Member Certain ([bool]($HasName -and $HasOrigin))
         $Entry
     }
@@ -178,7 +183,7 @@ function Test-UpToDate {
     return $false
 }
 
-# Some installers go on in another process, so allow five minutes
+# Some installers and uninstallers go on in another process, so allow five minutes
 function Wait-For {
     param([scriptblock]$Condition)
 
@@ -217,6 +222,132 @@ function Assert-ExitCode {
     elseif (-not $IsSuccess) {
         throw "$What failed with exit code $Code$(if ($Meaning) { " ($Meaning)" })"
     }
+}
+
+# Split a recorded command into the program and its arguments. The path can have spaces
+# without being in quotes, so this takes the first .exe that is a file.
+function Split-Command {
+    param([string]$Command)
+
+    $Command = [Environment]::ExpandEnvironmentVariables($Command).Trim()
+    $Choices = @()
+    if ($Command -match '^"([^"]+)"(.*)$') { $Choices += , @($Matches[1], $Matches[2]) }
+    else {
+        foreach ($End in [regex]::Matches($Command, '(?i)\.exe(?=\s|$)')) {
+            $Length = $End.Index + $End.Length
+            $Choices += , @($Command.Substring(0, $Length), $Command.Substring($Length))
+        }
+    }
+    foreach ($Choice in $Choices) {
+        $Path = $Choice[0]
+        if ($Path -notmatch '[\\/]') { $Path = Join-Path "$env:SystemRoot\System32" $Path }
+        if (Test-Path -LiteralPath $Path -PathType Leaf) {
+            return @{ Path = $Path; Arguments = $Choice[1].Trim() }
+        }
+    }
+    throw "The program to remove it does not exist: $Command"
+}
+
+# Whether a program was made with NSIS. Each of them looks for this mark in its own file.
+function Test-Nsis {
+    param([string]$Path)
+
+    # Uninstallers are small, so whatever is larger is something else
+    if (([IO.FileInfo]$Path).Length -gt 32MB) { return $false }
+    $Text = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes($Path))
+    return $Text.Contains((-join [char[]](0xEF, 0xBE, 0xAD, 0xDE)) + 'NullsoftInst')
+}
+
+# Stop unless Windows Installer knows a product by the name of the software. Only the command
+# of an entry says that they belong together, and a wrong one would remove something else.
+function Assert-Product {
+    param($Software, $Entry, [string]$Code)
+
+    $Name = ''
+    try {
+        $Installer = New-Object -ComObject WindowsInstaller.Installer
+        $Name = [string]$Installer.ProductInfo($Code, 'InstalledProductName')
+    }
+    catch { Write-Warning "Windows Installer does not tell the name of ${Code}: $_" }
+    if ($Name -notmatch $Software.NamePattern) {
+        throw "It is not certain that the command of $($Entry.Name), key $($Entry.Id), removes it and not '$Name': $Code"
+    }
+}
+
+# How to remove an entry without questions. This depends on what wrote the entry, and not on
+# the installer in this package: an older version can have come from another one.
+function Get-RemoveCommand {
+    param($Software, $Entry)
+
+    $Guid = '\{[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}\}'
+    $Codes = @()
+    if ($Entry.IsMsi -and $Entry.Id -match "^$Guid$") { $Codes = @($Entry.Id) }
+    else {
+        # Either command can name a product
+        $Commands = @($Entry.Command, $Entry.QuietCommand) -match '^\s*"?(?:[^"]*\\)?msiexec(?:\.exe)?"?\s'
+        $Codes = @([regex]::Matches($Commands -join ' ', $Guid) | ForEach-Object { $_.Value })
+        if ($Codes -and $Entry.Id -match "^$Guid$") { $Codes += $Entry.Id }
+        $Codes = @($Codes | Sort-Object -Unique)
+    }
+    if ($Codes.Count -gt 1) { throw "It is not clear which product removes $($Entry.Name): $($Commands -join ' or ')" }
+    if ($Codes) {
+        if ($Codes[0] -ne $Entry.Id) { Assert-Product $Software $Entry $Codes[0] }
+        return @{ Path = 'msiexec.exe'; Arguments = "/x $($Codes[0]) /quiet /norestart" }
+    }
+
+    if ($Entry.Id -like '*_is1') {
+        # Inno Setup records only /SILENT, which can restart the computer
+        $Command = Split-Command $Entry.Command
+        $Command.Arguments += ' /VERYSILENT /SUPPRESSMSGBOXES /NORESTART'
+    }
+    elseif ($Entry.QuietCommand) {
+        $Command = Split-Command $Entry.QuietCommand
+        # Without this, a quiet WiX bundle restarts the computer when it needs to
+        if ($Entry.IsBurn) { $Command.Arguments += ' /norestart' }
+    }
+    else {
+        if ($Entry.Command) { $Command = Split-Command $Entry.Command }
+        # Any other uninstaller would wait for answers that nobody can give
+        if (-not $Entry.Command -or -not (Test-Nsis $Command.Path)) {
+            throw "$($Entry.Name) has no command to remove it without questions"
+        }
+        $Command.Arguments += ' /S'
+    }
+    $Command.Arguments = $Command.Arguments.Trim()
+    return $Command
+}
+
+function Remove-Installed {
+    param($Software)
+
+    $Installed = @(Get-Installed $Software)
+    # Both parts of the list for the computer, in case that an entry moves
+    $Everywhere = $Software.Clone()
+    if (-not $UserScope) { $Everywhere.Types = @($Roots.Keys | Where-Object { $_ -ne 'Active User' }) }
+    $Others = @(Get-Listed $Everywhere | Where-Object { $_.Path -notin $Installed.Path }).Path
+    foreach ($Entry in $Installed) {
+        # An uninstaller that fails can change its entry, and the script would not know it any
+        # more. So what counts is whether Windows still lists something in that place.
+        $Gone = { $Entry.Path -notin @(Get-Entry $Software.Types | Where-Object { $_.Name }).Path }
+        # The removal of one entry can take others with it
+        if (& $Gone) { continue }
+        Write-Host "Removing $(Format-Entry $Entry)"
+        $Command = Get-RemoveCommand $Software $Entry
+        $Code = Invoke-Program $Command.Path $Command.Arguments
+        if ($Code -ne 0 -and -not $RestartCodes[$Code]) {
+            # After a failure, an entry without a name is a rest of the software
+            $Gone = { $Entry.Path -notin @(Get-Entry $Software.Types).Path }
+        }
+        # Uninstallers do not agree on exit codes: what counts is that it is gone.
+        # 1605: Windows Installer does not know the product any more
+        if ($RestartCodes[$Code] -or -not (& $Gone)) {
+            Assert-ExitCode $Code $RestartCodes @(1605) 'The uninstaller'
+        }
+        if (-not (Wait-For $Gone)) { throw "$($Entry.Name) is still installed" }
+    }
+    # An uninstaller can move its entry, and the removal of one entry can bring back another
+    $Left = @(Get-Listed $Everywhere | Where-Object { $_.HasOrigin -and $_.Path -notin $Others })
+    if ($Left) { throw "It is in Windows' list again: $(Format-Entry $Left)" }
 }
 """
 
@@ -289,6 +420,21 @@ _CLEANUP = r"""finally {
 }
 """
 
+_REMOVE = r"""
+try {
+__USER_CHECK__    $Installed = @(Get-Installed $Main)
+    $Similar = @(Get-Similar $Main)
+    if ($Installed) {
+        if ($Similar) { Write-Warning "This is not certain to be the same, so it is left alone: $(Format-Entry $Similar)" }
+        Remove-Installed $Main
+        Write-Host "$($Main.Name) is removed"
+    }
+    elseif ($Similar) {
+        throw "Nothing is removed, because it is not certain that this is $($Main.Name) by $($Main.Publishers -join ' or '): $(Format-Entry $Similar)"
+    }
+    else { Write-Host "$($Main.Name) is not installed: nothing to do" }
+"""
+
 _RESTART = r"""    if ($RestartNeeded) { Write-Warning 'A restart is required to finish.' }
 """
 
@@ -301,7 +447,7 @@ _USER_CHECK = r"""    if ([Security.Principal.WindowsIdentity]::GetCurrent().IsS
 
 @dataclass(frozen=True)
 class Software:
-    """One program that a script installs.
+    """One program that a script installs or removes.
 
     ``version`` is the one that the installer brings, as Windows shows it.
     """
@@ -414,3 +560,8 @@ def generate_install_script(script: str, main: Software, user: bool = False) -> 
     if main.installer.type in MSIX_TYPES:
         raise ValueError(f"The installer type {main.installer.type} is not supported yet")
     return _fill(_INSTALL, "Install", script, main, user) + _CLEANUP
+
+
+def generate_remove_script(script: str, main: Software, user: bool = False) -> str:
+    """Generate the script that removes every version of a program."""
+    return _fill(_REMOVE, "Remove", script, main, user)

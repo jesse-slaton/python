@@ -15,7 +15,11 @@ import pytest
 
 from tanium_common.powershell import save_script
 from winget_packager.manifest import Installer, Package
-from winget_packager.script_generator import Software, generate_install_script
+from winget_packager.script_generator import (
+    Software,
+    generate_install_script,
+    generate_remove_script,
+)
 
 PWSH = shutil.which("pwsh")
 # CI must run these, so there a missing PowerShell is a failure, not a skip.
@@ -125,6 +129,7 @@ class Computer:
         self.package.mkdir()
         self.setup = self.package / "app.exe"
         self.setup.write_bytes(SETUP)
+        self.uninstaller = self.add("Program Files/App/unins000.exe")
         self.set()
 
     def add(self, name: str) -> str:
@@ -141,6 +146,11 @@ class Computer:
     def calls(self) -> list[str]:
         log = self.root / "calls.txt"
         return log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+
+    @property
+    def work(self) -> list[str]:
+        """The calls that change something."""
+        return [call for call in self.calls if not call.startswith("sleep")]
 
     def run(
         self,
@@ -201,6 +211,10 @@ def computer(tmp_path: Path) -> Computer:
 
 def install(software: Software, **options: Any) -> str:
     return generate_install_script("Install-App", software, **options)
+
+
+def remove(software: Software, **options: Any) -> str:
+    return generate_remove_script("Remove-App", software, **options)
 
 
 @needs_powershell
@@ -396,36 +410,72 @@ def test_what_is_the_software(computer: Computer, software: dict[str, Any], foun
 def test_no_publisher_is_not_the_same_as_none(computer: Computer) -> None:
     computer.set(entry(Publisher=None))
     software = make_software("exe", package=replace(make_package(), publisher="(?)"))
-    computer.fails("Found: nothing. Not certain: App 1.10 by ''", install(software))
+    computer.fails("not certain that this is App", remove(software))
 
 
 @needs_powershell
 def test_an_upgrade_code_counts_only_for_windows_installer(computer: Computer) -> None:
-    for kind, code in (("exe", UP), ("msi", "{UP}")):
-        computer.set(entry(Publisher=None, UpgradeCode=code))
-        script = install(make_software(kind, upgrade_codes=(code,)))
-        computer.succeeds("left alone: App 1.10", script, [entry()])
+    computer.set(entry(Publisher=None, UpgradeCode=UP))
+    computer.fails("not certain", remove(make_software("exe", upgrade_codes=(UP,))))
+    computer.set(entry(Publisher=None, UpgradeCode="{UP}"))
+    computer.fails("not certain", remove(make_software(upgrade_codes=("{UP}",))))
     # Without Windows Installer's answer, the name and the publisher still count
-    computer.set(entry())
-    script = install(make_software(upgrade_codes=(UP,)))
-    computer.succeeds("nothing to do", script, NO_COM="1")
+    computer.set(entry(Key=CODE, WindowsInstaller=1))
+    script = remove(make_software(upgrade_codes=(UP,)))
+    computer.succeeds("App is removed", script, [], NO_COM="1")
 
 
-SIMILAR = entry("1.0", Key="fake", Publisher="Someone else")
+SIMILAR = entry("1.0", Key="fake", Publisher="Someone else", QuietUninstallString='"fake.exe" /q')
 
 
 @needs_powershell
-def test_another_publishers_software_is_left_alone(computer: Computer) -> None:
+def test_another_publishers_software_is_never_touched(computer: Computer) -> None:
     software = make_software("inno")
     known = "App 1.0 by 'Someone else', key fake"
     computer.set(SIMILAR)
+    computer.fails(f"certain that this is App by Vendor: {known}", remove(software))
+    assert computer.calls == []
+
     computer.succeeds(f"left alone: {known}", install(software), [SIMILAR, entry()])
+    old = entry("1.9", UninstallString=computer.uninstaller)
+    computer.set(SIMILAR, old)
+    computer.succeeds(f"left alone: {known}", remove(software), [SIMILAR])
+    assert not [call for call in computer.calls if "fake" in call]
     computer.set()
     computer.fails(
         f"Found: nothing. Not certain: {known}",
         install(software),
         [SIMILAR],
     )
+
+
+# What an uninstaller can do to its entry before it fails, and after which the scripts would
+# no longer say that the entry is of this software
+CHANGES: list[dict[str, Any]] = [
+    {"Publisher": None},
+    {"DisplayName": "App (removal failed)"},
+    {"SystemComponent": 1},
+    {"EstimatedSize": 1, "Resume": 3},
+]
+
+
+@needs_powershell
+def test_a_command_that_names_two_products_is_not_run(computer: Computer) -> None:
+    other = CODE.replace("1}", "2}")
+    script = remove(make_software("exe"))
+    for key, command in (
+        ("boot", f"msiexec.exe /x {other} /x {CODE}"),
+        (CODE, f"msiexec.exe /x {other}"),
+    ):
+        computer.set(entry(Key=key, UninstallString=command))
+        computer.fails("It is not clear which product removes App: msiexec.exe", script)
+    assert computer.calls == []
+    # The entry of an MSI file is its product, whatever the command says
+    computer.set(entry(Key=CODE, UninstallString=f"msiexec.exe /x {other}", WindowsInstaller=1))
+    computer.succeeds("App is removed", script, [])
+    computer.set(entry(Key=CODE, UninstallString=f"MsiExec.exe /I{CODE.lower()}"))
+    computer.succeeds("App is removed", script, [])
+    assert computer.calls == [GUID_CALL, GUID_CALL.replace(CODE, CODE.lower())]
 
 
 @needs_powershell
@@ -465,10 +515,254 @@ def test_a_user_installs_in_the_own_profile(computer: Computer) -> None:
     computer.fails("as the active user", script, system=True)
     assert computer.calls == []
     computer.succeeds("Installed: App 1.10", script, [entry(root=USER)])
+    computer.fails("as the active user", remove(make_software(), user=True), system=True)
 
 
 # In each program that was made with NSIS, after its own code
 NSIS = bytes(516) + b"\xef\xbe\xad\xdeNullsoftInst"
+GUID_CALL = f"msiexec.exe | /x {CODE} /quiet /norestart"
+INNO = "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART"
+
+
+@needs_powershell
+@pytest.mark.parametrize(
+    ("kind", "values", "call"),
+    [
+        ("msi", {"Key": CODE, "WindowsInstaller": 1}, GUID_CALL),
+        ("exe", {"Key": CODE, "WindowsInstaller": 1}, GUID_CALL),
+        ("exe", {"Key": "x", "UninstallString": f"MsiExec.exe /I{CODE}"}, GUID_CALL),
+        (
+            "inno",
+            {"Key": "x", "UninstallString": rf'"C:\W\msiexec" /X {CODE} REMOVE=ALL'},
+            GUID_CALL,
+        ),
+        # The entry decides, and not the type of the new installer
+        (
+            "wix",
+            {"UninstallString": '"{0}"', "QuietUninstallString": '"{0}" /SILENT'},
+            f"{{0}} | {INNO}",
+        ),
+        (
+            "inno",
+            {"Key": "x", "UninstallString": "{0}", "QuietUninstallString": '"{0}" /q "x y"'},
+            '{0} | /q "x y"',
+        ),
+        ("exe", {"Key": "x", "UninstallString": "{0} /user"}, "{0} | /user /S"),
+        (
+            "exe",
+            {"Key": "x", "QuietUninstallString": '"{0}" /uninstall /quiet', "BundleCachePath": "x"},
+            "{0} | /uninstall /quiet /norestart",
+        ),
+        ("exe", {"Key": "x", "QuietUninstallString": "%PLACE%/unins000.exe"}, "{0} | "),
+    ],
+)
+def test_remove(computer: Computer, kind: str, values: dict[str, Any], call: str) -> None:
+    path = computer.uninstaller
+    values = {k: v.replace("{0}", path) if isinstance(v, str) else v for k, v in values.items()}
+    Path(path).write_bytes(NSIS)
+    computer.set(entry("0.9", **values))
+    env = {"PLACE": str(Path(path).parent), "PRODUCT": f"{CODE}=App"}
+    computer.succeeds("App is removed", remove(make_software(kind)), [], **env)
+    assert computer.calls == [call.replace("{0}", path)]
+
+
+@needs_powershell
+def test_a_path_without_quotes_ends_at_the_first_file(computer: Computer) -> None:
+    folder = computer.root / "a.exe folder.exeter"
+    path = computer.add("a.exe folder.exeter/un.exe")
+    computer.add("a.exe folder.exe")
+    computer.set(entry(Key="x", QuietUninstallString=f"{path} /q x.exe"))
+    script = remove(make_software("exe"))
+    computer.succeeds("App is removed", script, [])
+    assert computer.calls == [f"{path} | /q x.exe"]
+    computer.set(entry(Key="x", QuietUninstallString=f"{folder}/gone.exe /q"))
+    computer.fails("The program to remove it does not exist", script)
+    # A name alone is a program of Windows
+    system = computer.add("Windows/System32/rundll32.exe")
+    computer.set(entry(Key="x", QuietUninstallString="rundll32.exe x.dll,Remove"))
+    computer.succeeds("App is removed", script, [])
+    assert Path(computer.calls[1].split(" | ")[0]) == Path(system)
+
+
+@needs_powershell
+def test_remove_takes_every_version_and_leaves_other_software(computer: Computer) -> None:
+    values = {"UninstallString": computer.uninstaller}
+    old, new = entry("1.0", **values), entry("1.10", root=MACHINE32, **values)
+    other = entry(DisplayName="App Tools", Key="tools")
+    computer.set(old, new, other)
+    script = remove(make_software("inno"))
+    computer.succeeds("App is removed", script, [new, other], [other])
+    assert len(computer.calls) == 2
+    # The first removal can take the other with it
+    computer.set(old, new, other)
+    computer.succeeds("App is removed", script, [other])
+    assert len(computer.calls) == 3
+
+
+@needs_powershell
+def test_remove_without_the_software_does_nothing(computer: Computer) -> None:
+    computer.succeeds("App is not installed: nothing to do", remove(make_software()))
+    assert computer.calls == []
+
+
+@needs_powershell
+def test_remove_refuses_an_uninstaller_that_asks_questions(computer: Computer) -> None:
+    program = Path(computer.uninstaller)
+    computer.set(entry(Key="x", UninstallString=str(program)))
+    # The type of the new installer says nothing about the one that is there
+    script = remove(make_software("nullsoft"))
+    message = "App has no command to remove it without questions"
+    for content in (b"", b"About NullsoftInst", NSIS[:-1]):
+        program.write_bytes(content)
+        computer.fails(message, script)
+    with program.open("wb") as file:
+        file.write(NSIS)
+        file.truncate(32 * 1024**2 + 1)
+    computer.fails(message, script)
+    program.write_bytes(NSIS)
+    program.chmod(0)
+    computer.fails("denied", script)
+    computer.set(entry(Key="x"))
+    computer.fails(message, script)
+    assert computer.calls == []
+
+
+@needs_powershell
+def test_a_product_that_only_the_command_names_must_be_the_software(computer: Computer) -> None:
+    script = remove(make_software("exe"))
+    app = entry("1.0", Key="x", UninstallString=f"msiexec.exe /x {CODE}")
+    message = "not certain that the command of App, key x, removes it and not"
+    computer.set(app)
+    # Another product, one without a name, one that is not installed, and no answer at all
+    other = CODE.replace("1}", "2}")
+    for product in (f"{CODE}=App Tools", f"{CODE}=", f"{other}=App", ""):
+        computer.fails(message, script, PRODUCT=product)
+    # A quiet command is no better
+    quiet = {"UninstallString": None, "QuietUninstallString": f"msiexec.exe /x {CODE} /quiet"}
+    computer.set({**app, **quiet})
+    computer.fails(message, script, PRODUCT=f"{CODE}=App Tools")
+    computer.set({**app, "QuietUninstallString": f"msiexec.exe /x {other} /quiet"})
+    computer.fails("It is not clear which product removes App", script, PRODUCT=f"{CODE}=App")
+    computer.set(app)
+    computer.fails(message, script, PRODUCT=f"{CODE}=App", NO_COM="1")
+    assert computer.calls == []
+    # A manifest can have another name for the software than the entry
+    renamed = make_software("exe", product_codes=(CODE,))
+    for product, software in (("App 0.9 (x64)", make_software("exe")), ("app", renamed)):
+        computer.set(app)
+        computer.succeeds("App is removed", remove(software), [], PRODUCT=f"{CODE}={product}")
+    assert computer.calls == [GUID_CALL, GUID_CALL]
+
+
+@needs_powershell
+def test_remove_checks_that_the_software_is_gone(computer: Computer) -> None:
+    installed = entry(UninstallString=computer.uninstaller)
+    computer.set(installed)
+    script = remove(make_software("inno"))
+    computer.fails("App is still installed", script)
+    assert computer.calls.count("sleep 5") == 60
+    computer.fails("The uninstaller failed with exit code 7", script, codes="7")
+    # Windows Installer does not know it any more, but the entry goes only later
+    computer.fails("App is still installed", script, codes="1605")
+    # Gone is gone, whatever the exit code says; a restart is still reported
+    computer.succeeds("App is removed", script, [], codes="19")
+    computer.set(installed)
+    computer.succeeds("A restart is required", script, [], codes="3010")
+
+
+@needs_powershell
+@pytest.mark.parametrize("change", CHANGES)
+def test_a_changed_entry_is_not_gone(computer: Computer, change: dict[str, Any]) -> None:
+    installed = entry("1.9", UninstallString=computer.uninstaller)
+    software = make_software("inno")
+    computer.set(installed)
+    changed = [{**installed, **change}]
+    computer.fails("failed with exit code 7", remove(software), changed, codes="7")
+    computer.set(installed)
+    # Some go on in another process. This one never ends
+    computer.fails("App is still installed", remove(software), changed)
+    assert computer.calls.count("sleep 5") == 60
+    computer.set(installed)
+    computer.succeeds("App is removed", remove(software), changed, changed, [], AFTER_SLEEP="1")
+
+
+@needs_powershell
+def test_an_entry_without_a_name_is_gone(computer: Computer) -> None:
+    """Windows does not list it any more."""
+    installed = entry(UninstallString=computer.uninstaller)
+    computer.set(installed)
+    computer.succeeds(
+        "App is removed", remove(make_software("inno")), [{**installed, "DisplayName": None}]
+    )
+
+
+@needs_powershell
+@pytest.mark.parametrize("code", ["0", "7", "3010"])
+@pytest.mark.parametrize("kind", ["inno", "msi"])
+@pytest.mark.parametrize("change", [{"Key": "App_is2"}, {"Root": MACHINE32}])
+def test_an_entry_that_moves_is_not_gone(
+    computer: Computer, change: dict[str, Any], kind: str, code: str
+) -> None:
+    """An MSI package looks only in one part of the list, but the entry can move to the other."""
+    old = entry("1.9", UninstallString=computer.uninstaller)
+    moved = [{**old, **change}]
+    message = "It is in Windows' list again: App 1.9"
+    computer.set(old)
+    computer.fails(message, remove(make_software(kind)), moved, codes=code)
+
+
+@needs_powershell
+def test_a_removal_that_brings_another_entry_back(computer: Computer) -> None:
+    one, two = (
+        entry(version, Key=version, UninstallString=computer.uninstaller)
+        for version in ("1.0", "1.1")
+    )
+    computer.set(one, two)
+    Path(computer.uninstaller).write_bytes(NSIS)
+    script = remove(make_software("nullsoft"))
+    computer.fails("in Windows' list again: App 1.0", script, [two], [one])
+
+
+@needs_powershell
+def test_what_was_there_before_does_not_stop_a_removal(computer: Computer) -> None:
+    """A copy of an MSI file's software in the other part, and one that is not certain."""
+    installed = entry(Key=CODE, WindowsInstaller=1)
+    others = [entry("1.0", MACHINE32), SIMILAR]
+    computer.set(installed, *others)
+    computer.succeeds("App is removed", remove(make_software()), others)
+    # What comes meanwhile is of somebody else, or not in the part that a user's script changes
+    computer.set(installed)
+    computer.succeeds("App is removed", remove(make_software()), [SIMILAR])
+    computer.set(entry(root=USER, UninstallString=computer.uninstaller))
+    script = remove(make_software("inno"), user=True)
+    computer.succeeds("App is removed", script, [entry(root=MACHINE)])
+
+
+@needs_powershell
+def test_an_entry_that_loses_its_name_in_a_failure_is_not_gone(computer: Computer) -> None:
+    old = entry("1.9", UninstallString=computer.uninstaller)
+    nameless = [{**old, "DisplayName": None}]
+    computer.set(old)
+    computer.fails("failed with exit code 7", remove(make_software("inno")), nameless, codes="7")
+    # Windows Installer says that it does not know the product, and leaves the key for good
+    computer.set(old)
+    computer.fails("App is still installed", remove(make_software("inno")), nameless, codes="1605")
+    # Without a failure, a key without a name is only a rest that Windows does not list
+    for code in ("0", "3010", "1641"):
+        computer.set(old)
+        computer.succeeds("App is removed", remove(make_software("inno")), nameless, codes=code)
+
+
+@needs_powershell
+def test_one_removal_can_take_another_entry_with_it(computer: Computer) -> None:
+    one, two = (
+        entry(version, Key=version, UninstallString=computer.uninstaller)
+        for version in ("1.0", "1.1")
+    )
+    computer.set(one, two)
+    Path(computer.uninstaller).write_bytes(NSIS)
+    computer.succeeds("App is removed", remove(make_software("nullsoft")), [])
+    assert len(computer.work) == 1
 
 
 @needs_powershell
@@ -539,8 +833,9 @@ def test_hostile_text_is_only_text(computer: Computer, quote: str) -> None:
     )
     script = install(software)
     computer.fails("exit code 1", script, codes="1")
-    computer.set(entry(DisplayName=evil, Publisher=evil))
-    computer.succeeds("nothing to do", install(software))
+    command = f'"{computer.uninstaller}" /q'
+    computer.set(entry(DisplayName=evil, Publisher=evil, QuietUninstallString=command, Key="x"))
+    computer.succeeds("is removed", remove(software), [])
     assert not list(computer.root.rglob("hacked"))
     assert computer.calls[0] == f"{computer.setup} | {evil}"
 
