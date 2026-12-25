@@ -215,7 +215,9 @@ class PackageManagerTUI(App):
         async def work() -> None:
             await listing()
 
-        self.run_worker(work(), name=tab, group=LISTINGS + tab, exclusive=True)
+        # The function, not a coroutine: one that is replaced at once is never awaited.
+        # The type is for mypy, which cannot tell what run_worker returns.
+        _: Worker[None] = self.run_worker(work, name=tab, group=LISTINGS + tab, exclusive=True)
 
     def start_action(self, tab: str, action: Callable[[], Awaitable[Any]]) -> None:
         """Change packages in the background, unless something else is in the way.

@@ -1,6 +1,8 @@
 """The commands the TUI gives winget for the rows a user selects."""
 
 import asyncio
+import gc
+import warnings
 
 import pytest
 from textual.pilot import Pilot
@@ -492,6 +494,26 @@ def test_every_answer_is_on_the_screen(monkeypatch: pytest.MonkeyPatch, width: i
             app.exit()
 
     asyncio.run(scenario())
+
+
+def test_a_listing_replaced_before_it_starts(monkeypatch: pytest.MonkeyPatch) -> None:
+    winget = Winget(monkeypatch)
+
+    async def scenario() -> None:
+        app = PackageManagerTUI()
+        async with app.run_test() as pilot:
+            await settle(pilot)
+            app.last_search = "git"
+            app.action_refresh()
+            app.action_refresh()
+            await settle(pilot)
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        asyncio.run(scenario())
+        gc.collect()
+    assert [str(w.message) for w in caught if "never awaited" in str(w.message)] == []
+    assert winget.started == ["upgrade", "git"]
 
 
 def test_two_answers_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
