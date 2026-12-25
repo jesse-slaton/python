@@ -84,8 +84,8 @@ python packagemanager_tui.py
 - `Q`, `Esc` - Quit application. In the search box, `Q` is a letter and `Esc` goes to the list
 
 Uninstalling always asks first, and the question starts on **Cancel**, so pressing
-`Enter` twice uninstalls nothing. In a question, `Tab` moves between the answers and
-`Esc` cancels.
+`Enter` twice uninstalls nothing. The question names every package. In a question, `Tab`
+moves between the answers, `Up` and `Down` scroll a long list and `Esc` cancels.
 
 ### One Action at a Time
 

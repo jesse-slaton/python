@@ -645,6 +645,8 @@ def test_stopping_before_the_first_package_says_so(
             winget.hold("list")
             app.query_one("#uninstall_button", Button).press()
             await pilot.pause()
+            await pilot.click("#uninstall")
+            await pilot.pause()
             await answer(pilot, "finish")
             winget.release("list")
             await settle(pilot)

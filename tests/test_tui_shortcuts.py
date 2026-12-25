@@ -4,8 +4,10 @@ import asyncio
 
 import pytest
 from test_tui_actions import GIT, Winget, settle
+from textual import events
 from textual.pilot import Pilot
-from textual.widgets import Input, TabbedContent
+from textual.widgets import Button, Input, TabbedContent
+from textual.widgets._tabbed_content import ContentTabs
 
 from package_manager import Package
 from packagemanager_tui import PackageManagerTUI
@@ -44,8 +46,6 @@ def test_switching_tabs(winget: Winget, forward: str, back: str) -> None:
         app = PackageManagerTUI()
         async with app.run_test() as pilot:
             await settle(pilot)
-            await pilot.press("down")
-            assert focused(app) == "discover_table"
             seen = []
             for key in (forward,) * 4 + (back,) * 4:
                 await pilot.press(key)
@@ -166,6 +166,36 @@ def test_uninstalling_needs_an_explicit_yes(
     assert winget.started == ["upgrade", *(["list", "li", "list"] if uninstalled else [])]
 
 
+def test_pressing_the_button_twice_asks_once(winget: Winget) -> None:
+    async def scenario() -> None:
+        app = PackageManagerTUI()
+        async with app.run_test() as pilot:
+            await settle(pilot)
+            await show(pilot, "installed", [GIT])
+            for _ in range(2):
+                app.query_one("#uninstall_button", Button).press()
+            await pilot.pause()
+            assert len(app.screen_stack) == 2
+
+    asyncio.run(scenario())
+
+
+def test_quitting_right_after_switching_tabs(winget: Winget) -> None:
+    async def scenario() -> None:
+        app = PackageManagerTUI()
+        async with app.run_test() as pilot:
+            await settle(pilot)
+            tabs = app.query_one(TabbedContent)
+            tabs.active = "updates_tab"
+            tab = tabs.query_one(ContentTabs).get_content_tab("updates_tab")
+            late = TabbedContent.TabActivated(tabs, tab)
+        # The message about the new tab arrives when the screen is gone.
+        assert not late.pane.is_attached
+        app.on_tabbed_content_tab_activated(late)
+
+    asyncio.run(scenario())
+
+
 def test_a_click_on_a_row_applies_nothing(winget: Winget) -> None:
     async def scenario() -> None:
         app = PackageManagerTUI()
@@ -180,18 +210,129 @@ def test_a_click_on_a_row_applies_nothing(winget: Winget) -> None:
     assert winget.started == ["upgrade"]
 
 
-def test_the_question_names_the_packages(winget: Winget) -> None:
-    async def scenario() -> str:
+def lines(app: PackageManagerTUI) -> list[str]:
+    return [line.text for line in app.screen._compositor.render_strips()]
+
+
+@pytest.mark.parametrize("size", [(80, 24), (50, 24)])
+def test_the_question_names_every_package(winget: Winget, size: tuple[int, int]) -> None:
+    async def scenario() -> None:
         app = PackageManagerTUI()
-        async with app.run_test() as pilot:
+        async with app.run_test(size=size) as pilot:
             await settle(pilot)
-            packages = [Package(f"Id.{n}", f"Tool [{n}]", "1.0") for n in range(12)]
+            name = "Example Redistributable [x64] with a long name - {}"
+            packages = [Package(f"Id.{n}", name.format(n), "14.40.33810") for n in range(15)]
             await show(pilot, "installed", packages)
             await pilot.press("enter")
-            await pilot.pause()
-            assert isinstance(app.screen, ChoiceScreen)
-            return app.screen.question
+            seen = ""
+            for _ in range(9):
+                await pilot.pause()
+                shown = lines(app)
+                # Whatever part of the list is visible, so are the question and the answers.
+                for text in ("Uninstall 15 package(s)?", "Cancel", " Uninstall "):
+                    assert any(text in line for line in shown)
+                seen += "".join(shown)
+                await pilot.press("pagedown")
+            assert app.focused and app.focused.id == "cancel"
+            for package in packages:
+                assert f"({package.id})" in seen
 
-    lines = asyncio.run(scenario()).splitlines()
-    assert lines[:2] == ["Uninstall 12 package(s)?", "  Tool [0] 1.0 (Id.0)"]
-    assert (len(lines), lines[-1]) == (12, "  and 2 more")
+    asyncio.run(scenario())
+
+
+def burst(app: PackageManagerTUI, *keys: str) -> None:
+    """Send keys without waiting in between, as a held key or a quick user does."""
+    for key in keys:
+        app.post_message(events.Key(key, key if len(key) == 1 else None))
+
+
+@pytest.mark.parametrize("gap", [0, 0.002, 0.01])
+def test_quick_tabs_end_on_the_right_tab(winget: Winget, gap: float) -> None:
+    async def scenario() -> None:
+        app = PackageManagerTUI()
+        async with app.run_test(size=(120, 40)) as pilot:
+            await settle(pilot)
+            index = 0
+            for count in (2, 3, 5, -3, 6, -5):
+                for _ in range(abs(count)):
+                    burst(app, "tab" if count > 0 else "shift+tab")
+                    await asyncio.sleep(gap)
+                await asyncio.sleep(0.05)
+                await pilot.pause()
+                index = (index + count) % len(TABS)
+                assert active(app) == TABS[index]
+                assert (focused(app) or "").startswith(TABS[index])
+
+    asyncio.run(scenario())
+
+
+def test_a_key_right_after_another_goes_to_the_new_place(winget: Winget) -> None:
+    async def scenario() -> None:
+        app = PackageManagerTUI()
+        async with app.run_test(size=(120, 40)) as pilot:
+            await settle(pilot)
+            tables = [app.query_one(f"#{tab}_table", PackageTable) for tab in TABS[:3]]
+            for table in tables:
+                table.load_packages([GIT])
+            burst(app, "tab", "ctrl+a", "tab", "tab", "tab")
+            await asyncio.sleep(0.05)
+            await pilot.pause()
+            assert [len(table.get_selected_packages()) for table in tables] == [0, 1, 0]
+            # The letters are for the search box: "q" quits anywhere else.
+            burst(app, "ctrl+f", *"quit")
+            await asyncio.sleep(0.05)
+            await pilot.pause()
+            assert (app.query_one("#search_input", Input).value, app._exit) == ("quit", False)
+
+    asyncio.run(scenario())
+
+
+def test_the_list_has_the_focus_from_the_start(winget: Winget) -> None:
+    async def scenario() -> None:
+        app = PackageManagerTUI()
+        async with app.run_test(size=(120, 40)) as pilot:
+            assert focused(app) == "discover_table"
+            await settle(pilot)
+            app.query_one("#updates_table", PackageTable).load_packages([GIT])
+            await pilot.press("right", "ctrl+a", "enter")
+            await settle(pilot)
+            assert winget.started == ["upgrade", "Git.Git", "upgrade"]
+
+            # A click on a tab, also on the active one, leaves the list ready.
+            for _ in range(2):
+                await pilot.click("#--content-tab-installed_tab")
+                await pilot.pause()
+                assert (active(app), focused(app)) == ("installed", "installed_table")
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    "keys",
+    [
+        ("enter", "escape"),
+        ("enter",) * 6,
+        ("enter", "tab"),
+        ("enter", "tab", "enter", "escape"),
+    ],
+)
+def test_keys_pressed_before_the_question_opened(winget: Winget, keys: tuple[str, ...]) -> None:
+    async def scenario() -> None:
+        app = PackageManagerTUI()
+        async with app.run_test(size=(120, 40)) as pilot:
+            await settle(pilot)
+            await show(pilot, "installed", [Package("li", "Tool", "1.0")])
+            burst(app, *keys)
+            await asyncio.sleep(0.1)
+            await pilot.pause()
+            # Never a second question, nor one about an action that has not begun.
+            questions = [s.question for s in app.screen_stack if isinstance(s, ChoiceScreen)]
+            assert questions in ([], ["Uninstall 1 package(s)?"])
+            assert (active(app), app._exit) == ("installed", False)
+            if questions:
+                await pilot.press("escape")
+            await settle(pilot)
+            assert len(app.screen_stack) == 1
+
+    asyncio.run(scenario())
+    assert winget.started == ["upgrade"]
