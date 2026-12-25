@@ -164,7 +164,8 @@ def test_uninstalling_needs_an_explicit_yes(
             assert not app._exit
 
     asyncio.run(scenario())
-    assert winget.started == ["upgrade", *(["list", "li", "list"] if uninstalled else [])]
+    commands = ["list", "li", "list", "upgrade"] if uninstalled else []
+    assert winget.started == ["upgrade", *commands]
 
 
 def test_pressing_the_button_twice_asks_once(winget: Winget) -> None:

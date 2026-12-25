@@ -761,7 +761,7 @@ class PackageManagerTUI(App):
         change: Callable[[Package], Awaitable[bool]],
         note: str = "",
     ) -> None:
-        """Change packages one after the other, show the result, and refresh the list.
+        """Change packages one after the other, show the result, and refresh the lists.
 
         The refresh is not part of the action: a source that is slow to list its packages
         does not hold back the next action on another one.
@@ -773,7 +773,6 @@ class PackageManagerTUI(App):
             change: Changes one package and tells whether that worked
             note: More to tell with the result
         """
-        reload = {"updates": self.load_updates, "installed": self.load_installed}.get(tab)
         status_bar = self.query_one(f"#{tab}_status", StatusBar)
         total = len(packages)
         tried = done = skipped = 0
@@ -819,8 +818,25 @@ class PackageManagerTUI(App):
             status_bar.set_success(f"Successfully {text}")
         else:
             status_bar.set_error(text[0].upper() + text[1:])
-        if reload and not self.leaving:
-            self._run_listing(tab, reload)
+        if not self.leaving:
+            self._refresh_after(tab, tried > 0)
+
+    def _refresh_after(self, tab: str, tried: bool) -> None:
+        """List again what an action can have changed: its own tab and the other listed ones.
+
+        Search results stay: they do not tell what is installed.
+
+        Args:
+            tab: The tab of the action, whose status keeps showing the result
+            tried: Whether the action tried to change a package, so the other tabs can be wrong
+        """
+        listings = {"updates": self.load_updates, "installed": self.load_installed}
+        if own := listings.pop(tab, None):
+            self._run_listing(tab, own)
+        for name, listing in listings.items():
+            if tried and name in self.listings:  # a tab that was never filled waits for the user
+                self.quiet.discard(name)
+                self._run_listing(name, listing)
 
     @staticmethod
     def _describe(

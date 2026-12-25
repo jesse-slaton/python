@@ -65,7 +65,7 @@ parsed into `Package` objects. PowerShell runs constant scripts that answer in J
 and versions reach them as environment variables. A list asks both sources at the same
 time and shows each one's packages when they arrive. The app scans for updates when it starts; the
 **Installed** tab stays empty until **Refresh List** is chosen. Several selected packages are handled one
-after the other. Only one action runs at a time, and none starts while the list it would
+after the other, then the lists that were already filled are loaded again. Only one action runs at a time, and none starts while the list it would
 use is loading.
 
 `--update` never starts the app. It runs `Updater`, which looks for a newer GitHub
