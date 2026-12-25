@@ -50,6 +50,7 @@ COMMANDS = {
     "packagemanager_tui": "packagemanager-tui",
     "update_catalog_fetcher.cli": "update-catalog-fetcher",
     "m365_apps_packager.cli": "m365-apps-packager",
+    "winget_packager.cli": "winget-packager",
 }
 HELP_WIDTH = 90
 

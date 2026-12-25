@@ -32,7 +32,10 @@ nav = [
       { "Command line" = "reference/cli/m365-apps-packager.md" },
       { "API" = "reference/m365-apps-packager.md" },
     ] },
-    { "Winget Packager" = "reference/winget-packager.md" },
+    { "Winget Packager" = [
+      { "Command line" = "reference/cli/winget-packager.md" },
+      { "API" = "reference/winget-packager.md" },
+    ] },
     { "Shared Tanium code" = "reference/tanium-common.md" },
     { "Repository scripts" = "reference/scripts.md" },
   ] },
