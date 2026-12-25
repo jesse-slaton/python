@@ -22,6 +22,8 @@ param()
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
+# Otherwise -match and -like follow the language of the computer, and I is not i in Turkish
+[Threading.Thread]::CurrentThread.CurrentCulture = [Globalization.CultureInfo]::InvariantCulture
 
 # Tanium can start the 32-bit PowerShell, which has another view of the registry
 if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess) {
@@ -169,6 +171,8 @@ function Test-UpToDate {
     param($Software)
 
     foreach ($Entry in Get-Installed $Software) {
+        # Without a version, nothing shows that it is this one
+        if (-not $Entry.Version.Trim()) { continue }
         if ((Compare-Version $Entry.Version $Software.Version) -ge 0) { return $true }
     }
     return $false
@@ -263,7 +267,7 @@ function Install-Software {
     $Found = Format-Entry @(Get-Installed $Software)
     if (-not $Done) {
         $New = Get-Entry @($Roots.Keys) | Where-Object { "$($_.Path)|$($_.Name)|$($_.Version)" -notin $Before }
-        throw "The installer reported success, but $($Software.Name) $($Software.Version) is not installed. Found: $Found. Not certain: $(Format-Entry @(Get-Similar $Software)). New in Windows' list: $(Format-Entry @($New))"
+        throw "The installer reported success, but $($Software.Name) $($Software.Version) is not installed. Found: $Found. Not certain: $(Format-Entry @(Get-Similar $Software)). New in Windows' list: $(Format-Entry @($New))$(if ($RestartNeeded) { '. The installer asks for a restart: restart the computer, and then run this again' })"
     }
     Write-Host "Installed: $Found"
 }

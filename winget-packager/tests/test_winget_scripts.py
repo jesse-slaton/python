@@ -34,6 +34,7 @@ USER = r"HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall"
 # program sets the list to the next of $env:RESULTS, and returns the next of $env:CODES.
 STUBS = r"""
 $Calls = Join-Path $env:STATE 'calls.txt'
+[Threading.Thread]::CurrentThread.CurrentCulture = 'tr-TR'
 $State = Join-Path $env:STATE 'installed.json'
 $global:Runs = 0
 function Add-Call { param($Text) Add-Content -LiteralPath $Calls $Text }
@@ -320,6 +321,36 @@ def test_success_needs_the_new_version(computer: Computer) -> None:
     assert computer.calls.count("sleep 5") == 60
     message = "Found: App (without a DisplayVersion) by 'Vendor, Inc.', key App_is1"
     computer.fails(message, install(make_software()), [entry(DisplayVersion=None)])
+
+
+@needs_powershell
+def test_a_version_after_a_restart_is_not_confirmed(computer: Computer) -> None:
+    script = install(make_software(codes={3010: "rebootRequiredToFinish"}))
+    message = "asks for a restart: restart the computer, and then run this again"
+    computer.fails(message, script, [entry("1.9")], codes="3010")
+
+
+@needs_powershell
+@pytest.mark.parametrize("version", [None, " "])
+def test_an_entry_without_a_version_is_not_this_one(
+    computer: Computer, version: str | None
+) -> None:
+    script = install(make_software(version="0.0"))
+    computer.set(entry(DisplayVersion=version))
+    computer.succeeds("Installed: App 0.0 by", script, [entry("0.0")])
+    computer.set(entry(DisplayVersion=version))
+    computer.fails("is not installed", script, [entry(DisplayVersion=version)])
+
+
+@needs_powershell
+def test_the_language_of_the_computer_changes_nothing(computer: Computer) -> None:
+    """In Turkish, GIT does not match git. The tests run without languages, so by the name."""
+    show = "Write-Host \"culture '$([Globalization.CultureInfo]::CurrentCulture.Name)'\"\n"
+    script = install(make_software()).replace("$UserScope = ", f"{show}$UserScope = ", 1)
+    computer.succeeds("culture ''", script, [entry()])
+    line = next(line for line in script.splitlines() if line.startswith("[Threading.Thread]"))
+    computer.set()
+    computer.succeeds("culture 'tr-TR'", script.replace(line, ""), [entry()])
 
 
 @needs_powershell
