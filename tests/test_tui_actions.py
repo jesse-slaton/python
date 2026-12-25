@@ -803,6 +803,46 @@ def test_a_change_refreshes_the_other_tabs(monkeypatch: pytest.MonkeyPatch) -> N
     asyncio.run(scenario())
 
 
+def test_a_scan_from_before_the_change_is_replaced(monkeypatch: pytest.MonkeyPatch) -> None:
+    scans: list[asyncio.Event] = []
+
+    async def scan() -> list[Package]:
+        name = "New" if scans else "Old"
+        scans.append(asyncio.Event())
+        # Even when it is stopped, the old scan answers: that must not count.
+        with contextlib.suppress(asyncio.CancelledError):
+            await scans[-1].wait()
+        return [Package(name, name, "1.0", "2.0")]
+
+    Winget(monkeypatch)
+    monkeypatch.setattr(WingetManager, "get_updates", staticmethod(scan))
+
+    async def scenario() -> None:
+        app = PackageManagerTUI()
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            assert len(scans) == 1  # the one at the start still runs
+            discover = app.query_one("#discover_table", PackageTable)
+            discover.load_packages([GIT])
+            discover.action_select_all()
+            app.query_one("#install_button", Button).press()
+            for _ in range(5):
+                await pilot.pause()
+            assert len(scans) == 2
+
+            table = app.query_one("#updates_table", PackageTable)
+            scans[0].set()
+            await pilot.pause()
+            assert table.packages == []
+            assert shown(app, "updates") == "0 package(s), waiting for winget..."
+            scans[1].set()
+            await settle(pilot)
+            assert [p.id for p in table.packages] == ["New"]
+            assert shown(app, "updates").endswith("1 packages")
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("filled", [True, False])
 def test_an_installation_refreshes_the_tabs_that_were_filled(
     monkeypatch: pytest.MonkeyPatch, filled: bool
