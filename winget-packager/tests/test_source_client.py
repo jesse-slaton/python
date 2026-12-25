@@ -103,7 +103,7 @@ class FakeSession:
             listing += f"- v: {version}\n  rP: {path.format(version)}\n  s256H: {digest}\n"
             listing += "  aMiV: 1.10\n  aMaV: 1.10.1\n" if version == "1.10" else ""
         hashes = {}
-        for name in ("Vendor.App", *RIVALS):
+        for name in ("Vendor.App", "Vendor.Application", *RIVALS):
             text = entries or listing
             if name.lower().endswith("x") and "Old" not in name:
                 text = self.add_msix(name, portable="Kate" in name)
@@ -115,7 +115,7 @@ class FakeSession:
         database = sqlite3.connect(":memory:")
         database.execute("CREATE TABLE packages (id, name, latest_version, hash)")
         rows = [("Vendor.App", "App", "1.10", hashes["Vendor.App"])]
-        rows += [("Vendor.Application", "App 2", "1", b"")]
+        rows += [("Vendor.Application", "App 2", "1", hashes["Vendor.Application"])]
         rows += [(name, "Rival", "5", hashes[name]) for name in RIVALS]
         database.executemany("INSERT INTO packages VALUES (?, ?, ?, ?)", rows)
         for table, column in TABLES.items():
@@ -215,6 +215,7 @@ def test_what_a_package_can_be_mistaken_for(session: FakeSession) -> None:
     assert unknown == {"vendor.Business", "Vendor.Kate.AppX", "Vendor.Beta", "Vendor.Gamma"}
 
 
+@pytest.mark.parametrize("package_id", ["Vendor.App.1", "Vendor.Thing"])
 @pytest.mark.parametrize(
     ("mine", "theirs", "found"),
     [
@@ -229,25 +230,89 @@ def test_what_a_package_can_be_mistaken_for(session: FakeSession) -> None:
         ("app110", "app9", False),
     ],
 )
-def test_names_with_a_part_of_a_version(mine: str, theirs: str, found: bool) -> None:
+def test_names_with_a_part_of_a_version(
+    mine: str, theirs: str, found: bool, package_id: str
+) -> None:
     session = FakeSession()
+    name = "UPDATE norm_names2 SET norm_name = ? WHERE package = (SELECT rowid FROM packages WHERE id = ?)"
+    source = change_index(
+        session,
+        ("DELETE FROM packages WHERE id NOT IN ('Vendor.App', 'Vendor.Gamma')", ()),
+        (name, (mine, "Vendor.App")),
+        (name, (theirs, "Vendor.Gamma")),
+        ("UPDATE packages SET id = ? WHERE id = 'Vendor.App'", (package_id,)),
+    )
+    for path in list(session.files):
+        session.files[path.replace("/Vendor.App/", f"/{package_id}/")] = session.files[path]
+    assert [rival.id for rival in source._find_rivals(package_id)] == ["Vendor.Gamma"] * found
+
+
+def change_index(session: FakeSession, *statements: tuple[str, tuple[str, ...]]) -> WingetSource:
+    """Return a source whose index was changed by SQL statements with their values."""
     source = make_source(session)
     index = zipfile.ZipFile(io.BytesIO(session.files["source2.msix"])).read("Public/index.db")
     with closing(sqlite3.connect(":memory:")) as database:
         database.deserialize(index)
-        database.execute("DELETE FROM packages WHERE id NOT IN ('Vendor.App', 'Vendor.Gamma')")
-        database.execute("UPDATE packages SET id = 'Vendor.App.1' WHERE id = 'Vendor.App'")
-        for package_id, name in (("Vendor.App.1", mine), ("Vendor.Gamma", theirs)):
-            database.execute(
-                "UPDATE norm_names2 SET norm_name = ? WHERE package ="
-                " (SELECT rowid FROM packages WHERE id = ?)",
-                (name, package_id),
-            )
+        for statement, values in statements:
+            database.execute(statement, values)
         database.commit()
         source.__dict__["_index"] = database.serialize()
-    for path in list(session.files):
-        session.files[path.replace("/Vendor.App/", "/Vendor.App.1/")] = session.files[path]
-    assert [rival.id for rival in source._find_rivals("Vendor.App.1")] == ["Vendor.Gamma"] * found
+    return source
+
+
+@pytest.mark.parametrize(
+    ("other", "found"),
+    [("acme!tools.Gamma", True), ("AcmeTools.Gamma", False), ("Acme!Toolset.Gamma", False)],
+)
+def test_the_publisher_in_an_id_is_compared_as_it_is(other: str, found: bool) -> None:
+    session = FakeSession()
+    renamed = {"Vendor.App": "Acme!Tools.App", "Vendor.Gamma": other}
+    rename = "UPDATE packages SET id = ? WHERE id = ?"
+    source = change_index(
+        session,
+        ("DELETE FROM packages WHERE id NOT IN ('Vendor.App', 'Vendor.Gamma')", ()),
+        ("UPDATE norm_publishers2 SET norm_publisher = 'p' || package", ()),
+        *((rename, (new, old)) for old, new in renamed.items()),
+    )
+    for old, new in renamed.items():
+        for path in list(session.files):
+            session.files[path.replace(f"/{old}/", f"/{new}/")] = session.files[path]
+    assert [rival.id for rival in source._find_rivals("Acme!Tools.App")] == [other] * found
+
+
+def test_a_rival_has_the_versions_of_all_its_languages(session: FakeSession) -> None:
+    source = make_source(session)
+    found, latest, entries = source._find("Vendor.Beta.de")
+    old = [{**entries[0], "v": "0.5"}]
+    find = source._find
+    source._find = lambda name: (found, latest, old) if name == found else find(name)  # type: ignore[assignment]
+    beta = next(r for r in source._find_rivals("Vendor.App") if r.id == "Vendor.Beta")
+    assert set(beta.versions) == {"0.5", "1.10", "1.10.1", "1.9"}
+
+
+def test_an_old_portable_version_makes_an_msix_package_a_rival(session: FakeSession) -> None:
+    source = make_source(session)
+    # Its latest version has only an MSIX file, as Vendor.App.AppX, and the one before not
+    path = next(p for p in session.files if p.startswith("packages/Vendor.App.AppX/"))
+    kate = next(p for p in session.files if p.startswith("packages/Vendor.Kate.AppX/"))
+    listing = _decompress(session.files[path]) + _decompress(session.files[kate]).split(b"vD:\n")[1]
+    older = session.files["manifests/Vendor.Kate.AppX/5"].replace(b"Kate", b"App")
+    listing = listing.replace(
+        b"v: 5\n  rP: manifests/Vendor.Kate.AppX/5", b"v: 4\n  rP: manifests/a/4"
+    )
+    older = older.replace(b"PackageVersion: 5", b"PackageVersion: 4")
+    digest = hashlib.sha256(session.files["manifests/Vendor.Kate.AppX/5"]).hexdigest().encode()
+    listing = listing.replace(digest, hashlib.sha256(older).hexdigest().encode())
+    session.files["manifests/a/4"] = older
+    entries = source_client._read_yaml(listing)["vD"]
+    assert [entry["v"] for entry in entries] == ["5", "4"]
+    find = source._find
+    source._find = lambda name: (  # type: ignore[assignment]
+        (name, "5", entries) if name == "Vendor.App.AppX" else find(name)
+    )
+    ids = {rival.id for rival in source._find_rivals("Vendor.App")}
+    assert "Vendor.App.AppX" in ids
+    assert "Vendor.App.MSIX" not in ids
 
 
 def test_what_the_index_has_about_all_versions(session: FakeSession) -> None:
@@ -329,6 +394,15 @@ def test_files_have_a_size_limit(session: FakeSession, monkeypatch: pytest.Monke
         make_source(session).get_versions("Vendor.App")
 
 
+def test_an_unreadable_file_in_the_index_is_reported(session: FakeSession) -> None:
+    content = bytearray(session.files["source2.msix"])
+    # An unknown compression, in both places that have it
+    content[content.index(b"PK\x01\x02") + 10] = content[content.index(b"PK\x03\x04") + 8] = 99
+    session.files["source2.msix"] = bytes(content)
+    with pytest.raises(ValueError, match="index is not as expected: NotImplementedError"):
+        make_source(session).get_versions("Vendor.App")
+
+
 @pytest.mark.parametrize(
     ("content", "message"),
     [
@@ -360,7 +434,13 @@ def test_a_broken_manifest_is_reported(manifest: str, message: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "entries", ["vD: text", "vD: [{v: a}]", "other: x", "vD: [{v: [], rP: a, s256H: a}]"]
+    "entries",
+    [
+        *("vD: text", "vD: [{v: a}]", "other: x", "vD: [{v: [], rP: a, s256H: a}]"),
+        "vD: [{v: a, rP: a, s256H: a, aMiV: []}]",
+        'vD: [{v: "1\\e[2J", rP: a, s256H: a}]',
+        'vD: [{v: a, rP: a, s256H: a, aMaV: "1\\u202e"}]',
+    ],
 )
 def test_a_broken_list_of_versions_is_reported(entries: str) -> None:
     with pytest.raises(ValueError, match="not as expected"):

@@ -34,9 +34,9 @@ uses. It is built from the public repository [microsoft/winget-pkgs][pkgs].
 - **It names the latest version.** The repository does not: GitHub's API allows 60 requests
   an hour without an account, and versions must be compared by winget's own rules.
 - **Every file has a hash.** The index has the hash of each package's list of versions, the
-  list has the hash of each manifest, and the manifest has the hash of each installer. The
-  tool checks them all. The index itself is signed, but only Windows can check that. Here
-  the HTTPS connection to Microsoft protects it.
+  list has the hash of each manifest. The tool checks both. It shows the hash of an installer
+  from the manifest, but does not download the installer. The index itself is signed, but
+  only Windows can check that. Here the HTTPS connection to Microsoft protects it.
 - **Microsoft does not document its format.** A change would stop the tool with an error.
 
 ## License

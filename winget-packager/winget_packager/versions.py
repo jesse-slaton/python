@@ -325,11 +325,12 @@ def find_limits(
         ):
             # The previews of .NET 8 have become those of .NET 11, and Microsoft makes none of a
             # series after its first release. So what is newer than the last preview in the
-            # list, and is in the list itself, is newer than every preview.
-            theirs = _sort(text for r in inside for text in r.versions if own.allow(text))
+            # list, and is in the list itself, is newer than every preview. Only the numbers
+            # count, as in Limits.allow(): 8.0.0 is not newer than 8.0.0-rc.1.
+            theirs = _sort(_numbers(t) for r in inside for t in r.versions if own.allow(t))
             if not theirs:
                 return own
-            later = [text for text in versions if own.allow(text) and is_newer(text, theirs[-1])]
+            later = [t for t in versions if own.allow(t) and is_newer(_numbers(t), theirs[-1])]
             limits = Limits(_numbers(later[0]), own.below) if version in later else None
     names = tuple(sorted(rival.id for rival in inside))
     return limits or replace(own, exact=True, rivals=names)

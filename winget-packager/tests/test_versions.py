@@ -268,6 +268,11 @@ def test_a_channel_that_has_left_the_series() -> None:
     limits = find_limits(package_id, NET8[-1], NET8, [PREVIEW], own)
     assert limits == Limits("8.0.0.33031", "9")
     assert not any(map(limits.allow, PREVIEW.versions))
+    # A release with the numbers of a preview is not told apart by them
+    preview = Rival(PREVIEW.id, ("8.0.0-rc.1", "10.0.0"))
+    assert find_limits(package_id, "8.0.0", ["8.0.0"], [preview], own).exact
+    limits = find_limits(package_id, "8.0.1", ["8.0.0", "8.0.1"], [preview], own)
+    assert (limits.lowest, limits.exact) == ("8.0.1", False)
     # In .NET 11 they are not
     own, name = Limits("11", "12"), "Microsoft.DotNet.Runtime.11"
     limits = find_limits(name, "11.0.1", ["11.0.1"], [PREVIEW], own)

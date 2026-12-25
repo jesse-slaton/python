@@ -27,10 +27,8 @@ from .manifest import MSIX_TYPES, Package, parse_package
 from .versions import (
     Rival,
     bare_code,
-    bare_name,
     have_same_name,
     names_of,
-    numbers_in_id,
     short_name,
     without_language,
 )
@@ -49,7 +47,7 @@ def _reads(what: str) -> Iterator[None]:
     try:
         yield
     except (
-        *(AttributeError, LookupError, RecursionError, TypeError, struct.error, zlib.error),
+        *(AttributeError, LookupError, RuntimeError, TypeError, struct.error, zlib.error),
         *(zipfile.BadZipFile, sqlite3.Error, yaml.YAMLError),
     ) as e:
         raise ValueError(f"{what} is not as expected: {type(e).__name__}: {e}") from e
@@ -97,10 +95,15 @@ def _decompress(data: bytes) -> bytes:
     return output
 
 
+# A version in winget's list, and the lowest and highest one that Windows shows when it differs
+_VERSION_FIELDS = ("v", "aMiV", "aMaV")
+
+
 def _shown(entries: list[Mapping[str, str]]) -> tuple[str, ...]:
     """Return all versions in a list, also as Windows shows them when that is different."""
-    names = ("v", "aMiV", "aMaV")
-    return tuple(dict.fromkeys(entry[name] for entry in entries for name in names if name in entry))
+    return tuple(
+        dict.fromkeys(entry[name] for entry in entries for name in _VERSION_FIELDS if name in entry)
+    )
 
 
 class WingetSource:
@@ -164,9 +167,11 @@ class WingetSource:
         found, latest, sha256 = row
         path = f"packages/{found}/{sha256[:8]}/versionData.mszyml"
         entries = _read_yaml(_decompress(self._get(path, sha256)))["vD"]
-        # Only so that a missing or strange field is noticed here
+        # A missing or strange field is noticed here, and control characters never reach a screen
         for entry in entries:
-            if not all(isinstance(entry[name], str) for name in ("v", "rP", "s256H")):
+            fields = [entry[name] for name in ("v", "rP", "s256H")]
+            fields += [entry[name] for name in _VERSION_FIELDS if name in entry]
+            if not all(isinstance(text, str) and text.isprintable() for text in fields):
                 raise ValueError(f"The list of versions of {found} is not as expected")
         return found, latest, entries
 
@@ -232,14 +237,14 @@ class WingetSource:
         """
         with closing(sqlite3.connect(":memory:")) as index:
             index.deserialize(self._index)
-            # Other series often have a part of the version in their names. This finds too many.
-            index.create_function("bare", 1, short_name if numbers_in_id(package_id) else bare_name)
+            # Names can have a part of the version. This finds too many; names_of() decides.
+            index.create_function("short", 1, short_name)
             rows = index.execute(
                 """
                 WITH me AS (SELECT rowid FROM packages WHERE id = ?),
                 same_name AS (
-                    SELECT DISTINCT package FROM norm_names2 WHERE bare(norm_name) IN
-                        (SELECT bare(norm_name) FROM norm_names2 WHERE package IN me)
+                    SELECT DISTINCT package FROM norm_names2 WHERE short(norm_name) IN
+                        (SELECT short(norm_name) FROM norm_names2 WHERE package IN me)
                 ),
                 same_origin AS (
                     SELECT package FROM norm_publishers2 WHERE norm_publisher IN
@@ -248,9 +253,8 @@ class WingetSource:
                         (SELECT lower(trim(productcode, '{}')) FROM productcodes2 WHERE package IN me)
                     UNION SELECT package FROM upgradecodes2 WHERE lower(trim(upgradecode, '{}')) IN
                         (SELECT lower(trim(upgradecode, '{}')) FROM upgradecodes2 WHERE package IN me)
-                    UNION SELECT rowid FROM packages WHERE id LIKE
-                        (SELECT replace(substr(id, 1, instr(id, '.')), '_', '!_') || '%'
-                            FROM packages WHERE rowid IN me) ESCAPE '!'
+                    UNION SELECT rowid FROM packages WHERE lower(substr(id, 1, instr(id, '.'))) IN
+                        (SELECT lower(substr(id, 1, instr(id, '.'))) FROM packages WHERE rowid IN me)
                 )
                 SELECT id FROM packages
                 WHERE rowid IN same_name AND rowid IN same_origin ORDER BY length(id) DESC, id
@@ -277,7 +281,7 @@ class WingetSource:
             known = rivals.pop(product, Rival(name, ()))
             rivals[product] = Rival(
                 name,
-                versions,
+                tuple(dict.fromkeys((*known.versions, *versions))),
                 (*known.shared_codes, *sorted(mine & theirs)),
                 lists_codes=known.lists_codes and bool(theirs),
             )
@@ -287,9 +291,12 @@ class WingetSource:
         """Tell whether a package has only MSIX files, which Windows does not list as programs.
 
         The index does not say it. The ID can, but some such packages have a portable program
-        too, which winget itself puts in the list.
+        too, which winget itself puts in the list. An old version can be the one that has it.
         """
         if not package_id.lower().endswith((".msix", ".appx")):
             return False
-        package = self._read_package(package_id)
-        return all(installer.type in MSIX_TYPES for installer in package.installers)
+        return all(
+            installer.type in MSIX_TYPES
+            for version in self.get_versions(package_id)
+            for installer in self._read_package(package_id, version).installers
+        )
