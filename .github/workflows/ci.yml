@@ -95,7 +95,7 @@ jobs:
         run: nox -s typecheck
 
   test-leg:
-    name: Test leg (update-catalog-fetcher, py${{ matrix.python-version }})
+    name: Test leg (py${{ matrix.python-version }})
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -119,8 +119,9 @@ jobs:
       - name: Install nox
         run: python -m pip install --disable-pip-version-check --require-hashes -r .github/ci-requirements/nox.lock
 
-      # Both suites (update-catalog-fetcher and repo-level tests/). pytest exits
-      # 5 when it collects no tests, which fails the step on purpose.
+      # Every suite: one for each folder with a pyproject.toml, and the repo-level
+      # tests/. pytest exits 5 when it collects no tests, which fails the step
+      # on purpose.
       - name: Pytest
         env:
           PYTHON_VERSION: ${{ matrix.python-version }}

@@ -7,11 +7,12 @@ part of it, with the settings in `pyproject.toml`; reviewers look at the rest.
 
 - Every public function has a test.
 - Aim for more than 80% coverage in every module and more than 90% in critical ones.
-- `update-catalog-fetcher` has an enforced floor (`fail_under` in its `pyproject.toml`):
+- A project with `fail_under` in its `pyproject.toml` has an enforced floor:
   CI fails when coverage drops below it. Raise it as coverage grows.
-- CI also uploads that report to [Codecov](https://codecov.io/gh/jesse-slaton/python),
-  for information only: no `codecov/*` check is required. It signs in with the
-  workflow's own identity, so no token is stored.
+- CI also uploads the report of `update-catalog-fetcher` to
+  [Codecov](https://codecov.io/gh/jesse-slaton/python), for information only: no
+  `codecov/*` check is required. It signs in with the workflow's own identity, so no
+  token is stored.
 
 ## Type hints
 
