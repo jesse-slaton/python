@@ -28,6 +28,10 @@ nav = [
       { "Command line" = "reference/cli/update-catalog-fetcher.md" },
       { "API" = "reference/update-catalog-fetcher.md" },
     ] },
+    { "Microsoft 365 Apps Packager" = [
+      { "Command line" = "reference/cli/m365-apps-packager.md" },
+      { "API" = "reference/m365-apps-packager.md" },
+    ] },
     { "Shared Tanium code" = "reference/tanium-common.md" },
     { "Repository scripts" = "reference/scripts.md" },
   ] },
@@ -41,7 +45,13 @@ extra_javascript = ["https://unpkg.com/mermaid@12.4.1/dist/mermaid.min.js"]
 
 # API reference: read the source, never import it.
 [project.plugins.mkdocstrings.handlers.python]
-paths = ["packagemanager-tui", "update-catalog-fetcher", "tanium-common", "scripts"]
+paths = [
+  "packagemanager-tui",
+  "update-catalog-fetcher",
+  "m365-apps-packager",
+  "tanium-common",
+  "scripts",
+]
 
 [project.plugins.mkdocstrings.handlers.python.options]
 allow_inspection = false
