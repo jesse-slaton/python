@@ -271,7 +271,7 @@ def test_dependencies_and_windows_versions() -> None:
         ({"InstallerType": "exe"}, "no silent mode"),
         ({"InstallModes": ["interactive"]}, "no silent mode"),
         ({"AppsAndFeaturesEntries": [{"InstallerType": "msix"}]}, "it adds MSIX packages"),
-        ({"PackageVersion": "Unknown"}, "its version is unknown"),
+        ({"PackageVersion": "Unknown", "InstallerType": "nullsoft"}, "its version is unknown"),
         ({"InstallLocationRequired": "true"}, "needs an installation folder"),
     ],
 )
@@ -286,6 +286,9 @@ def test_an_unknown_version_can_be_given_by_the_installer() -> None:
     entries = [{"DisplayVersion": "2.0"}]
     installer = parse_one(PackageVersion="Unknown", AppsAndFeaturesEntries=entries)
     assert (installer.problem, installer.display_version) == ("", "2.0")
+    # The file says it, and the tool reads that later
+    for kind in ("msi", "wix", "msix", "appx"):
+        assert not parse_one(PackageVersion="Unknown", InstallerType=kind).problem
 
 
 def test_an_installer_in_a_zip() -> None:

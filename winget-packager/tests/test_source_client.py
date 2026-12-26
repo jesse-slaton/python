@@ -15,6 +15,7 @@ import pytest
 import requests
 
 from winget_packager import source_client
+from winget_packager.manifest import Package
 from winget_packager.source_client import WingetSource, _decompress
 
 MANIFEST = f"""
@@ -288,6 +289,24 @@ def test_a_rival_has_the_versions_of_all_its_languages(session: FakeSession) -> 
     source._find = lambda name: (found, latest, old) if name == found else find(name)  # type: ignore[assignment]
     beta = next(r for r in source._find_rivals("Vendor.App") if r.id == "Vendor.Beta")
     assert set(beta.versions) == {"0.5", "1.10", "1.10.1", "1.9"}
+
+
+def test_a_manifest_that_is_not_as_expected_makes_a_rival(
+    session: FakeSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It is of another package, so it must not stop this one, but it says nothing either."""
+    source = make_source(session)
+    assert "Vendor.App.AppX" not in {rival.id for rival in source.get_package("Vendor.App").rivals}
+    parse = source_client.parse_package
+
+    def parse_package(manifest: dict[str, Any]) -> Package:
+        if manifest["PackageIdentifier"] == "Vendor.App.AppX":
+            manifest = {**manifest, "Agreements": [{"Agreement": "a\x07b"}]}
+        return parse(manifest)
+
+    monkeypatch.setattr(source_client, "parse_package", parse_package)
+    source = make_source(session)
+    assert "Vendor.App.AppX" in {rival.id for rival in source.get_package("Vendor.App").rivals}
 
 
 def test_an_old_portable_version_makes_an_msix_package_a_rival(session: FakeSession) -> None:

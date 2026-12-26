@@ -241,7 +241,9 @@ def _find_problem(fields: dict[str, Any], kind: str, silent: str) -> str:
             kind not in MSIX_TYPES and bool(installed) and installed <= set(MSIX_TYPES)
         ),
         "its version is unknown, so no rule can detect it": (
-            str(fields["PackageVersion"]).lower() == "unknown"
+            # The files of these say their version themselves
+            kind not in (*MSI_TYPES, *MSIX_TYPES)
+            and str(fields["PackageVersion"]).lower() == "unknown"
             and not any(e.get("DisplayVersion") for e in fields.get("AppsAndFeaturesEntries") or [])
         ),
         "it needs an installation folder": _is_true(fields.get("InstallLocationRequired")),
