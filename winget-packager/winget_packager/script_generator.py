@@ -432,7 +432,7 @@ function Get-RemoveCommand {
 function Get-EntryText {
     param($Entry)
 
-    $Values = foreach ($Name in 'Path', 'Name', 'Version', 'Publisher', 'IsMsi', 'IsBurn', 'Command', 'QuietCommand') {
+    $Values = foreach ($Name in 'Path', 'Kind', 'Name', 'Version', 'Publisher', 'IsMsi', 'IsBurn', 'Command', 'QuietCommand') {
         $Entry.$Name
     }
     return $Values -join '|'
@@ -503,7 +503,9 @@ function Remove-Installed {
     # The removal of one entry can bring back another, and an uninstaller can move its entry,
     # also to the other part of the list or over another entry
     $Left = @($Installed | Where-Object { -not (Test-Gone $Software $_) })
-    $Left += @(& $Find | Where-Object { $_.Path -notin $Installed.Path -and (Get-EntryText $_) -notin $Others } |
+    # The app for all users and that of one user can have the same full name
+    $Places = @($Installed | ForEach-Object { "$($_.Path)|$($_.Kind)" })
+    $Left += @(& $Find | Where-Object { "$($_.Path)|$($_.Kind)" -notin $Places -and (Get-EntryText $_) -notin $Others } |
             Sort-Object -Property Path -Unique)
     if ($Left) { throw "It is in Windows' list again: $(Format-Entry $Left)" }
 }
@@ -593,10 +595,16 @@ function Install-Software {
         if ($Similar -and -not $Installed) {
             throw "The older version must be removed first, and it is not certain that this is one: $(Format-Similar $Software)"
         }
-        # A user can have an MSIX package in a newer version than this one, and keeps it
-        $Newer = @($Installed | Where-Object { $_.Kind -and (Compare-Version $_.Version $Software.Version) -ge 0 })
-        $Older = @($Installed | Where-Object { $_.Path -notin $Newer.Path })
-        Remove-Installed $Software $Older $Newer
+        # A user keeps a newer MSIX package than this one. For the whole computer, no copy of a
+        # user is removed here: the one from a bundle has the version of the app and not that of
+        # the bundle, so nothing tells whether it is older
+        $Older, $Kept = @(), @()
+        foreach ($Entry in $Installed) {
+            if ($UserScope) { $IsKept = $Entry.Kind -and (Compare-Version $Entry.Version $Software.Version) -ge 0 }
+            else { $IsKept = $Entry.Kind -eq 'for some users' }
+            if ($IsKept) { $Kept += $Entry } else { $Older += $Entry }
+        }
+        Remove-Installed $Software $Older $Kept
         # Nothing is left to upgrade
         $Installed = @()
         # That can take a while, so check the file again right before it runs
