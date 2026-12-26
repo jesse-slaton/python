@@ -17,9 +17,11 @@ from tanium_common.powershell import save_script
 from winget_packager.manifest import Installer, Package
 from winget_packager.script_generator import (
     Software,
+    describe_limits,
     generate_install_script,
     generate_remove_script,
 )
+from winget_packager.versions import Limits, Rival
 
 PWSH = shutil.which("pwsh")
 # CI must run these, so there a missing PowerShell is a failure, not a skip.
@@ -66,7 +68,7 @@ function Test-Path {
     if (-not $Path) { return Microsoft.PowerShell.Management\Test-Path @args }
     if ($Path -eq $env:MISSING) { return [bool](Get-State | Where-Object { $_.Root -eq $Path }) }
     if ($Path -like '*\Uninstall') { return $true }
-    [bool](Get-State | Where-Object { "$($_.Root)\$($_.Key)" -eq $Path -and $_.Broken -ne 'deleted' }) }
+    [bool](Get-State | Where-Object { "$($_.Root)\$($_.Key)" -eq $Path -and $_.Broken -notin 'deleted', 'gone' }) }
 function Get-Item { param($LiteralPath)
     if ($LiteralPath -eq $env:MISSING -and -not (Test-Path $LiteralPath)) { throw 'Cannot find path' }
     if ($LiteralPath -eq $env:UNREADABLE) { throw 'Requested registry access is not allowed.' }
@@ -599,14 +601,261 @@ def test_another_publishers_software_is_never_touched(computer: Computer) -> Non
     )
 
 
+JAVA = make_package("Runtime 21", "Vendor.Runtime.21.JDK", "21.0.9.10")
+
+
+@needs_powershell
+def test_another_series_is_another_product(computer: Computer) -> None:
+    software = make_software(
+        "msi",
+        package=JAVA,
+        version="21.0.9.10",
+        display_name="Runtime 21.0.9+10 (x64)",
+        upgrade_codes=(UP,),
+    )
+    others = [
+        entry(version, DisplayName=f"Runtime {name} (x64)", Key=name, UpgradeCode=UP)
+        for version, name in (("17.0.1", "17.0.1+12"), ("25.0.1", "25.0.1+8"))
+    ]
+    computer.set(*others)
+    missing = "Runtime 21 from version 21 to before 22 is not installed"
+    computer.succeeds(missing, remove(software))
+    computer.fails(f"{missing}. Not certain: nothing", install(software, update=True))
+    old = entry("21.0.8.9", DisplayName="Runtime 21.0.8+9 (x64)", Key=CODE, WindowsInstaller=1)
+    new = entry("21.0.9.10", DisplayName="Runtime 21.0.9+10 (x64)", Key=CODE, WindowsInstaller=1)
+    computer.succeeds("Installed: Runtime 21.0.9+10 (x64)", install(software), [*others, new])
+    computer.set(*others, old)
+    computer.succeeds("Runtime 21 is removed", remove(software), others)
+    assert computer.work[1:] == [f"msiexec.exe | /x {CODE} /quiet /norestart"]
+
+
+GIMP = replace(
+    make_package("App", version="3.2.6"),
+    versions=("3.0", "3.2.6"),
+    rivals=(Rival("Vendor.App.2", ("2.10.24", "2.10.38")),),
+)
+
+
+@needs_powershell
+@pytest.mark.parametrize("behavior", ["install", "uninstallPrevious"])
+def test_a_version_of_another_package_is_left_alone(computer: Computer, behavior: str) -> None:
+    """GIMP 2 and GIMP 3 have the same name, publisher and kind of key."""
+    values = {"QuietUninstallString": f'"{computer.uninstaller}"'}
+    two = entry("2.10.38", Key="two", **values)
+    three = entry("3.0", Key="three", **values)
+    new = entry("3.2.6", Key="three", **values)
+    software = make_software("inno", package=GIMP, version="3.2.6", upgrade_behavior=behavior)
+    computer.set(two)
+    computer.succeeds("App from version 3 is not installed: nothing to do", remove(software))
+    computer.fails("App from version 3 is not installed", install(software, update=True))
+    computer.succeeds("Installed: App 3.2.6", install(software), [two, new])
+    assert len(computer.calls) == 1
+    computer.set(two, three)
+    steps = [[two]] * (behavior == "uninstallPrevious")
+    computer.succeeds("Installed: App 3.2.6", install(software, update=True), *steps, [two, new])
+    computer.succeeds("App is removed", remove(software), [two])
+    assert computer.uninstaller in computer.calls[-1]
+
+
+@needs_powershell
+def test_the_older_package_leaves_the_newer_alone(computer: Computer) -> None:
+    package = replace(
+        make_package("App", version="2.10.38"),
+        versions=("2.10.38",),
+        rivals=(Rival("Vendor.App.3", ("3.0", "3.2.6")),),
+    )
+    software = make_software("inno", package=package, version="2.10.38")
+    computer.set(entry("3.2.6"))
+    # Newer, but not a newer version of this one
+    computer.succeeds("Installed: App 2.10", install(software), [entry("2.10.38", Key="two")])
+    computer.set(entry("3.2.6"), entry("3"))
+    computer.succeeds("App before version 3 is not installed", remove(software))
+    # Nothing shows which one this is
+    for version in (None, "latest", "2,6,0,0", "2 Update 6", "2-6", "2_6", "2 (3), 6"):
+        computer.set(entry(DisplayVersion=version))
+        computer.fails("Nothing is removed, because it is not certain", remove(software))
+    for version in ("2.9 (456)", "2.0-rc.4", "2.0 beta 5"):
+        computer.set(entry(version, UninstallString=computer.uninstaller))
+        computer.succeeds("App is removed", remove(software), [])
+
+
+@needs_powershell
+def test_nothing_is_installed_over_an_unclear_version(computer: Computer) -> None:
+    """It can be GIMP 2 or GIMP 3, and the installer would replace either of them."""
+    software = make_software("inno", package=GIMP, version="3.2.6")
+    for version in (None, "2 Update 6"):
+        computer.set(entry(DisplayVersion=version))
+        result = computer.run(install(software), [entry("3.2.6")])
+        assert result.returncode == 1
+        text = result.stderr.replace("\n", " ")
+        assert "Nothing is installed, because it is not certain what this is: App" in text
+        # winget has no other package here that has the same versions
+        assert "do not tell" not in text
+    assert computer.calls == []
+    other = entry(DisplayVersion=None, Publisher="Other", Key="other")
+    computer.set(other)
+    computer.succeeds("left alone: App", install(software), [other, entry("3.2.6")])
+
+
+CHANNEL = replace(
+    make_package(), versions=("1.9", "1.10"), rivals=(Rival("Vendor.App.Beta", ("1.8", "1.11")),)
+)
+TELL = "Their names and versions do not tell Vendor.App from Vendor.App.Beta"
+
+
+@needs_powershell
+def test_packages_that_nothing_tells_apart_are_refused(computer: Computer) -> None:
+    known = entry("1.9", UninstallString=computer.uninstaller)
+    computer.set(known)
+    software = make_software("inno", package=CHANNEL, product_codes=("App_is1",))
+    what = "App 1.9 by 'Vendor, Inc.', key App_is1. " + TELL
+    computer.fails("Nothing is removed, because it is not certain that this", remove(software))
+    computer.fails(what, remove(software))
+    computer.fails(f"App is not installed. Not certain: {what}", install(software, update=True))
+    computer.fails(
+        f"Nothing is installed, because it is not certain what this is: {what}", install(software)
+    )
+    previous = make_software("inno", package=CHANNEL, upgrade_behavior="uninstallPrevious")
+    computer.fails("Nothing is installed", install(previous))
+    # Neither is a newer one certain to be this package
+    computer.set(entry("1.11"))
+    computer.fails("Nothing is installed", install(software))
+    assert computer.calls == []
+    # What appears during the installation is this package
+    computer.set(SIMILAR)
+    computer.succeeds("Installed: App 1.10", install(software), [SIMILAR, entry()])
+    computer.set()
+    message = "App 1.10 is not installed. Found: App 1.9"
+    computer.fails(message, install(software), [entry("1.9")])
+
+
+@needs_powershell
+def test_a_rival_that_comes_meanwhile_stops_the_installation(computer: Computer) -> None:
+    """While the file is unpacked, or right before the removal of an older version."""
+    package = replace(CHANNEL, known_codes=(CODE.lower(),))
+    software = make_software("inno", package=package, upgrade_behavior="uninstallPrevious")
+    old = entry("1.9", Key=CODE, WindowsInstaller=1)
+    rival = entry("1.9", UninstallString=computer.uninstaller)
+    script = install(software, update=True)
+    message = "Nothing is installed, because it is not certain what this is: App 1.9"
+    for line in ("    $Installed = @(Get-Installed $Software)\n", "        Remove-Installed $Soft"):
+        assert script.count(line) == 1
+        changed = script.replace(line, f"        Set-NextState\n{line}")
+        for left in ([rival], [old, rival]):
+            computer.set(old)
+            result = computer.run(changed, left, [rival])
+            assert result.returncode == 1
+            assert message in result.stderr.replace("\n", " ")
+            assert "INSTALL operation" not in result.stderr
+    assert set(computer.work) <= {GUID_CALL}
+
+
+@needs_powershell
+def test_an_unreadable_entry_can_be_a_rival(computer: Computer) -> None:
+    secret = entry(DisplayName="?", Key="secret", Broken="denied")
+    software = make_software("inno", package=CHANNEL, product_codes=(CODE,))
+    for installed in ([secret], [secret, entry("1.9", Key=CODE)]):
+        computer.set(*installed)
+        message = "one of these entries can be Vendor.App.Beta, and they cannot be read: HKLM"
+        computer.fails(message, install(software))
+    assert computer.calls == []
+
+
+@needs_powershell
+def test_a_new_version_that_is_not_certain_is_not_missing(computer: Computer) -> None:
+    """The installer has done its work, and still reports a failure."""
+    package = replace(CHANNEL, known_codes=(CODE.lower(),))
+    software = make_software("inno", package=package, upgrade_behavior="uninstallPrevious")
+    computer.set(entry("1.9", Key=CODE, WindowsInstaller=1))
+    result = computer.run(install(software), [], [entry()], codes="0,5")
+    assert "failed with exit code 5" in result.stderr
+    assert "already been removed" not in result.stderr
+
+
+@needs_powershell
+@pytest.mark.parametrize("change", [{"Publisher": None}, {"DisplayName": "Rest of App"}])
+def test_an_entry_that_a_failed_removal_changes_is_not_missing(
+    computer: Computer, change: dict[str, Any]
+) -> None:
+    old = entry("1.9", UninstallString=computer.uninstaller)
+    script = install(make_software("inno", upgrade_behavior="uninstallPrevious"), update=True)
+    computer.set(old)
+    result = computer.run(script, [{**old, **change}], codes="7")
+    assert "failed with exit code 7" in result.stderr
+    assert "already been removed" not in result.stderr
+
+
+@needs_powershell
+def test_an_operator_can_say_that_there_are_no_rivals(computer: Computer) -> None:
+    """The README of such a package tells how, for computers that have none of them."""
+    computer.set(entry("1.9", UninstallString=computer.uninstaller))
+    script = remove(make_software("inno", package=CHANNEL))
+    assert script.count("    Rivals = @('Vendor.App.Beta')\n") == 1
+    changed = script.replace("Rivals = @('Vendor.App.Beta')", "Rivals = @()")
+    computer.succeeds("App is removed", changed, [])
+    # The publisher still counts
+    computer.set(SIMILAR)
+    computer.fails("not certain", changed)
+
+
 # What an uninstaller can do to its entry before it fails, and after which the scripts would
 # no longer say that the entry is of this software
 CHANGES: list[dict[str, Any]] = [
+    {"DisplayVersion": "2.0"},
+    {"DisplayVersion": None},
     {"Publisher": None},
     {"DisplayName": "App (removal failed)"},
     {"SystemComponent": 1},
     {"EstimatedSize": 1, "Resume": 3},
 ]
+
+
+@needs_powershell
+def test_the_code_of_this_version_is_enough(computer: Computer) -> None:
+    other = CODE.replace("1}", "2}")
+    beta = entry("1.10", Key=other, WindowsInstaller=1)
+    this = entry("1.10", Key=CODE, WindowsInstaller=1)
+    computer.set(beta, this)
+    software = make_software(package=CHANNEL, product_codes=(CODE, "App_is1"))
+    computer.succeeds("nothing to do", install(software))
+    computer.succeeds(
+        f"left alone: App 1.10 by 'Vendor, Inc.', key {other}", remove(software), [beta]
+    )
+    assert computer.calls == [GUID_CALL]
+    # Unless the other package has the same code
+    rival = replace(CHANNEL.rivals[0], shared_codes=(CODE.lower(),))
+    computer.set(this)
+    shared = make_software(package=replace(CHANNEL, rivals=(rival,)), product_codes=(CODE,))
+    computer.fails(TELL, remove(shared))
+    # A code without the name is not enough either
+    computer.set(entry("1.10", DisplayName="App Tools", Key=CODE))
+    computer.fails("not certain that this is App by Vendor: App Tools 1.10", remove(software))
+    assert len(computer.calls) == 1
+
+
+@needs_powershell
+def test_an_older_version_that_winget_knows_is_updated(computer: Computer) -> None:
+    """The index has the product codes of all versions, and an MSI file has a new one in each."""
+    older, unknown, shared = (CODE.replace("1}", f"{digit}}}") for digit in "234")
+    rival = replace(CHANNEL.rivals[0], shared_codes=(shared,))
+    package = replace(
+        CHANNEL, rivals=(rival,), known_codes=(older.lower(), shared.lower(), "app_is1")
+    )
+    software = make_software(package=package, product_codes=(CODE,))
+    assert set(software.exact_codes) == {CODE, older.lower()}
+    old, new = (
+        entry(version, Key=key, WindowsInstaller=1)
+        for version, key in (("1.9", older), ("1.10", CODE))
+    )
+    computer.set(old)
+    computer.succeeds("Installed: App 1.10", install(software, update=True), [new])
+    computer.set(old)
+    computer.succeeds("App is removed", remove(software), [])
+    for key in (unknown, shared, "app_is1"):
+        computer.set(entry("1.9", Key=key, WindowsInstaller=1))
+        computer.fails(TELL, install(software, update=True))
+        computer.fails(TELL, remove(software))
+    assert len(computer.work) == 2
 
 
 @needs_powershell
@@ -833,8 +1082,9 @@ def test_remove_checks_that_the_software_is_gone(computer: Computer) -> None:
 @needs_powershell
 @pytest.mark.parametrize("change", CHANGES)
 def test_a_changed_entry_is_not_gone(computer: Computer, change: dict[str, Any]) -> None:
-    installed = entry("1.9", UninstallString=computer.uninstaller)
-    software = make_software("inno")
+    # Only 3.x belongs to this package
+    installed = entry("3.0", UninstallString=computer.uninstaller)
+    software = make_software("inno", package=GIMP, version="3.2.6")
     computer.set(installed)
     changed = [{**installed, **change}]
     computer.fails("failed with exit code 7", remove(software), changed, codes="7")
@@ -1002,11 +1252,12 @@ def test_an_entry_that_cannot_be_read_is_reported(computer: Computer) -> None:
         # Its own place is not empty when something unreadable is there
         computer.set(app)
         computer.fails("App is still installed", script, [{**app, "Broken": problem}])
-    # Windows has deleted it just now
-    computer.set(app)
-    result = computer.run(script, [{**app, "Broken": "deleted"}])
-    assert result.returncode == 0, result.stderr
-    assert "cannot be read" not in result.stdout
+    # Windows has deleted it just now: before the script gets to it, or while it reads the values
+    for moment in ("deleted", "gone"):
+        computer.set(app)
+        result = computer.run(script, [{**app, "Broken": moment}])
+        assert result.returncode == 0, result.stderr
+        assert "cannot be read" not in result.stdout
 
 
 @needs_powershell
@@ -1022,6 +1273,14 @@ def test_what_was_there_before_does_not_stop_a_removal(computer: Computer) -> No
     computer.set(entry(root=USER, UninstallString=computer.uninstaller))
     script = remove(make_software("inno"), user=True)
     computer.succeeds("App is removed", script, [entry(root=MACHINE)])
+
+
+@needs_powershell
+def test_an_entry_that_moves_and_loses_its_version_is_not_gone(computer: Computer) -> None:
+    old = entry("3.0", UninstallString=computer.uninstaller)
+    computer.set(old)
+    script = remove(make_software("inno", package=GIMP, version="3.2.6"))
+    computer.fails("list again", script, [{**old, "Key": "x", "DisplayVersion": None}])
 
 
 @needs_powershell
@@ -1046,9 +1305,11 @@ def test_an_entry_that_loses_its_name_in_a_failure_is_not_gone(computer: Compute
 def test_a_new_version_waits_for_the_end_of_the_old_one(
     computer: Computer, change: dict[str, Any]
 ) -> None:
-    old = entry("1.9", UninstallString=computer.uninstaller)
-    new = entry()
-    software = make_software("inno", upgrade_behavior="uninstallPrevious")
+    old = entry("3.0", UninstallString=computer.uninstaller)
+    new = entry("3.2.6")
+    software = make_software(
+        "inno", package=GIMP, version="3.2.6", upgrade_behavior="uninstallPrevious"
+    )
     computer.set(old)
     changed = [{**old, **change}]
     script = install(software, update=True)
@@ -1059,7 +1320,7 @@ def test_a_new_version_waits_for_the_end_of_the_old_one(
     # The new installer runs only after the entry has gone
     computer.set(old)
     results: tuple[list[dict[str, Any]], ...] = (changed, changed, [], [new])
-    computer.succeeds("Installed: App 1.10", script, *results, AFTER_SLEEP="1")
+    computer.succeeds("Installed: App 3.2.6", script, *results, AFTER_SLEEP="1")
     last = computer.calls[-4:]
     assert [call.startswith("sleep") for call in last] == [False, True, True, False]
 
@@ -1150,6 +1411,45 @@ def test_hostile_text_is_only_text(computer: Computer, quote: str) -> None:
     computer.succeeds("is removed", remove(software), [])
     assert not list(computer.root.rglob("hacked"))
     assert computer.calls[0] == f"{computer.setup} | {evil}"
+
+
+def test_a_code_is_the_same_without_its_braces() -> None:
+    rival = replace(CHANNEL.rivals[0], shared_codes=(CODE.strip("{}").lower(),))
+    package = replace(CHANNEL, rivals=(rival,))
+    assert make_software(package=package, product_codes=(CODE,)).exact_codes == ()
+
+
+def test_a_rival_without_any_codes_can_have_the_same_ones() -> None:
+    """Installers that are no MSI file keep their code, and winget may not say it of a rival."""
+    older = CODE.replace("1}", "2}")
+    rivals = (*CHANNEL.rivals, Rival("Vendor.App.Pro", ("1.8", "1.12"), lists_codes=False))
+    package = replace(CHANNEL, rivals=rivals, known_codes=(older,))
+    codes = {
+        kind: make_software(kind, package=package, product_codes=(CODE, "App_is1")).exact_codes
+        for kind in ("wix", "burn", "exe", "inno")
+    }
+    # A new version of an MSI file has a new code, so this one is of no other package
+    assert codes == {"wix": (CODE,), "burn": (CODE,), "exe": (), "inno": ()}
+    package = replace(package, rivals=CHANNEL.rivals)
+    assert set(make_software("exe", package=package, product_codes=(CODE,)).exact_codes) == {
+        *(CODE, older),
+    }
+
+
+def test_only_a_rival_makes_a_shared_code_useless() -> None:
+    same = Rival("Vendor.App.arm64", CHANNEL.versions, (CODE,))
+    package = replace(CHANNEL, rivals=(*CHANNEL.rivals, same))
+    software = make_software(package=package, product_codes=(CODE,))
+    assert (software.limits.rivals, software.exact_codes) == (("Vendor.App.Beta",), (CODE,))
+
+
+def test_limits_in_words() -> None:
+    words = [
+        describe_limits(Limits(*pair)) for pair in (("", ""), ("1", ""), ("", "2"), ("1", "2"))
+    ]
+    assert words == [
+        *("", " from version 1", " before version 2", " from version 1 to before 2"),
+    ]
 
 
 def test_where_windows_lists_the_software() -> None:
