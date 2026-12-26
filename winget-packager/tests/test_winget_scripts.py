@@ -1320,8 +1320,11 @@ def test_an_older_version_beside_the_new_one_is_known_too(computer: Computer) ->
 def record_two(computer: Computer, change: str = "") -> tuple[dict[str, Any], dict[str, Any]]:
     """Install a new version beside the old one, each with a program of its own."""
     old = recorded(computer, make_uncertain())
-    program = computer.add("Program Files/App/new.exe")
-    new = {**old, "Key": "App2_is1", "DisplayVersion": "1.10.5", "DisplayIcon": program}
+    new = {
+        **{**old, "Key": "App2_is1", "DisplayVersion": "1.10.5"},
+        "UninstallString": computer.add("Program Files/App/new.exe"),
+        "DisplayIcon": computer.add("Program Files/App/app.ico"),
+    }
     script = install(make_uncertain(version="1.10.5"), update=True)
     computer.succeeds("Recorded in", script, [old, new], CHANGE=change)
     return old, new
@@ -1330,13 +1333,12 @@ def record_two(computer: Computer, change: str = "") -> tuple[dict[str, Any], di
 @needs_powershell
 def test_an_older_version_whose_program_is_replaced_is_not_known(computer: Computer) -> None:
     """The new installer has done that here, but somebody else could have."""
-    old, new = record_two(computer, change=computer.uninstaller)
+    old, _ = record_two(computer, change=computer.uninstaller)
     [content] = record(computer)
     assert len(content["Entries"]) == 1
     result = computer.run(remove(make_uncertain(version="1.10.5")), [old])
     assert result.returncode == 0, result.stderr
     assert "not certain to be the same, so it is left alone: App 1.10 " in result.stdout
-    assert new["DisplayIcon"] not in result.stdout
     assert record(computer) == []
 
 
@@ -1354,8 +1356,16 @@ def test_a_program_that_changes_before_its_turn_is_not_run(computer: Computer) -
     _, new = record_two(computer)
     before = len(computer.work)
     script = remove(make_uncertain(version="1.10.5"))
-    computer.fails("so it is not removed: App 1.10.5", script, [new], CHANGE=new["DisplayIcon"])
+    computer.fails("so it is not removed: App 1.10.5", script, [new], CHANGE=new["UninstallString"])
     assert len(computer.work) == before + 1
+
+
+@needs_powershell
+def test_an_icon_that_goes_with_another_copy_does_not_matter(computer: Computer) -> None:
+    _, new = record_two(computer)
+    script = remove(make_uncertain(version="1.10.5"))
+    computer.succeeds("App is removed", script, [new], [], CHANGE=new["DisplayIcon"])
+    assert record(computer) == []
 
 
 @needs_powershell

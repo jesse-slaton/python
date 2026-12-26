@@ -209,8 +209,9 @@ update again and again.
   winget lists the same version for another package with this name, or when it lists no
   readable version of one. For the last two, the metadata has an update operation
   only when an older version can have a record, or a product code that only this package has.
-- **An older version beside the new one** stays in the record, and is removed with it, unless
-  the new one has replaced programs that both use.
+- **An older version beside the new one** stays in the record, and is removed with it. When the
+  new one has replaced programs that both use, the scripts do not know the older one any more.
+  Then they stop at the next update too, until somebody has removed it.
 - **A script with administrator rights** does not trust a record in `HKCU`, because any program
   of that user can write there.
 

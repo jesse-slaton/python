@@ -203,6 +203,14 @@ function Get-ProgramMark {
         Sort-Object -Unique
 }
 
+# The same for the programs that can remove the software. The removal of another copy can take an
+# icon with it that both use.
+function Get-UninstallerMark {
+    param($Entry)
+
+    @(Get-ProgramMark ([pscustomobject]@{ Command = $Entry.Command; QuietCommand = $Entry.QuietCommand; Icon = '' })) -join '|'
+}
+
 # What a record has of an entry: a hash of all this, and the entry's place
 function Get-RecordLine {
     param($Entry)
@@ -595,7 +603,11 @@ function Remove-Installed {
     }
     $Others = @($(if ($Software.Identity) { $Kept } else { & $Find }) | Where-Object { $_ } | ForEach-Object { Get-EntryText $_ })
     $Record, $Lines = (Get-Record $Software), @{}
-    foreach ($Entry in $Installed) { $Lines[$Entry.Path] = @(Get-LineOf $Record $Entry) }
+    $Marks = @{}
+    foreach ($Entry in $Installed) {
+        $Lines[$Entry.Path] = @(Get-LineOf $Record $Entry)
+        $Marks[$Entry.Path] = Get-UninstallerMark $Entry
+    }
     foreach ($Entry in $Installed) {
         $Gone = { Test-Gone $Software $Entry }
         # The removal of one entry can take others with it
@@ -614,9 +626,9 @@ function Remove-Installed {
         else {
             $Command = Get-RemoveCommand $Software $Entry
             # Removing the ones before it can take long, and meanwhile this one can have changed
-            # in its programs too, when only a record says what it is
-            $Now = Get-Installed $Software | Where-Object { $_.Path -eq $Entry.Path }
-            if ((Get-EntryText $Now) -cne (Get-EntryText $Entry)) {
+            # or its uninstaller, which would run with all rights
+            $Now = Get-Entry $Software.Types | Where-Object { $_.Path -eq $Entry.Path }
+            if ((Get-EntryText $Now) -cne (Get-EntryText $Entry) -or (Get-UninstallerMark $Entry) -cne $Marks[$Entry.Path]) {
                 throw "This has changed while the script ran, so it is not removed: $(Format-Entry $Entry)"
             }
             $Code = Invoke-Program $Command.Path $Command.Arguments
@@ -1032,7 +1044,7 @@ class Software:
         own = {bare_code(code) for code in self.installer.product_codes}
         return (
             not self.limits.exact
-            or self.has_records
+            or (any(map(self._can_record, self._older)) if self._older else self.can_record)
             or any(bare_code(code) not in own for code in self.exact_codes)
         )
 
@@ -1048,8 +1060,12 @@ class Software:
     @property
     def has_records(self) -> bool:
         """Whether there can be a record of this version or of an older one."""
-        older = (text for text in self.package.versions if is_newer(self.version, text))
-        return self.can_record or any(map(self._can_record, older))
+        return self.can_record or any(map(self._can_record, self._older))
+
+    @property
+    def _older(self) -> list[str]:
+        """The older versions that winget lists."""
+        return [text for text in self.package.versions if is_newer(self.version, text)]
 
     def _can_record(self, own: str) -> bool:
         rivals = [rival for rival in self.package.rivals if rival.id in self.limits.rivals]

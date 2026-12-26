@@ -803,7 +803,16 @@ def test_the_record_of_an_older_version_is_enough_for_an_update(tmp_path: Path) 
         assert not item.software.can_record
         assert item.software.has_records is item.software.is_older_recognized is is_enough
     write_package(tmp_path, item, MACHINE)
-    assert "The record is below" in read(tmp_path)["README.md"]
+    readme = read(tmp_path)["README.md"]
+    assert "The record is below" in readme
+    assert "**This version itself gets no record**" in readme
+    # The other way round: only this version has one, so nothing knows the older one
+    other = replace(package, versions=("1.9", "1.10"), rivals=(replace(BETA, versions=("1.9",)),))
+    item = make_item(tmp_path, kind="inno", package=other)
+    assert item.software.can_record
+    assert not item.software.is_older_recognized
+    write_package(tmp_path, item, MACHINE)
+    assert "gets no record" not in read(tmp_path)["README.md"]
     # The Store says nothing about the others
     package = replace(package, versions=("1.9",), rivals=(StoreSource.UNKNOWN,))
     assert not make_item(tmp_path, kind="inno", package=package).software.is_older_recognized

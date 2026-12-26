@@ -526,6 +526,23 @@ def _removed_versions(software: Software, user: bool) -> str:
 architecture is there, it fails and names that"""
 
 
+def _explain_record(software: Software) -> str:
+    """Explain what the record of the install script is good for."""
+    if not software.has_records:
+        return ""
+    text = """
+The record is below `SOFTWARE\\WingetPackager\\Installed` in the registry. It counts only as long
+as nothing changes the entry in Windows' list or the programs that it names, as an update that
+the software installs itself does. Another way to install the software makes no record. On a
+computer without a record that counts, the update fails each time that Tanium starts it, unless a
+product code shows that this is the software."""
+    if software.can_record:
+        return text
+    return f"""{text}
+**This version itself gets no record**, because another package can have the same one. After its
+installation the scripts refuse to update or remove it."""
+
+
 def generate_readme(item: Item, metadata: TaniumDeployMetadata, target: Target) -> str:
     """Generate the README of the package."""
     package, software, installer = item.package, item.software, item.software.installer
@@ -583,19 +600,11 @@ Only software{belongs} belongs to this package. Other versions with this name ar
 product, and the scripts and rules leave them alone."""
     if software.limits.exact:
         rivals = ", ".join(map(_code, software.limits.rivals))
-        record = ""
-        if software.has_records:
-            record = """
-The record is below `SOFTWARE\\WingetPackager\\Installed` in the registry. It counts only as long
-as nothing changes the entry in Windows' list or the programs that it names, as an update that
-the software installs itself does. Another way to install the software makes no record. On a
-computer without a record that counts, the update fails each time that Tanium starts it, unless a
-product code shows that this is the software."""
         certain += f"""
 
 **The scripts can refuse to work.** This can be mistaken for {rivals}.
 Neither the name nor the version in Windows' list tells their software from this one. So the
-scripts update and remove {_certain_copies(software)}.{record}
+scripts update and remove {_certain_copies(software)}.{_explain_record(software)}
 {_EXACT}"""
     if installer.type == "burn":
         certain += """
