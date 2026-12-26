@@ -183,9 +183,12 @@ function Get-ProgramFile {
         foreach ($Path in $Paths) {
             # A look at a network path would sign in there. One of Windows, such as msiexec.exe,
             # says nothing about the software
-            if ($Path -match '^[\\/]{2}' -or $Path.StartsWith($Windows, 'OrdinalIgnoreCase')) { continue }
+            if ($Path -match '^[\\/]{2}') { continue }
             try {
                 if (-not [IO.Path]::IsPathRooted($Path) -or ([IO.DriveInfo]$Path).DriveType -eq 'Network') { continue }
+                # Without parts such as ..
+                $Path = [IO.Path]::GetFullPath($Path)
+                if ($Path.StartsWith($Windows, 'OrdinalIgnoreCase')) { continue }
                 $File = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
             }
             catch { continue }
@@ -636,11 +639,12 @@ function Remove-Installed {
             if ((Get-EntryText $Now) -cne (Get-EntryText $Entry) -or (Get-UninstallerMark $Entry) -cne $Marks[$Entry.Path]) {
                 throw "This has changed while the script ran, so it is not removed: $(Format-Entry $Entry)"
             }
-            # A record says nothing about a program that is not on this computer
+            # A record covers only the programs that it has marks of. Those of Windows are safe
             $Windows = "$($env:SystemRoot.TrimEnd('\/'))$([IO.Path]::DirectorySeparatorChar)"
-            $IsChecked = $Command.Path -notmatch '[\\/]' -or $Command.Path.StartsWith($Windows, 'OrdinalIgnoreCase') -or
-                (Get-UninstallerMark ([pscustomobject]@{ Command = "`"$($Command.Path)`""; QuietCommand = '' }))
-            if (-not $IsChecked -and $Software.Rivals -and $Entry.Id -notin $Software.ExactCodes) {
+            $Mark = Get-UninstallerMark ([pscustomobject]@{ Command = "`"$($Command.Path)`""; QuietCommand = '' })
+            $IsCovered = $Command.Path -notmatch '[\\/]' -or ($Mark -and $Mark -in @(Get-ProgramMark $Entry)) -or
+                [IO.Path]::GetFullPath($Command.Path).StartsWith($Windows, 'OrdinalIgnoreCase')
+            if (-not $IsCovered -and $Software.Rivals -and $Entry.Id -notin $Software.ExactCodes) {
                 throw "It is not certain that this is the uninstaller of $($Entry.Name), key $($Entry.Id): $($Command.Path)"
             }
             $Code = Invoke-Program $Command.Path $Command.Arguments

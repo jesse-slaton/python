@@ -1381,6 +1381,23 @@ def test_a_record_is_not_enough_for_an_uninstaller_on_a_network(computer: Comput
     before = len(computer.work)
     computer.fails("not certain that this is the uninstaller of App", remove(make_uncertain()))
     assert len(computer.work) == before
+    # When it only seems to be of Windows, its marks are in the record
+    un, windows = computer.add("place/a.dll b/un.exe"), computer.root / "Windows"
+    windows.mkdir()
+    odd = {**app, "UninstallString": f'"{windows}/../place/a.dll b/un.exe"'}
+    script, env = remove(make_uncertain()), {"SystemRoot": str(windows)}
+    computer.set()
+    computer.succeeds("Recorded in", install(make_uncertain()), [odd], **env)
+    before = Path(un).read_bytes()
+    Path(un).write_text("changed", encoding="utf-8")
+    computer.fails(TELL, script, **env)
+    Path(un).write_bytes(before)
+    # And the record can have another program than the one that would run
+    computer.add("place/a.dll")
+    computer.set()
+    computer.succeeds("Recorded in", install(make_uncertain()), [{**app, "UninstallString": un}])
+    computer.fails("not certain that this is the uninstaller of App", script)
+    computer.set(app)
     # Without other packages nothing depends on the record
     computer.succeeds("App is removed", remove(make_software("inno")), [])
 
