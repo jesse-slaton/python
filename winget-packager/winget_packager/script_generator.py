@@ -27,7 +27,8 @@ $ProgressPreference = 'SilentlyContinue'
 # Otherwise -match and -like follow the language of the computer, and I is not i in Turkish
 [Threading.Thread]::CurrentThread.CurrentCulture = [Globalization.CultureInfo]::InvariantCulture
 
-# Tanium can start the 32-bit PowerShell, which has another view of the registry
+# Tanium can start the 32-bit PowerShell, which has another view of the registry and cannot
+# add MSIX packages for all users
 if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess) {
     $PowerShell = Join-Path $env:SystemRoot 'Sysnative\WindowsPowerShell\v1.0\powershell.exe'
     & $PowerShell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $PSCommandPath
@@ -172,7 +173,27 @@ function Get-Listed {
 function Get-Installed {
     param($Software)
 
-    Get-Listed $Software | Where-Object { $_.Certain }
+    if (-not $Software.Identity) { return Get-Listed $Software | Where-Object { $_.Certain } }
+    # Another publisher can use the same name. The full names end with the ID of the publisher
+    $Name, $Publisher = $Software.Identity -split '_'
+    if (-not $UserScope) {
+        Get-AppxProvisionedPackage -Online |
+            Where-Object { $_.DisplayName -eq $Name -and $_.PackageName -like "*_$Publisher" } | ForEach-Object {
+                [pscustomobject]@{
+                    Path = $_.PackageName; Name = $_.DisplayName; Version = "$($_.Version)"
+                    Kind = 'for all users'
+                }
+            }
+    }
+    # Users can have the app without it being there for all of them
+    $Users = @{}
+    if (-not $UserScope) { $Users.AllUsers = $true }
+    Get-AppxPackage -Name $Name @Users | Where-Object { $_.PackageFullName -like "*_$Publisher" } | ForEach-Object {
+        [pscustomobject]@{
+            Path = $_.PackageFullName; Name = $_.Name; Version = "$($_.Version)"
+            Kind = 'for some users'
+        }
+    }
 }
 
 # The same software, wherever the list for the computer has it
@@ -180,7 +201,7 @@ function Get-Everywhere {
     param($Software)
 
     $Everywhere = $Software.Clone()
-    if (-not $UserScope) {
+    if (-not $UserScope -and -not $Software.Identity) {
         $Everywhere.Types = @($Roots.Keys | Where-Object { $_ -ne 'Active User' })
     }
     return $Everywhere
@@ -199,7 +220,14 @@ function Get-Elsewhere {
 function Get-Similar {
     param($Software)
 
-    Get-Listed $Software | Where-Object { -not $_.Certain }
+    if (-not $Software.Identity) { Get-Listed $Software | Where-Object { -not $_.Certain } }
+}
+
+# The entries that cannot be read, if one of them can be the software. An MSIX package has none
+function Format-Unreadable {
+    param($Software)
+
+    if (-not $Software.Identity) { $Unreadable.Keys -join '; ' }
 }
 
 function Format-Similar {
@@ -217,7 +245,8 @@ function Format-Entry {
 
     $Texts = foreach ($Entry in $Entries) {
         $Version = $(if ($Entry.Version) { $Entry.Version } else { '(without a DisplayVersion)' })
-        "$($Entry.Name) $Version by '$($Entry.Publisher)', key $($Entry.Id)"
+        $Origin = $(if ($Entry.Kind) { $Entry.Kind } else { "by '$($Entry.Publisher)', key $($Entry.Id)" })
+        "$($Entry.Name) $Version $Origin"
     }
     if ($Texts) { $Texts -join '; ' } else { 'nothing' }
 }
@@ -250,6 +279,8 @@ function Test-UpToDate {
     param($Software, $Entries = @(Get-Installed $Software))
 
     foreach ($Entry in $Entries) {
+        # An app that only some users have does not make it one for all
+        if (-not $UserScope -and $Entry.Kind -eq 'for some users') { continue }
         # Without a version, nothing shows that it is this one
         if (-not $Entry.Version.Trim()) { continue }
         if ((Compare-Version $Entry.Version $Software.Version) -ge 0) { return $true }
@@ -412,39 +443,54 @@ function Get-EntryText {
 function Test-Gone {
     param($Software, $Entry)
 
+    if ($Software.Identity) {
+        # Without a bundle, the app for all users and that of one user have the same full name
+        return @(Get-Installed $Software | Where-Object { $_.Path -eq $Entry.Path -and $_.Kind -eq $Entry.Kind }).Count -eq 0
+    }
     if (-not (Test-Path -LiteralPath $Entry.Path)) { return $true }
     return @(Get-Entry $Software.Types | Where-Object { $_.Path -eq $Entry.Path -and -not $_.Name }).Count -gt 0
 }
 
+# Remove these entries of a program, and stop when anything of it is left except what was
+# there before, or in $Kept for an MSIX package, whose copies all belong to it
 function Remove-Installed {
-    param($Software, $Installed)
+    param($Software, $Installed, $Kept = @())
 
     $Everywhere = Get-Everywhere $Software
     $Codes = @(@($Installed.Id) -match '^\{[0-9A-Fa-f-]{36}\}$')
     # What can be left: also a product by its code, whatever its name and version are now
     $Find = {
+        if ($Software.Identity) { return Get-Installed $Software }
         Get-Listed $Everywhere | Where-Object { $_.HasOrigin -or $_.HasCode }
         Get-Entry $Everywhere.Types | Where-Object { $_.Name -and $_.Id -in $Codes }
     }
-    $Others = @(& $Find | ForEach-Object { Get-EntryText $_ })
+    $Others = $(if ($Software.Identity) { $Kept } else { & $Find }) | ForEach-Object { Get-EntryText $_ }
     foreach ($Entry in $Installed) {
         $Gone = { Test-Gone $Software $Entry }
         # The removal of one entry can take others with it
         if (& $Gone) { continue }
         Write-Host "Removing $(Format-Entry $Entry)"
-        $Tries = 60
-        $Command = Get-RemoveCommand $Software $Entry
-        # Removing the ones before it can take long, and meanwhile this one can have changed
-        $Now = Get-Entry $Software.Types | Where-Object { $_.Path -eq $Entry.Path }
-        if ((Get-EntryText $Now) -cne (Get-EntryText $Entry)) {
-            throw "This has changed while the script ran, so it is not removed: $(Format-Entry $Entry)"
+        $Code, $Tries = 0, 60
+        if ($Entry.Kind -eq 'for all users') {
+            # Also for the users who have it already
+            Remove-AppxProvisionedPackage -Online -AllUsers -PackageName $Entry.Path | Out-Null
         }
-        $Code = Invoke-Program $Command.Path $Command.Arguments
-        if ($Code -ne 0 -and -not $RestartCodes[$Code]) {
-            # After a failure, a key without a name is a rest of the software too. Some
-            # uninstallers go on in another process, so allow half a minute
-            $Gone = { -not (Test-Path -LiteralPath $Entry.Path) }
-            $Tries = 6
+        elseif ($Entry.Kind -and $UserScope) { Remove-AppxPackage -Package $Entry.Path }
+        elseif ($Entry.Kind) { Remove-AppxPackage -Package $Entry.Path -AllUsers }
+        else {
+            $Command = Get-RemoveCommand $Software $Entry
+            # Removing the ones before it can take long, and meanwhile this one can have changed
+            $Now = Get-Entry $Software.Types | Where-Object { $_.Path -eq $Entry.Path }
+            if ((Get-EntryText $Now) -cne (Get-EntryText $Entry)) {
+                throw "This has changed while the script ran, so it is not removed: $(Format-Entry $Entry)"
+            }
+            $Code = Invoke-Program $Command.Path $Command.Arguments
+            if ($Code -ne 0 -and -not $RestartCodes[$Code]) {
+                # After a failure, a key without a name is a rest of the software too. Some
+                # uninstallers go on in another process, so allow half a minute
+                $Gone = { -not (Test-Path -LiteralPath $Entry.Path) }
+                $Tries = 6
+            }
         }
         $IsGone = Wait-For $Gone $Tries
         # Uninstallers do not agree on exit codes: what counts is that it is gone.
@@ -514,8 +560,10 @@ function Assert-NoRival {
     if (@(Get-Similar $Software).HasOrigin -contains $true) {
         throw "Nothing is installed, because it is not certain what this is: $(Format-Similar $Software)"
     }
-    if ($Software.Rivals -and $Unreadable.Count -gt 0) {
-        throw "Nothing is installed, because one of these entries can be $($Software.Rivals -join ' or '), and they cannot be read: $($Unreadable.Keys -join '; ')"
+    # After the list was read just now, which can have found another one
+    $Unknown = Format-Unreadable $Software
+    if ($Software.Rivals -and $Unknown) {
+        throw "Nothing is installed, because one of these entries can be $($Software.Rivals -join ' or '), and they cannot be read: $Unknown"
     }
 }
 
@@ -534,8 +582,9 @@ function Install-Software {
     if ($WasInstalled -and -not $Installed) { throw "$($Software.Name) has been removed while the script ran" }
     $Similar = @(Get-Similar $Software)
     if ($Similar) { Write-Warning "Other software with this name is left alone: $(Format-Entry $Similar)" }
-    if (-not $Installed -and $Unreadable.Count -gt 0 -and $Software.UpgradeBehavior -ne 'install') {
-        throw "It is not certain that no older version of $($Software.Name) is installed, because these entries cannot be read: $($Unreadable.Keys -join '; ')"
+    $Unknown = Format-Unreadable $Software
+    if (-not $Installed -and $Unknown -and $Software.UpgradeBehavior -ne 'install') {
+        throw "It is not certain that no older version of $($Software.Name) is installed, because these entries cannot be read: $Unknown"
     }
     if ($Installed -and $Software.UpgradeBehavior -eq 'deny') {
         throw "$($Software.Name) is installed, and this installer cannot update it"
@@ -544,7 +593,10 @@ function Install-Software {
         if ($Similar -and -not $Installed) {
             throw "The older version must be removed first, and it is not certain that this is one: $(Format-Similar $Software)"
         }
-        Remove-Installed $Software $Installed
+        # A user can have an MSIX package in a newer version than this one, and keeps it
+        $Newer = @($Installed | Where-Object { $_.Kind -and (Compare-Version $_.Version $Software.Version) -ge 0 })
+        $Older = @($Installed | Where-Object { $_.Path -notin $Newer.Path })
+        Remove-Installed $Software $Older $Newer
         # Nothing is left to upgrade
         $Installed = @()
         # That can take a while, so check the file again right before it runs
@@ -559,7 +611,9 @@ function Install-Software {
         $Path = 'msiexec.exe'
     }
 
-    $Before = @(Get-Entry @($Roots.Keys) | ForEach-Object { "$($_.Path)|$($_.Name)|$($_.Version)" })
+    # An MSIX package has nothing to do with these entries, so they must not stop it
+    $Types = @(if (-not $Software.Identity) { $Roots.Keys })
+    $Before = @(Get-Entry $Types | ForEach-Object { "$($_.Path)|$($_.Name)|$($_.Version)" })
 
     # The last look, right before the installer runs
     if (Test-UpToDate $Software) {
@@ -567,13 +621,20 @@ function Install-Software {
         return
     }
     Assert-NoRival $Software
-    $Code = Invoke-Program $Path $Arguments
-    Assert-ExitCode $Code $Software.Codes $Software.SuccessCodes 'The installer'
+    if ($Software.Identity -and $UserScope) { Add-AppxPackage -Path $Path }
+    elseif ($Software.Identity) {
+        # For all users; those who are signed in now get it when they sign in again
+        Add-AppxProvisionedPackage -Online -PackagePath $Path -SkipLicense | Out-Null
+    }
+    else {
+        $Code = Invoke-Program $Path $Arguments
+        Assert-ExitCode $Code $Software.Codes $Software.SuccessCodes 'The installer'
+    }
 
     $Done = Wait-For { Test-UpToDate $Software (Get-Current $Software) }
     $Found = Format-Entry @(Get-Current $Software)
     if (-not $Done) {
-        $New = Get-Entry @($Roots.Keys) | Where-Object { "$($_.Path)|$($_.Name)|$($_.Version)" -notin $Before }
+        $New = Get-Entry $Types | Where-Object { "$($_.Path)|$($_.Name)|$($_.Version)" -notin $Before }
         throw "The installer reported success, but $($Software.Name) $($Software.Version) is not installed. Found: $Found. Not certain: $(Format-Similar $Software). New in Windows' list: $(Format-Entry @($New))$(if ($RestartNeeded) { '. The installer asks for a restart: restart the computer, and then run this again' })"
     }
     Write-Host "Installed: $Found"
@@ -592,8 +653,8 @@ __UPDATE_CHECK__        try { Install-Software $Main }
             try { $IsMissing = Test-Missing $Main $WasInstalled }
             catch { throw "$Problem. It is not known whether $($Main.Name) is still installed: $_" }
             if (-not $IsMissing) { throw $Problem }
-            if ($Unreadable.Count -gt 0) {
-                throw "$Problem. It is not known whether $($Main.Name) is still installed, because these entries cannot be read: $($Unreadable.Keys -join '; ')"
+            if ($Unknown = Format-Unreadable $Main) {
+                throw "$Problem. It is not known whether $($Main.Name) is still installed, because these entries cannot be read: $Unknown"
             }
             throw "$Problem. The older version of $($Main.Name) has already been removed, so it is missing now. Run the INSTALL operation of this package: an update needs an installed version"
         }
@@ -651,13 +712,28 @@ _UPDATE_CHECK = r"""        if (-not $WasInstalled) {
 class Software:
     """One program that a script installs or removes.
 
-    ``version`` is the one that the installer brings, as Windows shows it.
+    ``version`` is the one that the installer brings, as Windows shows it. ``identity`` is the
+    name of an MSIX package with the ID of its publisher.
     """
 
     package: Package
     version: str
     file_name: str
     installer: Installer
+    identity: str = ""
+
+    def __post_init__(self) -> None:
+        """Refuse an MSIX file without its identity: no script may run it as a program.
+
+        Raises:
+            ValueError: If only one of the installer and the identity is of an MSIX package
+        """
+        # Get-AppxPackage would take other characters for a pattern
+        is_msix = re.fullmatch(r"[A-Za-z0-9.-]+_[a-z0-9]+", self.identity) is not None
+        if is_msix != (self.installer.type in MSIX_TYPES) or (self.identity and not is_msix):
+            raise ValueError(
+                f"The installer type {self.installer.type} has {self.identity!r} as identity"
+            )
 
     @property
     def name_pattern(self) -> str:
@@ -671,6 +747,8 @@ class Software:
         Raises:
             ValueError: If the ID is for one series and nothing shows which it is
         """
+        if self.identity:
+            return Limits()
         return limit_versions(self.package, self.version, self.installer.display_name)
 
     @property
@@ -701,6 +779,8 @@ class Software:
 
     def types(self, user: bool) -> tuple[str, ...]:
         """Where Windows lists the software, by the names of Tanium's Type field."""
+        if self.identity:
+            return ("MSIX/APPX",)
         if user:
             return ("Active User",)
         if self.installer.type in MSI_TYPES:
@@ -755,6 +835,7 @@ def _describe(software: Software, user: bool) -> str:
         "Publishers": list(
             dict.fromkeys(filter(None, (installer.display_publisher, software.package.publisher)))
         ),
+        "Identity": software.identity,
         "Types": software.types(user),
         "UpgradeBehavior": installer.upgrade_behavior,
         "File": software.file_name,
@@ -805,12 +886,7 @@ def generate_install_script(
 
     Returns:
         PowerShell script content
-
-    Raises:
-        ValueError: If the installer is an MSIX file, which no program runs
     """
-    if main.installer.type in MSIX_TYPES:
-        raise ValueError(f"The installer type {main.installer.type} is not supported yet")
     text = _fill(
         _INSTALL,
         "Update" if update else "Install",
