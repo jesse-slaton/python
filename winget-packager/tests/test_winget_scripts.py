@@ -368,6 +368,50 @@ def test_an_update_that_fails_after_the_removal_says_what_to_do(computer: Comput
     result = computer.run(update, codes="5")
     assert result.returncode == 1
     assert "INSTALL operation" not in result.stderr
+    # Nor when the installer has done its work and still reports a failure
+    computer.set(old)
+    result = computer.run(update, [], [entry()], codes="0,5")
+    assert "failed with exit code 5" in result.stderr
+    assert "INSTALL operation" not in result.stderr
+    # Whatever fails after the removal, also the last look at the list
+    computer.set(old)
+    last = "    # The removal of one entry can bring back another"
+    assert update.count(last) == 1
+    broken = update.replace(last, f"    throw 'broken'\n{last}")
+    computer.fails("broken. The older version of App has", broken, [])
+    # And when the list cannot be read any more
+    computer.set(old)
+    root = "HKLM:\\no\\Uninstall"
+    blind = update.replace("$Problem = $_", f"$Problem = $_; $Roots['64-bit HKLM'] = '{root}'")
+    message = "code 5. It is not known whether App is still installed"
+    computer.fails(message, blind, [], codes="0,5", UNREADABLE=root)
+
+
+@needs_powershell
+@pytest.mark.parametrize("behavior", ["install", "uninstallPrevious", "deny"])
+@pytest.mark.parametrize("update", [False, True])
+def test_the_software_can_change_while_the_installer_is_unpacked(
+    computer: Computer, behavior: str, update: bool
+) -> None:
+    script = install(make_software(upgrade_behavior=behavior), update=update)
+    before = "    # That can take a while, so look again"
+    script = script.replace(before, f"    Set-NextState\n{before}", 1)
+    computer.set(entry("1.9"))
+    computer.fails("App has been removed while the script ran", script, [])
+    computer.set(entry("1.9"))
+    computer.succeeds("Installed meanwhile: App 1.11", script, [entry("1.11")])
+    assert computer.work == []
+
+
+@needs_powershell
+def test_an_unreadable_entry_can_be_an_older_version(computer: Computer) -> None:
+    secret = entry(DisplayName="?", Key="secret", Broken="denied")
+    for behavior in ("uninstallPrevious", "deny"):
+        computer.set(secret)
+        script = install(make_software(upgrade_behavior=behavior))
+        computer.fails("not certain that no older version of App is installed", script)
+    assert computer.work == []
+    computer.succeeds("Installed: App 1.10", install(make_software()), [secret, entry()])
 
 
 @needs_powershell

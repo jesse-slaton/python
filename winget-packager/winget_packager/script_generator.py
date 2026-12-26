@@ -427,9 +427,6 @@ _INSTALL = r"""
 $Unpacked = Join-Path $PSScriptRoot "unpacked-$PID"
 if ($UserScope) { $Unpacked = Join-Path $env:TEMP "__SCRIPT__-unpacked-$PID" }
 
-# What is missing because its older version is removed, and the new one is not installed yet
-$Removed = ''
-
 # Compare a file of this package with the hash in winget's manifest, and return the path of
 # the installer: the file itself, or one in a ZIP file
 function Get-Installer {
@@ -453,9 +450,18 @@ function Install-Software {
 
     Write-Host "Installing $($Software.Name) $($Software.Version)"
     $Path = Get-Installer $Software
+    # That can take a while, so look again: somebody else can have changed the software
     $Installed = @(Get-Installed $Software)
+    if ($WasInstalled -and -not $Installed) { throw "$($Software.Name) has been removed while the script ran" }
+    if (Test-UpToDate $Software) {
+        Write-Host "Installed meanwhile: $(Format-Entry $Installed)"
+        return
+    }
     $Similar = @(Get-Similar $Software)
     if ($Similar) { Write-Warning "Other software with this name is left alone: $(Format-Entry $Similar)" }
+    if (-not $Installed -and $Unreadable.Count -gt 0 -and $Software.UpgradeBehavior -ne 'install') {
+        throw "It is not certain that no older version of $($Software.Name) is installed, because these entries cannot be read: $($Unreadable.Keys -join '; ')"
+    }
     if ($Installed -and $Software.UpgradeBehavior -eq 'deny') {
         throw "$($Software.Name) is installed, and this installer cannot update it"
     }
@@ -464,7 +470,6 @@ function Install-Software {
             throw "The older version must be removed first, and it is not certain that this is one: $(Format-Entry $Similar)"
         }
         Remove-Installed $Software
-        if ($Installed) { $script:Removed = $Software.Name }
         # Nothing is left to upgrade
         $Installed = @()
         # That can take a while, so check the file again right before it runs
@@ -490,7 +495,6 @@ function Install-Software {
         throw "The installer reported success, but $($Software.Name) $($Software.Version) is not installed. Found: $Found. Not certain: $(Format-Entry @(Get-Similar $Software)). New in Windows' list: $(Format-Entry @($New))$(if ($RestartNeeded) { '. The installer asks for a restart: restart the computer, and then run this again' })"
     }
     Write-Host "Installed: $Found"
-    $script:Removed = ''
 }
 
 try {
@@ -498,10 +502,15 @@ __USER_CHECK__    if (Test-UpToDate $Main) {
         Write-Host "$($Main.Name) $($Main.Version) or newer is installed: nothing to do"
     }
     else {
+        $WasInstalled = @(Get-Installed $Main).Count -gt 0
 __UPDATE_CHECK__        try { Install-Software $Main }
         catch {
-            if (-not $Removed) { throw }
-            throw "$_. The older version of $Removed has already been removed, so it is missing now. Run the INSTALL operation of this package: an update needs an installed version"
+            $Problem = $_
+            if (-not $WasInstalled) { throw }
+            try { $IsInstalled = @(Get-Installed $Main).Count -gt 0 }
+            catch { throw "$Problem. It is not known whether $($Main.Name) is still installed: $_" }
+            if ($IsInstalled) { throw $Problem }
+            throw "$Problem. The older version of $($Main.Name) has already been removed, so it is missing now. Run the INSTALL operation of this package: an update needs an installed version"
         }
     }
 """
@@ -547,7 +556,7 @@ _USER_CHECK = r"""    if ([Security.Principal.WindowsIdentity]::GetCurrent().IsS
         throw 'This package is for one user: let Tanium run its commands as the active user'
     }
 """
-_UPDATE_CHECK = r"""        if (@(Get-Installed $Main).Count -eq 0) {
+_UPDATE_CHECK = r"""        if (-not $WasInstalled) {
             throw "$($Main.Name) is not installed. Not certain: $(Format-Entry @(Get-Similar $Main))"
         }
 """
