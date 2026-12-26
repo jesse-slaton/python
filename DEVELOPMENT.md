@@ -74,7 +74,7 @@ and run `nox -s full`. The examples below shorten either form to `nox`.
 | `locks` | CI lock freshness (needs bash) | `Lint` |
 | `characters` | `scripts/check_chars.py` | `Characters` |
 | `typecheck` | `mypy .` | `Typecheck` |
-| `tests` | Both pytest suites, on Python 3.12 and 3.14 (`tests-3.12`, `tests-3.14`) | `Test leg` |
+| `tests` | Every pytest suite, on Python 3.12 and 3.14 (`tests-3.12`, `tests-3.14`), or only the [shards](#test-shards) named after `--` | `Test leg` |
 | `security` | bandit, pip-audit of the requirements files and CI locks | `Security` |
 | `zizmor` | zizmor on the workflows | `Security` |
 | `audit-locks` | pip-audit of the CI locks only | `Security (Windows locks)` |
@@ -87,6 +87,27 @@ evaluates lock markers for the host, so win32-only entries are audited only on
 Windows. zizmor runs its online audits only when `GH_TOKEN` is set, as in CI. On
 macOS, `security` needs a system Python (for example Homebrew's): add
 `--python-preference only-system` to the `uv run` command.
+
+### Test shards
+
+CI runs the test suites in several jobs at the same time, called shards: one `Test leg`
+for each shard and Python version. `SHARDS` in `scripts/ci_shards.py` is the only list.
+The `Shards` job checks it and makes the job matrix from it, and the required check `Test`
+passes only when that job and every leg succeeded.
+
+```bash
+nox -s tests                          # every shard, on both Python versions
+nox -s tests-3.12 -- winget-packager  # one shard, as a CI job runs it
+```
+
+- A new project folder, or a new test file outside the project folders, needs an entry in
+  `SHARDS`. Until it has one, the `Shards` job and `nox -s tests` fail and name it. A new
+  test file inside a project folder runs with that project.
+- A project stays in one shard, because its coverage floor counts the whole suite. When it
+  takes too long, raise its `workers` (the runners have 4 cores).
+- The files of `tests/` run in one process, because the TUI and hook tests have time limits.
+  When they take too long, move files to another shard.
+- Keep the shards about equally long, and few: all pull requests share about 20 jobs.
 
 ## Development Tools
 

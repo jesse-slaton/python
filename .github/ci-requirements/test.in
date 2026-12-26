@@ -7,5 +7,7 @@
 # winget-packager reads YAML and MSI files; its other packages are in the files here.
 olefile==0.47
 pyyaml==6.0.4
+# Runs a project's tests in several processes (scripts/ci_shards.py).
+pytest-xdist==3.8.0
 # Repo-level tests render the packagemanager-tui widgets headlessly (tests/test_widgets.py).
 -r ../../packagemanager-tui/requirements.txt

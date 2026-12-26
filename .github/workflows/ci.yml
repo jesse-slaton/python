@@ -94,17 +94,43 @@ jobs:
       - name: Mypy
         run: nox -s typecheck
 
+  # The Python versions and the shards that test-leg runs. The one list is in
+  # scripts/ci_shards.py, which fails here when a project or a test file is in no
+  # shard; `Test` then fails too.
+  shards:
+    name: Shards
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      matrix: ${{ steps.list.outputs.matrix }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      # Two commands: in one, `echo` would hide that the script failed.
+      - name: List the shards
+        id: list
+        run: |
+          matrix="$(python scripts/ci_shards.py)"
+          echo "matrix=${matrix}" >> "${GITHUB_OUTPUT}"
+
   test-leg:
-    name: Test leg (py${{ matrix.python-version }})
+    name: Test leg (py${{ matrix.python-version }}, ${{ matrix.shard }})
+    needs: [shards]
     runs-on: ubuntu-latest
     permissions:
       contents: read
     strategy:
       fail-fast: false
-      matrix:
-        # 3.12 is the declared floor (matches the root requires-python); 3.14 is
-        # the newest stable release with broad wheel support.
-        python-version: ["3.12", "3.14"]
+      matrix: ${{ fromJSON(needs.shards.outputs.matrix) }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -119,17 +145,16 @@ jobs:
       - name: Install nox
         run: python -m pip install --disable-pip-version-check --require-hashes -r .github/ci-requirements/nox.lock
 
-      # Every suite: one for each folder with a pyproject.toml, and the repo-level
-      # tests/. pytest exits 5 when it collects no tests, which fails the step
-      # on purpose.
+      # pytest exits 5 when it collects no tests, which fails the step on purpose.
       - name: Pytest
         env:
           PYTHON_VERSION: ${{ matrix.python-version }}
-        run: nox -s "tests-${PYTHON_VERSION}"
+          SHARD: ${{ matrix.shard }}
+        run: nox -s "tests-${PYTHON_VERSION}" -- "${SHARD}"
 
-      # One leg is enough: both measure the same code.
+      # One leg is enough: both Python versions measure the same code.
       - name: Keep the coverage report for the upload job
-        if: matrix.python-version == '3.12'
+        if: matrix.python-version == '3.12' && matrix.shard == 'other'
         # `Test` is required and coverage is not: an artifact failure must not fail it.
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -171,20 +196,23 @@ jobs:
           disable_search: true
           fail_ci_if_error: true
 
-  # Required check: `Test`. Summary of every leg; fails unless all succeeded.
+  # Required check: `Test`. Fails unless the list of shards and every leg succeeded: a
+  # matrix result is `success` only when all of its legs are, and a leg that is skipped
+  # or cancelled, or a list that cannot be made, gives another word.
   test:
     name: Test
     if: always()
-    needs: [test-leg]
+    needs: [shards, test-leg]
     runs-on: ubuntu-latest
     permissions: {}
     steps:
       - name: Require every test leg to succeed
         env:
+          SHARDS_RESULT: ${{ needs.shards.result }}
           LEG_RESULT: ${{ needs.test-leg.result }}
         run: |
-          echo "test-leg: ${LEG_RESULT}"
-          [ "${LEG_RESULT}" = "success" ]
+          echo "shards: ${SHARDS_RESULT}, test-leg: ${LEG_RESULT}"
+          [ "${SHARDS_RESULT}" = "success" ] && [ "${LEG_RESULT}" = "success" ]
 
   # Required check: `Security`.
   security:
