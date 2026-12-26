@@ -859,7 +859,10 @@ def test_an_entry_that_cannot_be_read_is_reported(computer: Computer) -> None:
         computer.set(app, other)
         result = computer.run(script, [other])
         assert result.returncode == 0, result.stderr
-        assert "cannot be read" in result.stdout
+        assert result.stdout.count("An entry cannot be read") == 1
+        # Without another one that fits, it can be this software
+        computer.set(other)
+        computer.fails("not certain that it is not installed, because these entries", script)
         # Its own place is not empty when something unreadable is there
         computer.set(app)
         computer.fails("App is still installed", script, [{**app, "Broken": problem}])

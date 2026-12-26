@@ -80,6 +80,9 @@ function Get-RelatedProduct {
     catch { Write-Warning "Windows Installer cannot look for related products: $_" }
 }
 
+# Entries that this script may not read, so nobody knows what they are
+$Unreadable = @{}
+
 # Everything in parts of Windows' list
 function Get-Entry {
     param([string[]]$Types)
@@ -108,12 +111,12 @@ function Get-Entry {
             }
             catch {
                 # An uninstaller can delete a key while this reads it. Then it is not in the list
-                if (Test-Path -LiteralPath $Key.PSPath) { Write-Warning "$($Key.PSPath) cannot be read: $_" }
+                if (Test-Path -LiteralPath $Key.PSPath) { $Unreadable["$($Key.PSPath): $_"] = $true }
             }
         }
         # Except for one that somebody has deleted meanwhile
         $Problems | Where-Object { $_.CategoryInfo.Category -ne 'ObjectNotFound' } |
-            ForEach-Object { Write-Warning "An entry in $($Roots[$Type]) cannot be read: $_" }
+            ForEach-Object { $Unreadable["$($Roots[$Type]): $_"] = $true }
     }
 }
 
@@ -505,10 +508,14 @@ __USER_CHECK__    $Installed = @(Get-Installed $Main)
     elseif ($Other = @(Get-Elsewhere $Main)) {
         throw "$($Main.Name) is installed as $(Format-Entry $Other), which this package is not for"
     }
+    elseif ($Unreadable.Count -gt 0) {
+        throw "$($Main.Name) is not found, but it is not certain that it is not installed, because these entries cannot be read: $($Unreadable.Keys -join '; ')"
+    }
     else { Write-Host "$($Main.Name) is not installed: nothing to do" }
 """
 
-_RESTART = r"""    if ($RestartNeeded) { Write-Warning 'A restart is required to finish.' }
+_RESTART = r"""    foreach ($Text in $Unreadable.Keys) { Write-Warning "An entry cannot be read. $Text" }
+    if ($RestartNeeded) { Write-Warning 'A restart is required to finish.' }
 """
 
 # SYSTEM has a profile of its own, which nobody uses
