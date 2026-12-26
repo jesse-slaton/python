@@ -561,14 +561,16 @@ def test_only_a_package_is_replaced(tmp_path: Path) -> None:
     assert (folder / "a").exists()
 
 
-@pytest.mark.parametrize("is_there", [False, True])
-def test_a_folder_that_changes_during_the_build_is_kept(tmp_path: Path, is_there: bool) -> None:
+@pytest.mark.parametrize("before", ["nothing", "an empty folder", "a package"])
+def test_a_folder_that_changes_during_the_build_is_kept(tmp_path: Path, before: str) -> None:
     folder = tmp_path / "app"
-    folder.mkdir()
-    if is_there:
+    if before != "nothing":
+        folder.mkdir()
+    if before == "a package":
         make_old(folder)
     with pytest.raises(ValueError, match="has changed during the build"), replacing(folder) as new:
         (new / "a").touch()
+        folder.mkdir(exist_ok=True)
         (folder / "notes.txt").write_text("mine")
     assert list(tmp_path.iterdir()) == [folder]
     assert (folder / "notes.txt").read_text() == "mine"

@@ -386,6 +386,7 @@ def _markdown(text: str) -> str:
     """Escape text from a manifest that would format the README or add a link to it.
 
     An address is shown as code, because a viewer can make a link of it without any markup.
+    A bare domain stays text, because names such as Node.js look the same.
     """
     parts = re.split(r"(\S*(?:://|www\.|@)\S*)", text, flags=re.IGNORECASE)
     return "".join(
