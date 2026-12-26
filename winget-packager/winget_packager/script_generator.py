@@ -452,19 +452,23 @@ function Test-Gone {
 }
 
 # Remove these entries of a program, and stop when anything of it is left except what was
-# there before, or in $Kept for an MSIX package, whose copies all belong to it
+# there before. All copies of an MSIX package belong to it. An update names those that stay in
+# $Kept, and for the whole computer it never touches the copy of a user.
 function Remove-Installed {
-    param($Software, $Installed, $Kept = @())
+    param($Software, $Installed, $Kept)
 
     $Everywhere = Get-Everywhere $Software
     $Codes = @(@($Installed.Id) -match '^\{[0-9A-Fa-f-]{36}\}$')
     # What can be left: also a product by its code, whatever its name and version are now
     $Find = {
-        if ($Software.Identity) { return Get-Installed $Software }
+        if ($Software.Identity) {
+            return Get-Installed $Software |
+                Where-Object { $null -eq $Kept -or $UserScope -or $_.Kind -eq 'for all users' }
+        }
         Get-Listed $Everywhere | Where-Object { $_.HasOrigin -or $_.HasCode }
         Get-Entry $Everywhere.Types | Where-Object { $_.Name -and $_.Id -in $Codes }
     }
-    $Others = $(if ($Software.Identity) { $Kept } else { & $Find }) | ForEach-Object { Get-EntryText $_ }
+    $Others = @($(if ($Software.Identity) { $Kept } else { & $Find }) | Where-Object { $_ } | ForEach-Object { Get-EntryText $_ })
     foreach ($Entry in $Installed) {
         $Gone = { Test-Gone $Software $Entry }
         # The removal of one entry can take others with it
@@ -472,8 +476,8 @@ function Remove-Installed {
         Write-Host "Removing $(Format-Entry $Entry)"
         $Code, $Tries = 0, 60
         if ($Entry.Kind -eq 'for all users') {
-            # Also for the users who have it already, unless they keep theirs
-            Remove-AppxProvisionedPackage -Online -AllUsers:(@($Kept).Count -eq 0) -PackageName $Entry.Path | Out-Null
+            # Also for the users who have it already, but not in an update
+            Remove-AppxProvisionedPackage -Online -AllUsers:($null -eq $Kept) -PackageName $Entry.Path | Out-Null
         }
         elseif ($Entry.Kind -and $UserScope) { Remove-AppxPackage -Package $Entry.Path }
         elseif ($Entry.Kind) { Remove-AppxPackage -Package $Entry.Path -AllUsers }

@@ -1526,6 +1526,16 @@ def test_a_user_keeps_a_newer_msix_app(computer: Computer) -> None:
         "deprovision app_1.9.0.0_all_id AllUsers=False",
         "provision app.exe SkipLicense=True",
     ]
+    # Also when the user gets it only while the script runs
+    script = install(app, update=True)
+    call = "        Remove-Installed $Software $Older $Kept"
+    assert script.count(call) == 1
+    computer.set(provisioned("1.9.0.0"))
+    calls = len(computer.calls)
+    both = [provisioned("1.9.0.0"), newer]
+    script = script.replace(call, f"        Set-NextState\n{call}")
+    computer.succeeds("Installed: Vendor.App", script, both, [newer], [new, newer])
+    assert computer.calls[calls:] == computer.calls[:calls]
     # Its own version is that of the app, and that of the package can be of a bundle
     bundle = replace(app, version="3001.1.0.0")
     computer.set(provisioned("3000.1.0.0"), newer)
