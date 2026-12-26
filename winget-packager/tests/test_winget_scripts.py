@@ -1038,6 +1038,14 @@ def test_another_edition_can_write_the_same_entry(computer: Computer) -> None:
         ("UninstallString", "{0}/app.txt", "app.txt", False),
         # Of Windows, in any case
         ("UninstallString", "{1}/System32/tool.exe", "../Windows/System32/tool.exe", False),
+        ("UninstallString", "{1}Tools/tool.exe", "../WindowsTools/tool.exe", True),
+        # Only the quotes, or the files that are there, show where it ends
+        ("UninstallString", '"{0}/a.exe b/un.exe" /x', "a.exe b/un.exe", True),
+        ("UninstallString", "{0}/a.exe b/un.exe /x", "a.exe b/un.exe", True),
+        # Not on this computer, or not known where
+        ("UninstallString", "/{0}/un.exe", "un.exe", False),
+        ("UninstallString", '"//server/share/un.exe" /x', "un.exe", False),
+        ("UninstallString", "place/un.exe", "un.exe", False),
     ],
 )
 def test_the_programs_that_count(
@@ -1093,6 +1101,25 @@ def test_other_programs_are_not_looked_at(computer: Computer) -> None:
     computer.succeeds("Recorded in", install(make_uncertain()), [odd, app])
     computer.set()
     computer.succeeds("not certain which entry", install(make_uncertain()), [odd, app])
+    # As long as it is not clear which one is of the software, at none
+    computer.set()
+    first = "    $Windows = $env:SystemRoot"
+    script = install(make_uncertain())
+    assert script.count(first) == 1
+    script = script.replace(first, f"    throw 'looked at'\n{first}")
+    computer.succeeds("not certain which entry", script, [odd, app])
+
+
+@needs_powershell
+def test_each_architecture_has_its_own_record(computer: Computer) -> None:
+    """Windows lists MSI files for each apart, and one package leaves that of the other alone."""
+    there = []
+    for architecture, root, key in (("x64", MACHINE, CODE), ("x86", MACHINE32, CODE[:-2] + "9}")):
+        software = make_software(package=CHANNEL, architecture=architecture)
+        there.append(entry(root=root, Key=key, WindowsInstaller=1))
+        computer.succeeds("Recorded in", install(software), there)
+    names = sorted(file.name.partition("Installed_")[2] for file in computer.root.glob("record-*"))
+    assert names == ["Vendor.App (32-bit).json", "Vendor.App.json"]
 
 
 @needs_powershell
@@ -1104,6 +1131,10 @@ def test_an_entry_without_a_program_is_not_recorded(computer: Computer) -> None:
         computer.set()
         script = install(make_uncertain())
         computer.succeeds("names no program of its own", script, [entry(UninstallString=command)])
+    assert record(computer) == []
+    computer.set()
+    odd = entry(WindowsInstaller=1, UninstallString=None)
+    computer.succeeds("names no program of its own", install(make_uncertain()), [odd])
     assert record(computer) == []
     # The key of an MSI file's entry is of this very file
     product = entry(Key=CODE, WindowsInstaller=1, UninstallString=f"MsiExec.exe /X{CODE}")

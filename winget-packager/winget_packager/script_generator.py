@@ -134,10 +134,13 @@ function Get-Entry {
 function Get-RecordPath {
     param($Software)
 
-    if (-not $UserScope) { return "HKLM:\SOFTWARE\WingetPackager\Installed\$($Software.Id)" }
+    # There can be a package for each architecture, and Windows lists their MSI files apart
+    $Name = $Software.Id
+    if (-not $UserScope -and $Software.Types -notcontains '64-bit HKLM') { $Name += ' (32-bit)' }
+    if (-not $UserScope) { return "HKLM:\SOFTWARE\WingetPackager\Installed\$Name" }
     $Me = New-Object Security.Principal.WindowsPrincipal ([Security.Principal.WindowsIdentity]::GetCurrent())
     if ($Me.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { return }
-    return "HKCU:\SOFTWARE\WingetPackager\Installed\$($Software.Id)"
+    return "HKCU:\SOFTWARE\WingetPackager\Installed\$Name"
 }
 
 # Replace a record
@@ -149,21 +152,40 @@ function Set-Record {
     Set-ItemProperty -LiteralPath $Path -Name 'Entries' -Value $Entries -Type MultiString
 }
 
-# The size and time of the programs that an entry names. Another edition can write the same
-# entry, but it brings its own programs.
+# The programs and icons that an entry names, when they are on this computer. Without quotes a
+# path can end at several places, and the first one that is a file counts.
+function Get-ProgramFile {
+    param($Entry)
+
+    $Windows = $env:SystemRoot.TrimEnd('\/') + [IO.Path]::DirectorySeparatorChar
+    foreach ($Text in $Entry.Command, $Entry.QuietCommand, $Entry.Icon) {
+        $Text = [Environment]::ExpandEnvironmentVariables($Text).Trim()
+        if ($Text -match '^"([^"]+\.(?:exe|dll|ico))"') { $Paths = @($Matches[1]) }
+        else {
+            $Paths = @([regex]::Matches($Text, '(?i)\.(?:exe|dll|ico)(?=[\s,]|$)') |
+                    ForEach-Object { $Text.Substring(0, $_.Index + $_.Length) })
+        }
+        foreach ($Path in $Paths) {
+            # A look at a network path would sign in there. One of Windows, such as msiexec.exe,
+            # says nothing about the software
+            if ($Path -match '^[\\/]{2}' -or $Path.StartsWith($Windows, 'OrdinalIgnoreCase')) { continue }
+            try {
+                if (-not [IO.Path]::IsPathRooted($Path) -or ([IO.DriveInfo]$Path).DriveType -eq 'Network') { continue }
+                $File = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+            }
+            catch { continue }
+            if ($File -and -not $File.PSIsContainer) { $File; break }
+        }
+    }
+}
+
+# The size and time of these programs. Another edition can write the same entry, but it brings
+# its own programs.
 function Get-ProgramMark {
     param($Entry)
 
-    $Paths = foreach ($Text in $Entry.Command, $Entry.QuietCommand, $Entry.Icon) {
-        if ([Environment]::ExpandEnvironmentVariables($Text) -match '^\s*"?([^"]+?\.(?:exe|dll|ico))(?=["\s,]|$)') { $Matches[1] }
-    }
-    # Those of Windows, such as msiexec.exe, say nothing about the software
-    foreach ($Path in $Paths | Sort-Object -Unique) {
-        if ($Path -match '[\\/]' -and -not $Path.StartsWith("$env:SystemRoot", 'OrdinalIgnoreCase')) {
-            $File = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
-            if ($File) { "$Path $($File.Length) $($File.LastWriteTimeUtc.Ticks)" }
-        }
-    }
+    Get-ProgramFile $Entry | ForEach-Object { "$($_.FullName) $($_.Length) $($_.LastWriteTimeUtc.Ticks)" } |
+        Sort-Object -Unique
 }
 
 # What a record has of an entry: a hash of all this, and the entry's place
@@ -617,19 +639,22 @@ function Save-Record {
         $Last, $IsStable = $null, $false
         for ($Try = 0; $Try -lt 12; $Try++) {
             $New = @(Get-NewEntry $Before | Where-Object { -not $_.IsHidden })
-            $Now = @($New | ForEach-Object { "$($_.Path)`n$($_.Content)" })
-            if ($New.Count -eq 1) { $Now += Get-ProgramMark $New[0] }
-            $Now = $Now -join "`n"
+            # Only of the software itself, because what an entry names is looked at here
+            $Mine = @(Get-Listed $Software | Where-Object {
+                    $_.HasOrigin -and $New.Count -eq 1 -and $_.Path -eq $New[0].Path -and $_.Content -eq $New[0].Content })
+            $Marks, $Line = @(), ''
+            if ($Mine.Count -eq 1) { $Marks, $Line = @(Get-ProgramMark $Mine[0]), (Get-RecordLine $Mine[0]) }
+            $Now = (@($New | ForEach-Object { "$($_.Path)`n$($_.Content)" }) + $Marks + $Line) -join "`n"
             if ($Now -eq $Last) { $IsStable = $true; break }
             $Last = $Now
             Start-Sleep -Seconds 5
         }
-        $Mine = @(Get-Listed $Software | Where-Object { $_.HasOrigin -and $_.Path -eq $New[0].Path })
-        if (-not $IsStable -or $New.Count -ne 1 -or $Mine.Count -ne 1) {
+        if (-not $IsStable -or $Mine.Count -ne 1) {
             Write-Warning "It is not certain which entry is new, so it is not recorded: $(Format-Entry $New)"
             return
         }
-        if (-not $New[0].IsMsi -and -not (Get-ProgramMark $New[0])) {
+        # The key of an MSI file's entry is of this very file
+        if (-not $Marks -and -not ($Mine[0].IsMsi -and $Mine[0].Id -match '^\{[0-9A-Fa-f-]{36}\}$')) {
             Write-Warning 'The new entry names no program of its own. Another edition could write the same, so it is not recorded'
             return
         }
@@ -638,7 +663,7 @@ function Save-Record {
             Write-Warning 'Some entries cannot be read, so it is not certain which one is new, and nothing is recorded'
             return
         }
-        Set-Record $Path (Get-RecordLine $New[0])
+        Set-Record $Path $Line
         Write-Host "Recorded in $Path"
     }
     catch { Write-Warning "The entry is not recorded: $_" }
