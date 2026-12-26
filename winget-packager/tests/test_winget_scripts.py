@@ -1132,9 +1132,10 @@ def test_an_entry_without_a_program_is_not_recorded(computer: Computer) -> None:
         script = install(make_uncertain())
         computer.succeeds("names no program of its own", script, [entry(UninstallString=command)])
     assert record(computer) == []
-    computer.set()
-    odd = entry(WindowsInstaller=1, UninstallString=None)
-    computer.succeeds("names no program of its own", install(make_uncertain()), [odd])
+    for key in ("App_is1", f"{{{'A' * 36}}}", f"{CODE}x"):
+        computer.set()
+        odd = entry(Key=key, WindowsInstaller=1, UninstallString=None)
+        computer.succeeds("names no program of its own", install(make_uncertain()), [odd])
     assert record(computer) == []
     # The key of an MSI file's entry is of this very file
     product = entry(Key=CODE, WindowsInstaller=1, UninstallString=f"MsiExec.exe /X{CODE}")

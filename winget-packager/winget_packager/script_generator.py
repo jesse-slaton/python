@@ -199,6 +199,8 @@ function Get-RecordLine {
 }
 
 $Unclear = __UNCLEAR__
+# A product code of Windows Installer
+$Guid = '\{[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}\}'
 
 # Whether a version belongs to this package: true, false, or nothing when that is not clear
 function Test-Limit {
@@ -467,7 +469,6 @@ function Assert-Product {
 function Get-RemoveCommand {
     param($Software, $Entry)
 
-    $Guid = '\{[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}\}'
     $Codes = @()
     if ($Entry.IsMsi -and $Entry.Id -match "^$Guid$") { $Codes = @($Entry.Id) }
     else {
@@ -535,7 +536,7 @@ function Remove-Installed {
     param($Software, $Installed, $Kept)
 
     $Everywhere = Get-Everywhere $Software
-    $Codes = @(@($Installed.Id) -match '^\{[0-9A-Fa-f-]{36}\}$')
+    $Codes = @(@($Installed.Id) -match "^$Guid$")
     # What can be left: also a product by its code, whatever its name and version are now
     $Find = {
         if ($Software.Identity) {
@@ -654,7 +655,7 @@ function Save-Record {
             return
         }
         # The key of an MSI file's entry is of this very file
-        if (-not $Marks -and -not ($Mine[0].IsMsi -and $Mine[0].Id -match '^\{[0-9A-Fa-f-]{36}\}$')) {
+        if (-not $Marks -and -not ($Mine[0].IsMsi -and $Mine[0].Id -match "^$Guid$")) {
             Write-Warning 'The new entry names no program of its own. Another edition could write the same, so it is not recorded'
             return
         }
