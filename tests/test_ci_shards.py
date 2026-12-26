@@ -75,6 +75,24 @@ def test_a_new_test_file_of_a_project_runs_with_the_project(repo: Path) -> None:
     assert ci_shards.problems(repo, GOOD) == []
 
 
+@pytest.mark.parametrize("folder", [".scratch", "build", "tests/venv", "old.egg"])
+def test_a_test_file_that_pytest_does_not_find_is_noticed(repo: Path, folder: str) -> None:
+    new = f"app/{folder}/test_new.py"
+    add(repo, new)
+    assert ci_shards.problems(repo, GOOD) == [f"{new}: in a folder that pytest skips"]
+    # The list is that of pytest itself
+    (repo / new).write_text("def test_new() -> None: ...\n", encoding="utf-8")
+    command = [sys.executable, "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider"]
+    found = subprocess.run(command, cwd=repo / "app", check=False, capture_output=True, text=True)  # noqa: S603
+    assert "test_new" not in found.stdout
+
+
+def test_a_nested_project_can_be_in_a_shard(repo: Path) -> None:
+    add(repo, "group/new-tool/pyproject.toml")
+    shards = {**GOOD, "three": Shard(projects=("group/new-tool",))}
+    assert ci_shards.problems(repo, shards) == []
+
+
 def test_mistakes_in_the_list_are_noticed(repo: Path) -> None:
     (repo / "tests" / "test_a.py").unlink()
     shards = {**GOOD, "three": Shard(projects=("app", "scripts")), "four": Shard()}
@@ -95,7 +113,9 @@ def test_the_shards_together_run_what_no_name_runs() -> None:
     each = [run for name in ci_shards.SHARDS for run in ci_shards.runs([name])]
     assert ci_shards.runs() == each
     folders = [folder for folder, _ in each if folder != "."]
-    assert sorted(folders) == sorted(str(p.parent.name) for p in ROOT.glob("*/pyproject.toml"))
+    listed = ci_shards._listed(ROOT)
+    projects = [str(p.parent) for p in listed if p.name == "pyproject.toml" and len(p.parts) > 1]
+    assert sorted(folders) == sorted(projects)
 
 
 @pytest.mark.parametrize("name", ["", "no-such-shard"])

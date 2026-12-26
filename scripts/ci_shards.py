@@ -27,6 +27,8 @@ PYTHONS = ("3.12", "3.14")
 
 # Same as python_files in the root pyproject.toml.
 TEST_FILE = re.compile(r"test_.*\.py|.*_test\.py")
+# The folders that pytest does not look into on its own (norecursedirs).
+SKIPPED_FOLDER = re.compile(r"\..*|.*\.egg|build|dist|venv|node_modules|_darcs|CVS|\{arch\}")
 
 
 class Shard(NamedTuple):
@@ -96,16 +98,19 @@ def problems(root: Path = ROOT, shards: Mapping[str, Shard] = SHARDS) -> list[st
     """Return what is wrong with the shards, one line for each problem.
 
     Every project folder and every test file outside of them must be in exactly one shard.
+    A test file in a project must be where pytest finds it.
     """
     listed = _listed(root)
     projects = {str(p.parent) for p in listed if p.name == "pyproject.toml" and len(p.parts) > 1}
-    files = {
-        str(p)
-        for p in listed
-        if TEST_FILE.fullmatch(p.name) and not projects & {str(parent) for parent in p.parents}
-    }
+    tests = [p for p in listed if TEST_FILE.fullmatch(p.name)]
+    files = {str(p) for p in tests if not projects & {str(parent) for parent in p.parents}}
     used = Counter(name for shard in shards.values() for name in (*shard.projects, *shard.files))
     found = [f"{name}: in no shard" for name in sorted((projects | files) - used.keys())]
+    found += [
+        f"{p}: in a folder that pytest skips"
+        for p in tests
+        if str(p) not in files and any(map(SKIPPED_FOLDER.fullmatch, p.parts[:-1]))
+    ]
     found += [f"{name}: in {count} shards" for name, count in sorted(used.items()) if count > 1]
     for title, shard in shards.items():
         if not (shard.projects or shard.files):
