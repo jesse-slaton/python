@@ -239,6 +239,19 @@ def test_the_target_is_always_one_of_the_computers(tmp_path: Path) -> None:
         assert generate_metadata(item, Target("arm64"), 1).architecture == computers
 
 
+def test_a_bundle_is_only_for_the_architecture_that_was_looked_at(
+    tmp_path: Path, details: mock.Mock
+) -> None:
+    """For another one it can have no app, or one with another version."""
+    for target, computers in (("x64", "x64"), ("arm64", "ARM64"), ("x86", "x86")):
+        details.return_value = MSIX
+        item = make_item(tmp_path, Target(target), "msix", architecture="neutral")
+        assert generate_metadata(item, Target(target), 1).architecture == computers
+        details.return_value = replace(MSIX, full_name="V.App_3001.1.0.0_neutral__id")
+        item = make_item(tmp_path, Target(target), "msix", architecture="neutral")
+        assert generate_metadata(item, Target(target), 1).architecture == "x86, x64, ARM64"
+
+
 @pytest.mark.parametrize(
     ("target", "kind", "types"),
     [

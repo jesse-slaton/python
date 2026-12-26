@@ -269,6 +269,9 @@ def generate_metadata(
         if name.lower() == target.architecture
         or (name in _COMPUTERS[installer.architecture] and name.lower() not in excluded)
     ]
+    if item.msix and item.msix.is_bundle:
+        # It can lack an app for another architecture, or have it in another version
+        computers = [name for name in computers if name.lower() == target.architecture]
     return TaniumDeployMetadata(
         vendor=package.publisher,
         product_name=package.name,
