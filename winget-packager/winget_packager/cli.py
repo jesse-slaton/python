@@ -24,13 +24,13 @@ from .manifest import (
     select_installer,
 )
 from .package_builder import Item, Target, fetch_item, replacing, safe_name, write_package
-from .source_client import WingetSource
+from .source_client import StoreSource, WingetSource
 
 _VERSIONS_SHOWN = 10
 
 
 def _package_argument(value: str) -> str:
-    """Accept a package ID such as 7zip.7zip."""
+    """Accept a package ID such as 7zip.7zip, or a product ID of the Store."""
     if PACKAGE_ID.fullmatch(value) is None:
         raise argparse.ArgumentTypeError(f"not a package ID such as 7zip.7zip: {value!r}")
     return value
@@ -67,6 +67,12 @@ Examples:
         """,
     )
     parser.add_argument("package", type=_package_argument, help="Package ID, such as 7zip.7zip")
+    parser.add_argument(
+        "--source",
+        choices=("winget", "msstore"),
+        default="winget",
+        help="winget, or msstore for a product ID of the Microsoft Store (default: winget)",
+    )
     parser.add_argument(
         "--version",
         type=_version_argument,
@@ -239,7 +245,7 @@ def _folder_name(choice: Choice) -> str:
 
 def _run(args: argparse.Namespace) -> int:
     """Show the package and build it; return the exit code."""
-    source = WingetSource()
+    source = StoreSource() if args.source == "msstore" else WingetSource()
     package = source.get_package(args.package, args.version)
     _print_package(package, source.get_versions(args.package))
     installer = select_installer(package, args.arch, args.scope, args.locale, args.installer_type)

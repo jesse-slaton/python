@@ -120,8 +120,8 @@ One command goes from a package ID to a folder that is ready for Tanium Deploy.
 
 ```mermaid
 flowchart TB
-  args(["Package ID, --version, --arch, --scope"]) --> source["WingetSource<br>find the version, check each file's hash"]
-  source <--> cdn[("winget's public source")]
+  args(["Package ID, --version, --arch, --scope"]) --> source["WingetSource or StoreSource<br>find the version, check each file's hash"]
+  source <--> cdn[("winget's public source<br>or the Microsoft Store")]
   source --> manifest["parse_package<br>read the manifest, check its text"]
   manifest --> select["select_installer<br>the best one that fits"]
   select -->|--list-only| done([Exit 0])

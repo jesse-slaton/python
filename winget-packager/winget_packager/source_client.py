@@ -1,12 +1,13 @@
-"""Client for winget's public package source.
+"""Clients for the two sources of winget: its own packages and the Microsoft Store.
 
-winget reads this content delivery network (CDN) itself. It is built from the repository
+winget reads its content delivery network (CDN) itself. It is built from the repository
 https://github.com/microsoft/winget-pkgs, and needs neither a sign-in nor Windows.
 """
 
 import functools
 import hashlib
 import io
+import json
 import re
 import sqlite3
 import struct
@@ -23,7 +24,7 @@ import yaml
 
 from tanium_common.download import fetch
 
-from .manifest import MSIX_TYPES, Package, parse_package
+from .manifest import MSIX_TYPES, STORE_ID, Package, parse_package
 from .versions import (
     Rival,
     bare_code,
@@ -305,3 +306,80 @@ class WingetSource:
             # A manifest that is not as expected. Another package must not fail for it, and
             # without an answer this one can have programs in the list
             return False
+
+
+class StoreSource:
+    """Reads products of the Microsoft Store from the source that winget uses for it.
+
+    Only products with their own installer (IDs that start with XP) can be packaged. For
+    the others Microsoft gives the files and the license only to a signed-in computer or
+    administrator, so their installers have the type msstore and no address.
+    """
+
+    URL = "https://storeedgefd.dsx.mp.microsoft.com/v9.0/packageManifests"
+    # The catalog differs between countries, and the source wants one
+    MARKET = "US"
+    # A product can have the name of any other, and without versions this one fits them all
+    UNKNOWN = Rival(
+        "other software (the Microsoft Store does not say which)", (), lists_codes=False
+    )
+
+    def __init__(self, session: requests.Session | None = None) -> None:
+        """Initialize the client, with an optional session for connection pooling."""
+        self.session = session or requests.Session()
+        self._get = functools.cache(self._ask)
+
+    def _ask(self, product_id: str) -> dict[str, Any]:
+        """Return the manifest of a product, whose only version is the current one."""
+        product_id = product_id.upper()
+        if STORE_ID.fullmatch(product_id) is None:
+            raise ValueError(f"Not an ID of the Microsoft Store: {product_id}")
+        url = f"{self.URL}/{product_id}?market={self.MARKET}"
+        try:
+            # It has never redirected, and nothing but HTTPS to this host protects the answer
+            content = fetch(self.session, url, lambda url: False, _MAX_FILE)
+        except requests.HTTPError as e:
+            if e.response is not None and e.response.status_code == requests.codes.not_found:
+                raise ValueError(
+                    f"The Microsoft Store has no {product_id} for the market {self.MARKET}"
+                ) from e
+            raise
+        with _reads(f"The Store's answer for {product_id}"):
+            try:
+                data = json.loads(content)["Data"]
+            except ValueError as e:
+                # Such as the page of a proxy that asks for a sign-in
+                raise ValueError(f"The Store's answer for {product_id} is no JSON: {e}") from e
+            if data["PackageIdentifier"] != product_id:
+                raise ValueError(f"The Store answered for {data['PackageIdentifier']!r}")
+            version = data["Versions"][0]
+            # The names and the publisher are in DefaultLocale here
+            locale = version["DefaultLocale"]
+            for text in (version["PackageVersion"], locale["PackageName"], locale["Publisher"]):
+                if not text or not isinstance(text, str):
+                    raise ValueError("The Store's answer has no version, name or publisher")
+            return {
+                **locale,
+                "PackageIdentifier": product_id,
+                "PackageVersion": version["PackageVersion"],
+                "Installers": version["Installers"],
+            }
+
+    def get_versions(self, package_id: str) -> list[str]:
+        """Return the only version that the Store offers."""
+        return [str(self._get(package_id)["PackageVersion"])]
+
+    def get_package(self, package_id: str, version: str | None = None) -> Package:
+        """Return a product.
+
+        Args:
+            package_id: The product ID, such as XPDP273C0XHQH2
+            version: The version that it must have; None for any
+
+        Raises:
+            ValueError: If there is no such product, or it has another version
+        """
+        package = parse_package(self._get(package_id))
+        if version not in (None, package.version):
+            raise ValueError(f"The Microsoft Store has only version {package.version}")
+        return replace(package, versions=(package.version,), rivals=(self.UNKNOWN,))
