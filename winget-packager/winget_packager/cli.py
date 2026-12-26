@@ -134,6 +134,8 @@ def _print_package(package: Package, versions: list[str]) -> None:
     print(f"Publisher: {package.publisher}")
     print(f"Version:   {package.version}")
     print(f"License:   {package.license}")
+    for agreement in package.agreements:
+        print(f"Agreement: {agreement}")
     print("\nInstallers:")
     for text in dict.fromkeys(map(_describe, package.installers)):
         print(f"  {text}")
@@ -255,6 +257,8 @@ def _run(args: argparse.Namespace) -> int:
     parts = [part for choice in (main, *dependencies) for part in choice.frameworks]
     for needed in {part.package.id: part for part in (*parts, *dependencies)}.values():
         print(f"Needs: {needed.package.id} {needed.package.version}, {_describe(needed.installer)}")
+        for agreement in needed.package.agreements:
+            print(f"  Agreement: {agreement}")
         _show_warnings(needed.package, needed.installer, skipped=False)
     _show_warnings(package, installer, skipped=args.dependencies == "skip")
     if args.list_only:

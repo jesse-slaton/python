@@ -35,6 +35,7 @@ PACKAGE = Package(
         ),
         Installer("portable", "arm64", "", "", "https://example.com/a", "", problem="no installer"),
     ),
+    agreements=("Terms: https://example.com/terms",),
     icon_url="https://example.com/a.ICO",
     icon_sha256="cd" * 32,
 )
@@ -52,6 +53,7 @@ RUNTIME = Package(
             other_dependencies=("Paper",),
         ),
     ),
+    agreements=("Terms of the runtime",),
 )
 
 
@@ -104,11 +106,12 @@ def test_the_package_is_shown(
     assert list(tmp_path.iterdir()) == []
     output = capsys.readouterr().out
     assert "Package:   App (Vendor.App)\n" in output
+    assert "Agreement: Terms: https://example.com/terms\n" in output
     assert "  x86, inno in a ZIP\n" in output
     assert "  arm64, portable (not usable: no installer)\n" in output
     assert "1.12, 1.11, 1.10, 1.9, 1.8, 1.7, 1.6, 1.5, 1.4, 1.3 and 2 more\n" in output
     assert "Selected: x64, msi, machine, en-US\n  https://example.com/a.msi\n" in output
-    assert "Needs: Vendor.Runtime 15.0, x64, burn, machine\n" in output
+    assert "Needs: Vendor.Runtime 15.0, x64, burn, machine\n  Agreement: Terms of the r" in output
     assert "Warning: Vendor.Runtime needs Paper, which winget does not provide\n" in output
     assert "Warning: Vendor.App needs Java, which winget does not provide\n" in output
     assert "not in the package" not in output

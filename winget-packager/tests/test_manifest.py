@@ -47,6 +47,18 @@ def test_the_package_is_read() -> None:
     assert (package.icon_url, package.icon_sha256) == (icon["IconUrl"], HASH.lower())
 
 
+def test_agreements_are_kept() -> None:
+    agreements = [
+        {"AgreementLabel": "Terms", "Agreement": "Read\nthis", "AgreementUrl": "https://x"},
+        {"AgreementLabel": "Pricing", "Agreement": "Free"},
+        {"AgreementUrl": "https://y"},
+        {"AgreementLabel": "", "Agreement": None},
+    ]
+    package = parse_package(make_manifest(Agreements=agreements))
+    assert package.agreements == ("Terms: Read this https://x", "Pricing: Free", "https://y")
+    assert parse_package(make_manifest()).agreements == ()
+
+
 def test_installers_inherit_what_they_do_not_say() -> None:
     package = parse_package(
         make_manifest(
@@ -259,6 +271,7 @@ def test_dependencies_and_windows_versions() -> None:
         ({"InstallerType": "exe"}, "no silent mode"),
         ({"InstallModes": ["interactive"]}, "no silent mode"),
         ({"AppsAndFeaturesEntries": [{"InstallerType": "msix"}]}, "it adds MSIX packages"),
+        ({"PackageVersion": "Unknown"}, "its version is unknown"),
         ({"InstallLocationRequired": "true"}, "needs an installation folder"),
     ],
 )
@@ -267,6 +280,12 @@ def test_an_installer_that_cannot_be_used_says_why(fields: dict[str, Any], probl
     assert problem in package.installers[0].problem
     with pytest.raises(ValueError, match=problem):
         select_installer(package, "x64", "machine")
+
+
+def test_an_unknown_version_can_be_given_by_the_installer() -> None:
+    entries = [{"DisplayVersion": "2.0"}]
+    installer = parse_one(PackageVersion="Unknown", AppsAndFeaturesEntries=entries)
+    assert (installer.problem, installer.display_version) == ("", "2.0")
 
 
 def test_an_installer_in_a_zip() -> None:

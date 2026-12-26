@@ -120,6 +120,7 @@ class Package:
     known_names: tuple[str, ...] = ()
     known_publishers: tuple[str, ...] = ()
     known_codes: tuple[str, ...] = ()
+    agreements: tuple[str, ...] = ()
     icon_url: str = ""
     icon_sha256: str = ""
 
@@ -159,6 +160,14 @@ def _list(value: Any) -> list[Any]:
     if not isinstance(value or [], list):
         raise ValueError(f"The manifest has {type(value).__name__} instead of a list")
     return value or []
+
+
+def _agreement(fields: dict[str, Any]) -> str:
+    """Return one agreement of the publisher as text: its label, what it says and its address."""
+    label, *rest = (
+        _text(fields.get(name)) for name in ("AgreementLabel", "Agreement", "AgreementUrl")
+    )
+    return ": ".join(filter(None, (label, " ".join(filter(None, rest)))))
 
 
 def _exit_code(value: Any) -> int:
@@ -230,6 +239,10 @@ def _find_problem(fields: dict[str, Any], kind: str, silent: str) -> str:
         and (not silent or not any(str(mode).startswith("silent") for mode in modes)),
         "it adds MSIX packages, which are not in the list of installed software": (
             kind not in MSIX_TYPES and bool(installed) and installed <= set(MSIX_TYPES)
+        ),
+        "its version is unknown, so no rule can detect it": (
+            str(fields["PackageVersion"]).lower() == "unknown"
+            and not any(e.get("DisplayVersion") for e in fields.get("AppsAndFeaturesEntries") or [])
         ),
         "it needs an installation folder": _is_true(fields.get("InstallLocationRequired")),
     }
@@ -334,6 +347,7 @@ def parse_package(manifest: dict[str, Any]) -> Package:
                 _parse_installer(_inherit(manifest, entry))
                 for entry in _list(manifest["Installers"])
             ),
+            agreements=tuple(filter(None, map(_agreement, _list(manifest.get("Agreements"))))),
             icon_url=_text(icons[0]["IconUrl"]) if icons else "",
             icon_sha256=str(icons[0]["IconSha256"]).lower() if icons else "",
         )

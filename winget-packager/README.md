@@ -247,7 +247,8 @@ can keep downloads away from private addresses.
 
 ## Good to Know
 
-- **Nobody accepts a license for you.** Read it before you deploy the package.
+- **Read the license and the agreements** before you deploy the package. The tool shows them
+  and puts them in the README, and warns when a switch of the installer seems to accept one.
 - **A restart is never started by the scripts.** When an installer asks for one, the script
   succeeds with a warning in the log. When Windows does not list the new version before the
   restart, the script fails, and the error says to restart and run it again.
