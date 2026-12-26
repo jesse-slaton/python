@@ -207,9 +207,10 @@ update again and again.
   a network. An entry without such a program is recorded only when its key is a product code.
 - **Nothing is recorded** when several entries are new, when an entry names no such program, when
   winget lists the same version for another package with this name, or when it lists no
-  readable version of one. For the last two, the metadata has no update operation, unless
-  winget lists a product code of an older version that only this package has.
-- **An older version beside the new one** stays in the record, and is removed with it.
+  readable version of one. For the last two, the metadata has an update operation
+  only when an older version can have a record, or a product code that only this package has.
+- **An older version beside the new one** stays in the record, and is removed with it, unless
+  the new one has replaced programs that both use.
 - **A script with administrator rights** does not trust a record in `HKCU`, because any program
   of that user can write there.
 

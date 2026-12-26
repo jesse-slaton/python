@@ -10,7 +10,7 @@ from tanium_common.powershell import in_comment, literal, log_setup, script_end
 
 from .manifest import MSI_TYPES, MSIX_TYPES, Installer, Package
 from .matching import LEGAL_FORMS, is_guid, limit_versions, name_pattern
-from .versions import UNCLEAR, Limits, are_readable, bare_code, has_same_numbers
+from .versions import UNCLEAR, Limits, are_readable, bare_code, has_same_numbers, is_newer
 
 _HEADER = r"""<#
 .SYNOPSIS
@@ -213,13 +213,33 @@ function Get-RecordLine {
     return "$Hash $($Entry.Path)"
 }
 
+# What a record has about the place of an entry
+function Get-LineOf {
+    param($Record, $Entry)
+
+    $Record.Entries | Where-Object { "$_".EndsWith(" $($Entry.Path)", 'OrdinalIgnoreCase') }
+}
+
 # Whether a record has an entry as it is now. Other programs can be on a network, so this looks
 # only at those of the entries in the record.
 function Test-Recorded {
     param($Record, $Entry)
 
-    $Lines = @($Record.Entries | Where-Object { "$_".EndsWith(" $($Entry.Path)", 'OrdinalIgnoreCase') })
+    $Lines = @(Get-LineOf $Record $Entry)
     return $Lines.Count -gt 0 -and (Get-RecordLine $Entry) -in $Lines
+}
+
+# Delete lines from a record. Another script can have recorded something new in the same place.
+function Clear-Record {
+    param($Software, [string[]]$Lines)
+
+    if (-not $Lines) { return }
+    try {
+        $Entries = @((Get-Record $Software).Entries | Where-Object { $_ })
+        $Rest = @($Entries | Where-Object { $_ -notin $Lines })
+        if ($Rest.Count -lt $Entries.Count) { Set-Record (Get-RecordPath $Software) $Rest }
+    }
+    catch { Write-Warning "The record is not deleted: $_" }
 }
 
 $Unclear = __UNCLEAR__
@@ -574,10 +594,15 @@ function Remove-Installed {
         Get-Entry $Everywhere.Types | Where-Object { $_.Name -and $_.Id -in $Codes }
     }
     $Others = @($(if ($Software.Identity) { $Kept } else { & $Find }) | Where-Object { $_ } | ForEach-Object { Get-EntryText $_ })
+    $Record, $Lines = (Get-Record $Software), @{}
+    foreach ($Entry in $Installed) { $Lines[$Entry.Path] = @(Get-LineOf $Record $Entry) }
     foreach ($Entry in $Installed) {
         $Gone = { Test-Gone $Software $Entry }
         # The removal of one entry can take others with it
-        if (& $Gone) { continue }
+        if (& $Gone) {
+            Clear-Record $Software $Lines[$Entry.Path]
+            continue
+        }
         Write-Host "Removing $(Format-Entry $Entry)"
         $Code, $Tries = 0, 60
         if ($Entry.Kind -eq 'for all users') {
@@ -589,7 +614,8 @@ function Remove-Installed {
         else {
             $Command = Get-RemoveCommand $Software $Entry
             # Removing the ones before it can take long, and meanwhile this one can have changed
-            $Now = Get-Entry $Software.Types | Where-Object { $_.Path -eq $Entry.Path }
+            # in its programs too, when only a record says what it is
+            $Now = Get-Installed $Software | Where-Object { $_.Path -eq $Entry.Path }
             if ((Get-EntryText $Now) -cne (Get-EntryText $Entry)) {
                 throw "This has changed while the script ran, so it is not removed: $(Format-Entry $Entry)"
             }
@@ -608,12 +634,7 @@ function Remove-Installed {
             Assert-ExitCode $Code $RestartCodes @(1605) 'The uninstaller'
         }
         if (-not $IsGone) { throw "$($Entry.Name) is still installed" }
-        $Record = $(if (-not $Software.Identity) { Get-Record $Software })
-        if ($Record -and ($Record.Entries | Where-Object { "$_".EndsWith(" $($Entry.Path)", 'OrdinalIgnoreCase') })) {
-            $Rest = @($Record.Entries | Where-Object { $_ -and -not $_.EndsWith(" $($Entry.Path)", 'OrdinalIgnoreCase') })
-            try { Set-Record (Get-RecordPath $Software) $Rest }
-            catch { Write-Warning "The record is not deleted: $_" }
-        }
+        Clear-Record $Software $Lines[$Entry.Path]
     }
     # The removal of one entry can bring back another, and an uninstaller can move its entry,
     # also to the other part of the list or over another entry
@@ -662,9 +683,8 @@ function Get-NewEntry {
 
 # Record the entry that an installer added or changed. The record must not be wrong: there is
 # none when something else has changed too. Without it the scripts only refuse more often.
-# $Recorded are the entries that were in the record right before that.
 function Save-Record {
-    param($Software, [string[]]$Before, [string[]]$Recorded)
+    param($Software, [string[]]$Before)
 
     if (-not $Software.CanRecord -or -not $Software.Rivals) { return }
     try {
@@ -693,10 +713,12 @@ function Save-Record {
             Write-Warning 'The new entry names no program of its own. Another edition could write the same, so it is not recorded'
             return
         }
-        # An older version can stay beside the new one, and use the same program, which is new now
+        # An older version can stay beside the new one. Its line counts no more when the new one has
+        # replaced its programs, because somebody else could have done that too
+        $Record = Get-Record $Software
         $Lines = @(Get-Entry $Software.Types |
-                Where-Object { $_.Path -ne $Mine[0].Path -and "$($_.Path)`n$($_.Content)" -in $Recorded } |
-                ForEach-Object { Get-RecordLine $_ })
+                Where-Object { $_.Path -ne $Mine[0].Path -and (Test-Recorded $Record $_) } |
+                ForEach-Object { Get-LineOf $Record $_ })
         # After the list was read for the last time, which can have found another one
         if ($Unreadable.Count -gt 0) {
             Write-Warning 'Some entries cannot be read, so it is not certain which one is new, and nothing is recorded'
@@ -800,12 +822,6 @@ function Install-Software {
     # An MSIX package has nothing to do with these entries, so they must not stop it
     $Types = @(if (-not $Software.Identity) { $Roots.Keys })
     $Before = @(Get-Entry $Types | ForEach-Object { "$($_.Path)`n$($_.Content)" })
-    $Recorded = @()
-    if ($Software.CanRecord) {
-        $Record = Get-Record $Software
-        $Recorded = @(Get-Entry $Software.Types | Where-Object { Test-Recorded $Record $_ } |
-                ForEach-Object { "$($_.Path)`n$($_.Content)" })
-    }
 
     # The last look, right before the installer runs
     if (Test-UpToDate $Software) {
@@ -834,7 +850,7 @@ function Install-Software {
         throw "The installer reported success, but $($Software.Name) $($Software.Needed) is not installed. Found: $Found. Not certain: $(Format-Similar $Software). New in Windows' list: $(Format-Entry @($New))$(if ($RestartNeeded) { '. The installer asks for a restart: restart the computer, and then run this again' })"
     }
     Write-Host "Installed: $Found"
-    Save-Record $Software $Before $Recorded
+    Save-Record $Software $Before
 }
 
 # Whether something that the software needs is there. When nothing tells it from another package,
@@ -1016,7 +1032,7 @@ class Software:
         own = {bare_code(code) for code in self.installer.product_codes}
         return (
             not self.limits.exact
-            or self.can_record
+            or self.has_records
             or any(bare_code(code) not in own for code in self.exact_codes)
         )
 
@@ -1027,15 +1043,22 @@ class Software:
         A rival with the same version could write the same entry. This only finds those that
         winget lists. The programs that an entry names have to show the others.
         """
+        return self._can_record(self.version)
+
+    @property
+    def has_records(self) -> bool:
+        """Whether there can be a record of this version or of an older one."""
+        older = (text for text in self.package.versions if is_newer(self.version, text))
+        return self.can_record or any(map(self._can_record, older))
+
+    def _can_record(self, own: str) -> bool:
         rivals = [rival for rival in self.package.rivals if rival.id in self.limits.rivals]
         return (
             bool(rivals)
-            and are_readable([self.version])
+            and are_readable([own])
             and all(are_readable(rival.versions) for rival in rivals)
             and not any(
-                has_same_numbers(self.version, version)
-                for rival in rivals
-                for version in rival.versions
+                has_same_numbers(own, version) for rival in rivals for version in rival.versions
             )
         )
 

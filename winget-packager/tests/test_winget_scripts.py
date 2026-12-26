@@ -1317,20 +1317,57 @@ def test_an_older_version_beside_the_new_one_is_known_too(computer: Computer) ->
     assert record(computer) == []
 
 
+def record_two(computer: Computer, change: str = "") -> tuple[dict[str, Any], dict[str, Any]]:
+    """Install a new version beside the old one, each with a program of its own."""
+    old = recorded(computer, make_uncertain())
+    program = computer.add("Program Files/App/new.exe")
+    new = {**old, "Key": "App2_is1", "DisplayVersion": "1.10.5", "DisplayIcon": program}
+    script = install(make_uncertain(version="1.10.5"), update=True)
+    computer.succeeds("Recorded in", script, [old, new], CHANGE=change)
+    return old, new
+
+
 @needs_powershell
-def test_an_older_version_that_uses_the_same_program_stays_known(computer: Computer) -> None:
-    program = computer.add("Program Files/App/app.exe")
-    old = entry("1.10", UninstallString=computer.uninstaller, DisplayIcon=program)
-    new = {**old, "Key": "App2_is1", "DisplayVersion": "1.10.5"}
-    computer.set()
-    computer.succeeds("Recorded in", install(make_uncertain()), [old])
-    newer = make_uncertain(version="1.10.5")
-    # The new installer replaces the program that both entries name
-    computer.succeeds("Recorded in", install(newer, update=True), [old, new], CHANGE=program)
+def test_an_older_version_whose_program_is_replaced_is_not_known(computer: Computer) -> None:
+    """The new installer has done that here, but somebody else could have."""
+    old, new = record_two(computer, change=computer.uninstaller)
     [content] = record(computer)
-    assert len(content["Entries"]) == 2
-    computer.succeeds("App is removed", remove(newer), [new], [])
+    assert len(content["Entries"]) == 1
+    result = computer.run(remove(make_uncertain(version="1.10.5")), [old])
+    assert result.returncode == 0, result.stderr
+    assert "not certain to be the same, so it is left alone: App 1.10 " in result.stdout
+    assert new["DisplayIcon"] not in result.stdout
     assert record(computer) == []
+
+
+@needs_powershell
+def test_one_uninstaller_can_take_two_entries_out_of_the_record(computer: Computer) -> None:
+    record_two(computer)
+    before = len(computer.work)
+    computer.succeeds("App is removed", remove(make_uncertain(version="1.10.5")), [])
+    assert (len(computer.work), record(computer)) == (before + 1, [])
+
+
+@needs_powershell
+def test_a_program_that_changes_before_its_turn_is_not_run(computer: Computer) -> None:
+    """The entry is as it was, but the record no longer says what it is."""
+    _, new = record_two(computer)
+    before = len(computer.work)
+    script = remove(make_uncertain(version="1.10.5"))
+    computer.fails("so it is not removed: App 1.10.5", script, [new], CHANGE=new["DisplayIcon"])
+    assert len(computer.work) == before + 1
+
+
+@needs_powershell
+def test_what_another_script_records_meanwhile_stays(computer: Computer) -> None:
+    recorded(computer, make_uncertain())
+    line = f"NEW {MACHINE}\\App_is1"
+    script, look = remove(make_uncertain()), "    if (-not $Lines) { return }\n"
+    assert script.count(look) == 1
+    write = "    Set-ItemProperty -LiteralPath (Get-RecordPath $Software) -Name 'Entries' "
+    write += f"-Value @('{line}') -Type MultiString\n"
+    computer.succeeds("App is removed", script.replace(look, look + write), [])
+    assert record(computer) == [{"Entries": [line]}]
 
 
 @needs_powershell

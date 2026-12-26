@@ -795,6 +795,20 @@ def test_the_code_of_an_older_version_is_enough_for_an_update(
     assert item.software.is_older_recognized is is_updated
 
 
+def test_the_record_of_an_older_version_is_enough_for_an_update(tmp_path: Path) -> None:
+    """This version has none, because the other package has the same one."""
+    package = replace(make_package(), rivals=(replace(BETA, versions=("1.10",)),))
+    for versions, is_enough in ((("1.10",), False), (("1.10", "1.11"), False), (("1.9",), True)):
+        item = make_item(tmp_path, kind="inno", package=replace(package, versions=versions))
+        assert not item.software.can_record
+        assert item.software.has_records is item.software.is_older_recognized is is_enough
+    write_package(tmp_path, item, MACHINE)
+    assert "The record is below" in read(tmp_path)["README.md"]
+    # The Store says nothing about the others
+    package = replace(package, versions=("1.9",), rivals=(StoreSource.UNKNOWN,))
+    assert not make_item(tmp_path, kind="inno", package=package).software.is_older_recognized
+
+
 def test_the_readme_explains_a_dependency_with_rivals(tmp_path: Path) -> None:
     runtime = replace(make_package("Runtime"), id="V.Run", rivals=(BETA,))
     item = replace(make_item(tmp_path), first=(make_item(tmp_path, package=runtime),))

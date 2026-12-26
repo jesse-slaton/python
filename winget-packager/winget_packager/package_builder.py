@@ -270,7 +270,7 @@ def _certain_copies(software: Software) -> str:
     """Say what the scripts can update and remove when nothing tells a package from another."""
     copies = ["versions with a product code that is known to be of this package alone"] * bool(
         software.exact_codes
-    ) + ["the copy that the install script has recorded"] * software.can_record
+    ) + ["the copy that the install script has recorded"] * software.has_records
     return f"only {' and '.join(copies)}" if copies else "nothing"
 
 
@@ -584,7 +584,7 @@ product, and the scripts and rules leave them alone."""
     if software.limits.exact:
         rivals = ", ".join(map(_code, software.limits.rivals))
         record = ""
-        if software.can_record:
+        if software.has_records:
             record = """
 The record is below `SOFTWARE\\WingetPackager\\Installed` in the registry. It counts only as long
 as nothing changes the entry in Windows' list or the programs that it names, as an update that
