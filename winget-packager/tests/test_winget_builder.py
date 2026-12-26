@@ -406,8 +406,9 @@ def test_the_package_is_complete(tmp_path: Path) -> None:
         "tanium-deploy-metadata.json",
         "README.md",
     }
-    assert "is not installed" not in files["Install-V.App.ps1"].split("try {")[1]
-    assert 'throw "$($Main.Name)$($Main.Range) is not installed. ' in files["Update-V.App.ps1"]
+    only_update = 'throw "$($Main.Name)$($Main.Range) is not installed. '
+    assert only_update not in files["Install-V.App.ps1"]
+    assert only_update in files["Update-V.App.ps1"]
     for name in ("Install", "Update", "Remove"):
         assert f'"{name}-V.App.log"' in files[f"{name}-V.App.ps1"]
         assert "$UserScope = $false" in files[f"{name}-V.App.ps1"]
@@ -477,6 +478,23 @@ def test_text_cannot_format_the_readme(tmp_path: Path) -> None:
     assert "stands for ``` ^<img> +\\[a\\]" in readme
 
 
+@pytest.mark.parametrize(
+    "address", ["https://example.com/a_b", "HTTP://x", "www.example.com", "me@example.com"]
+)
+def test_an_address_is_no_link_in_the_readme(tmp_path: Path, address: str) -> None:
+    package = replace(make_package(f"App {address} *x*"), homepage=address)
+    write_package(tmp_path, make_item(tmp_path, package=package, kind="inno"), MACHINE)
+    readme = read(tmp_path)["README.md"]
+    assert rf"# App `{address}` \*x\* 1.10" in readme
+    assert f"- **Homepage**: `{address}`\n" in readme
+
+
+def make_old(folder: Path) -> None:
+    """Fill a folder with what every package has."""
+    for name in ("tanium-deploy-metadata.json", "README.md", "Remove-V.App.ps1"):
+        (folder / name).write_text("good")
+
+
 def test_a_new_package_takes_the_place_of_the_old_one(tmp_path: Path) -> None:
     folder = tmp_path / "packages" / "app"
     for version in ("1", "2"):
@@ -496,7 +514,7 @@ def test_a_failed_build_changes_nothing(tmp_path: Path, error: BaseException) ->
         raise error
     assert list(tmp_path.iterdir()) == []
     with replacing(folder) as new:
-        (new / "tanium-deploy-metadata.json").write_text("good")
+        make_old(new)
     with pytest.raises(type(error)), replacing(folder) as new:
         (new / "tanium-deploy-metadata.json").touch()
         raise error
@@ -509,7 +527,7 @@ def test_an_interrupted_swap_gives_the_old_package_back(
 ) -> None:
     folder = tmp_path / "app"
     with replacing(folder) as new:
-        (new / "tanium-deploy-metadata.json").write_text("good")
+        make_old(new)
     rename = Path.rename
 
     def fail_once(path: Path, target: Path) -> Path:
@@ -531,16 +549,59 @@ def test_only_a_package_is_replaced(tmp_path: Path) -> None:
     (folder / "notes.txt").touch()
     with pytest.raises(ValueError, match="not a package, so it is not replaced"), replacing(folder):
         pass
-    (folder / "notes.txt").unlink()
+    # A copy of one file does not make it one
+    (folder / "tanium-deploy-metadata.json").touch()
+    with pytest.raises(ValueError, match="not a package, so it is not replaced"), replacing(folder):
+        pass
+    assert len(list(folder.iterdir())) == 2
+    for path in folder.iterdir():
+        path.unlink()
     with replacing(folder) as new:
         (new / "a").touch()
     assert (folder / "a").exists()
 
 
+@pytest.mark.parametrize("is_there", [False, True])
+def test_a_folder_that_changes_during_the_build_is_kept(tmp_path: Path, is_there: bool) -> None:
+    folder = tmp_path / "app"
+    folder.mkdir()
+    if is_there:
+        make_old(folder)
+    with pytest.raises(ValueError, match="has changed during the build"), replacing(folder) as new:
+        (new / "a").touch()
+        (folder / "notes.txt").write_text("mine")
+    assert list(tmp_path.iterdir()) == [folder]
+    assert (folder / "notes.txt").read_text() == "mine"
+    assert not (folder / "a").exists()
+
+
+def test_the_old_package_is_never_lost(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Somebody else puts another folder in its place between the two steps."""
+    folder = tmp_path / "app"
+    folder.mkdir()
+    make_old(folder)
+    rename = Path.rename
+
+    def interfere(path: Path, target: Path) -> Path:
+        if target == folder:
+            folder.mkdir()
+            (folder / "theirs").touch()
+        return rename(path, target)
+
+    monkeypatch.setattr(Path, "rename", interfere)
+    is_moved = pytest.raises(ValueError, match=r"What was in .*app is now in ")
+    with is_moved as caught, replacing(folder):
+        pass
+    (old,) = (path for path in tmp_path.iterdir() if path != folder)
+    assert str(old) in str(caught.value)
+    assert (old / "README.md").read_text() == "good"
+    assert [path.name for path in folder.iterdir()] == ["theirs"]
+
+
 def test_a_link_or_a_file_is_not_replaced(tmp_path: Path) -> None:
     package, link, broken, file = (tmp_path / name for name in ("app", "link", "broken", "file"))
     with replacing(package) as new:
-        (new / "tanium-deploy-metadata.json").write_text("good")
+        make_old(new)
     link.symlink_to(package)
     broken.symlink_to(tmp_path / "nowhere")
     file.touch()
@@ -556,7 +617,7 @@ def test_a_junction_is_not_replaced(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     """Windows has another kind of link to a folder, which only Python on Windows can see."""
     folder = tmp_path / "app"
     with replacing(folder) as new:
-        (new / "tanium-deploy-metadata.json").touch()
+        make_old(new)
     monkeypatch.setattr(Path, "is_junction", lambda path: path == folder)
     with pytest.raises(ValueError, match="link or a file"), replacing(folder):
         pass

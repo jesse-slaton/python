@@ -81,21 +81,40 @@ script stops too, because its installer could replace that. You can then:
 - Or, when you know that none of your computers has these other packages, change the line
   `Rivals = ...` to `Rivals = @()` in every script of this package. Then the name, the
   publisher and the version are enough. **Undo this before one of the other packages is
-  installed anywhere.** The scripts would take it for this one."""
+  installed anywhere**, also in the copy that Tanium has: a new build here does not change
+  that one. The scripts would take the other software for this one, and could remove it."""
+
+
+def _is_package(folder: Path) -> bool:
+    """Tell whether a folder has what every package has, and not only a copy of one file."""
+    names = [path.name for path in folder.iterdir() if path.is_file()]
+    scripts = [name for name in names if name.startswith("Remove-") and name.endswith(".ps1")]
+    return bool(scripts) and {_METADATA_FILE, "README.md"} <= set(names)
+
+
+def _list_files(folder: Path) -> dict[Path, tuple[int, int]]:
+    """Return everything in a folder with its size and time, to see whether it has changed."""
+    return {
+        path.relative_to(folder): (path.lstat().st_size, path.lstat().st_mtime_ns)
+        for path in folder.rglob("*")
+    }
 
 
 @contextmanager
 def replacing(folder: Path) -> Iterator[Path]:
     """Give a new folder to build in, which takes the place of another one at the end.
 
-    So no file of an earlier build stays, and a build that fails changes nothing.
+    So no file of an earlier build stays, nor one that somebody has added to it, and a build
+    that fails changes nothing.
 
     Raises:
-        ValueError: If there is something else in the folder's place
+        ValueError: If there is something else in the folder's place, if it changes during
+            the build, or if the older package cannot be put back
     """
     if folder.is_symlink() or folder.is_junction() or (folder.exists() and not folder.is_dir()):
         raise ValueError(f"This is a link or a file, so it is not replaced: {folder}")
-    if folder.exists() and any(folder.iterdir()) and not (folder / _METADATA_FILE).is_file():
+    before = _list_files(folder) if folder.exists() else {}
+    if before and not _is_package(folder):
         raise ValueError(f"This is not a package, so it is not replaced: {folder}")
     folder.parent.mkdir(parents=True, exist_ok=True)
     new, old = (folder.with_name(f".{folder.name}.{uuid4().hex}") for _ in range(2))
@@ -104,12 +123,26 @@ def replacing(folder: Path) -> Iterator[Path]:
         yield new
         if folder.exists():
             folder.rename(old)
+            # Only now can nobody put something into it by its name
+            if _list_files(old) != before:
+                raise ValueError(
+                    f"This has changed during the build, so it is not replaced: {folder}"
+                )
         new.rename(folder)
+    except BaseException as error:
+        if old.exists():
+            try:
+                if folder.exists():
+                    raise FileExistsError(f"{folder} is there again")
+                old.rename(folder)
+            except OSError as problem:
+                raise ValueError(
+                    f"{error}. What was in {folder} is now in {old}: {problem}"
+                ) from error
+        raise
     finally:
-        if old.exists() and not folder.exists():
-            old.rename(folder)
-        for leftover in (new, old):
-            shutil.rmtree(leftover, ignore_errors=True)
+        shutil.rmtree(new, ignore_errors=True)
+    shutil.rmtree(old, ignore_errors=True)
 
 
 # Windows takes these for devices, also with an extension
@@ -350,8 +383,15 @@ def generate_metadata(
 
 
 def _markdown(text: str) -> str:
-    """Escape text from a manifest that would format the README or add a link to it."""
-    return re.sub(r"[\\`*_\[\]<>&|~#!]", r"\\\g<0>", text)
+    """Escape text from a manifest that would format the README or add a link to it.
+
+    An address is shown as code, because a viewer can make a link of it without any markup.
+    """
+    parts = re.split(r"(\S*(?:://|www\.|@)\S*)", text, flags=re.IGNORECASE)
+    return "".join(
+        _code(part) if index % 2 else re.sub(r"[\\`*_\[\]<>&|~#!]", r"\\\g<0>", part)
+        for index, part in enumerate(parts)
+    )
 
 
 def _code(text: str) -> str:
@@ -395,7 +435,8 @@ user who is signed in, and the scripts only at that of the active one.
 Windows adds this app for all users. Each user gets it at the next sign-in, and those who
 are signed in now do not have it yet. When only some users have the app, the rules count it
 as installed, but the scripts do not. So Tanium can leave out the installation on such a
-computer. The update adds the app for all, and the removal takes it from everybody.
+computer, and it offers the update only when a user has an older version. To have the app for
+all users there, run the install script as an administrator. The removal takes it from everybody.
 """
     notes += "".join(f"\n**Check this:** {_markdown(text)}.\n" for text in item.warnings)
     if installer.upgrade_behavior == "uninstallPrevious":
