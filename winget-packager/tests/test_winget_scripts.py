@@ -1092,7 +1092,10 @@ def test_a_dependency_that_nothing_tells_from_another_package(computer: Computer
     other = make_software("exe", package=make_package("Two"), version="3.0")
     two = entry("3.0", DisplayName="Two", Key="Two")
     both = install(make_software(), dependencies=[dependency, other])
-    computer.succeeds("Installed: Two 3.0", both, [one, two, entry()])
+    result = computer.run(both, [one, two, entry()])
+    assert result.returncode == 0, result.stderr
+    assert "Installed: Two 3.0" in result.stdout
+    assert message in result.stdout
     assert len(computer.work) == 3
     # One that is too old, and one that is there before the software
     for there in ([{**one, "DisplayVersion": "1.9"}, entry()], [one]):

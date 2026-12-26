@@ -680,9 +680,6 @@ try {
 __USER_CHECK__    $IsThere = Test-UpToDate $Main
     # Also what the software needs, so that running this again can repair it
     if ($IsThere -and -not ($Dependencies | Where-Object { -not (Test-Dependency $_) })) {
-        foreach ($Software in $Dependencies | Where-Object { -not (Test-UpToDate $_) }) {
-            Write-Warning "$($Main.Name) needs $($Software.Name), and it is not certain that this is it: $(Format-Similar $Software)"
-        }
         Write-Host "$($Main.Name) $($Main.Version) or newer is installed: nothing to do"
     }
     else {
@@ -711,6 +708,11 @@ __UPDATE_CHECK__        try {
                 throw "$Problem. It is not known whether $Names is still installed, because these entries cannot be read: $Unknown"
             }
             throw "$Problem. The older version of $Names has already been removed, so it is missing now. Run the INSTALL operation of this package: an update needs an installed version"
+        }
+    }
+    if ($IsThere) {
+        foreach ($Software in $Dependencies | Where-Object { -not (Test-UpToDate $_) }) {
+            Write-Warning "$($Main.Name) needs $($Software.Name), and it is not certain that this is it: $(Format-Similar $Software)"
         }
     }
 """
