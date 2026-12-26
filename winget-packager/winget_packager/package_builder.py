@@ -254,6 +254,8 @@ def fetch_item(
         version = msix.app_version if target.user else msix.version
     if VERSION.fullmatch(version) is None:
         raise ValueError(f"{package.id} has an unexpected version in Windows' list: {version!r}")
+    if version.lower() == "unknown":
+        raise ValueError(f"The version of {package.id} is unknown, so no rule can detect it")
     identity = ""
     if msix:
         # It ends up in a rule, and has parts that nothing has checked, such as a resource ID

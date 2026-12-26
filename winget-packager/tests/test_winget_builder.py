@@ -364,6 +364,20 @@ def test_a_version_cannot_change_a_rule(tmp_path: Path, version: str) -> None:
         make_item(tmp_path, display_version=version)
 
 
+def test_an_unknown_version_is_refused_after_a_look_into_the_file(
+    tmp_path: Path, details: mock.Mock
+) -> None:
+    package = make_package(version="Unknown")
+    details.return_value = MsiProduct("App", "1.2.3", "Vendor", CODE, "")
+    assert make_item(tmp_path, package=package).software.version == "1.2.3"
+    details.return_value = MsiProduct("App", "unknown", "Vendor", CODE, "")
+    with pytest.raises(ValueError, match=r"version of V\.App is unknown, so no rule can"):
+        make_item(tmp_path, package=package)
+    details.return_value = None
+    with pytest.raises(ValueError, match=r"version of V\.App is unknown"):
+        make_item(tmp_path, kind="inno", display_version="Unknown")
+
+
 def test_a_series_that_nothing_shows_is_refused(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match=r"V\.App\.7 is for the series 7, but Windows lists it"):
         make_item(tmp_path, package=replace(make_package(), id="V.App.7"))
