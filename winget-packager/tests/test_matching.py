@@ -1,11 +1,12 @@
 """Tests for the names and versions that belong to a package."""
 
 import re
+from dataclasses import replace
 
 import pytest
 
 from winget_packager.manifest import Package
-from winget_packager.matching import is_guid, limit_versions, name_pattern
+from winget_packager.matching import is_guid, is_known, limit_versions, name_pattern
 from winget_packager.versions import Limits, Rival
 
 
@@ -213,3 +214,35 @@ def test_a_guid() -> None:
         "",
     ):
         assert not is_guid(text)
+
+
+@pytest.mark.parametrize(
+    ("package_id", "name", "publisher", "known"),
+    [
+        ("V.App", "App", "Vendor", True),
+        ("V.App", "App 2.1 (x64)", "VENDOR (tm), Inc.", True),
+        ("V.App", "App release 0.85 (64-bit)", "Vendor", True),
+        ("V.App.21", "App with Tools 21.0.1+2 (x64)", "V.e.n.d.o.r Ltd", True),
+        # winget has left 21 in this name, and nothing says that it is a version
+        ("V.App", "App with Tools 21.0.1+2 (x64)", "Vendor", False),
+        ("V.App.21", "App with Tools", "Vendor", True),
+        # Here 21 is no part of a version, so nobody has looked for "App with Tools"
+        ("V.App.7", "App with Tools 7.0.1", "Vendor", False),
+        ("V.App", "App 2", "Vendor", False),
+        ("V.App", "App Pro", "Vendor", False),
+        # A legal form is one only after another word
+        ("V.App", "App", "SP Vendor SPA", True),
+        ("V.App", "App", "Vendor Tools", False),
+        ("V.App", "App", "", False),
+    ],
+)
+def test_the_names_that_winget_knows(
+    package_id: str, name: str, publisher: str, known: bool
+) -> None:
+    package = replace(
+        make_package("App", package_id),
+        known_names=("app", "app(X64)", "appwithtools21"),
+        known_publishers=("vendor", "spvendor"),
+        versions=("7.0.1",) if package_id == "V.App.7" else ("21.0.1.2",),
+    )
+    assert is_known(package, name, publisher) is known

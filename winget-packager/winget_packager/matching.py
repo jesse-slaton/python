@@ -3,7 +3,16 @@
 import re
 
 from .manifest import Package
-from .versions import LANGUAGES, Limits, find_limits, is_newer, numbers_in_id, tie
+from .versions import (
+    LANGUAGES,
+    Limits,
+    bare_name,
+    find_limits,
+    is_newer,
+    names_of,
+    numbers_in_id,
+    tie,
+)
 
 # What can follow the words of a publisher's name, as winget compares publishers
 LEGAL_FORMS = (
@@ -36,6 +45,13 @@ def is_guid(text: str) -> bool:
     entry in Windows' list.
     """
     return _GUID.fullmatch(text) is not None
+
+
+def has_unusual_remark(name: str) -> bool:
+    """Tell whether a name ends with a remark that Windows may not show, such as (LTS)."""
+    remark = re.search(r" \(([^()]*)\)$", name)
+    usual = rf"(?:{_VERSION}|{_ARCHITECTURE}|{_LANGUAGE}|user)"
+    return bool(remark and not re.fullmatch(usual, remark[1], re.IGNORECASE))
 
 
 def _escape(text: str) -> str:
@@ -109,6 +125,46 @@ def name_pattern(package: Package, version: str, display_name: str = "") -> str:
     )
 
 
+def _publisher_key(name: str) -> str:
+    """Return a publisher's name as winget compares it, and as the scripts do."""
+    # Without remarks in brackets, and with s.r.o. as one word
+    name = re.sub(r"(?<=\b\w)[./](?=\w\b)", "", re.sub(r"\([^()]*\)", "", name))
+    words: list[str] = []
+    for word in filter(None, re.split(r"[\W_]+", name)):
+        if words and word.upper() in LEGAL_FORMS.split():
+            break
+        words.append(word)
+    return "".join(words).lower()
+
+
+def is_known(package: Package, name: str, publisher: str) -> bool:
+    """Tell whether winget's index has a name and a publisher for a package.
+
+    Its rivals were found with those names. With another one the software can have other
+    rivals. This compares almost as winget does, and a difference only makes a name unknown.
+    """
+    version = rf"(?<![0-9A-Za-z])(?:version |release |v)?{_VERSION}(?![0-9A-Za-z])"
+    text = re.sub(version, " ", name, flags=re.IGNORECASE)
+    text = re.sub(rf"\b{_ARCHITECTURE}\b|\({_LANGUAGE}\)", " ", text, flags=re.IGNORECASE)
+    text = re.sub(r"[\W_]+", "", text).lower()
+    # The same names as in the search: without a number in the ID, only those of the index
+    known = set(map(bare_name, package.known_names))
+    if numbers_in_id(package.id):
+        known |= names_of(known, package.versions).keys()
+    return text in known and _publisher_key(publisher) in package.known_publishers
+
+
+def _names(name: str, number: str) -> bool:
+    """Tell whether a name has a number from an ID."""
+    return re.search(rf"(?<![0-9.]){re.escape(number)}(?![0-9])", name) is not None
+
+
+def names_series(package: Package, display_name: str = "") -> bool:
+    """Tell whether a package's name in Windows' list has the number of its series."""
+    numbers = [number.replace("_", ".") for number in numbers_in_id(package.id)]
+    return bool(numbers) and all(_names(display_name or package.name, n) for n in numbers)
+
+
 def limit_versions(package: Package, version: str, display_name: str = "") -> Limits:
     """Limit the versions that belong to a package: its own series, and no rival's version.
 
@@ -129,7 +185,7 @@ def limit_versions(package: Package, version: str, display_name: str = "") -> Li
             own = max(
                 own, series, key=lambda limits: limits.lowest.count(".") if limits.lowest else -1
             )
-        elif not re.search(rf"(?<![0-9.]){re.escape(dotted)}(?![0-9])", name):
+        elif not _names(name, dotted):
             raise ValueError(
                 f"{package.id} is for the series {dotted}, but Windows lists it as {name!r}"
                 f" with the version {version}. Nothing there tells it from another series"
