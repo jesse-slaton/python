@@ -89,12 +89,12 @@ def make_software(package_id: str) -> Software:
 def find_certain(folder: Path) -> dict[str, set[str]]:
     """Return the packages whose software each package's script would touch."""
     entries = [(owner, entry) for owner, data in PACKAGES.items() for entry in data["listed"]]
-    # And the other versions of each
+    # And the other versions of each, in every part of the list that has one
     entries += [
-        (owner, [name, version, publisher, "", "", "64"])
+        (owner, [data["listed"][0][0], version, data["listed"][0][2], "", "", bits])
         for owner, data in PACKAGES.items()
         for version in data["versions"]
-        for name, _, publisher, *_ in data["listed"][:1]
+        for bits in sorted({entry[5] for entry in data["listed"]})
     ]
     view = r"HKLM:\Software\{}Microsoft\Windows\CurrentVersion\Uninstall"
     listed = [
