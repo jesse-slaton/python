@@ -17,7 +17,8 @@ from .versions import Rival
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-PACKAGE_ID = re.compile(r"[^\W_][\w&!,+@-]*(?:\.[\w&!,+@-]+)+|[0-9A-Z]{12,14}")
+PACKAGE_ID = re.compile(r"[^\W_][\w&!,+@-]*(?:\.[\w&!,+@-]+)+|[0-9A-Za-z]{12,14}")
+STORE_ID = re.compile(r"[0-9A-Z]{12,14}")
 VERSION = re.compile(r"[A-Za-z0-9(][A-Za-z0-9 ._+~@#,()-]*")
 _SHA256 = re.compile(r"[0-9A-Fa-f]{64}")
 

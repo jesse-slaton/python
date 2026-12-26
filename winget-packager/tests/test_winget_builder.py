@@ -22,6 +22,7 @@ from winget_packager.package_builder import (
     safe_name,
     write_package,
 )
+from winget_packager.source_client import StoreSource
 from winget_packager.versions import Rival
 
 MACHINE, USER = Target(), Target(user=True)
@@ -726,6 +727,36 @@ def test_a_minimum_counts_only_when_windows_shows_the_same_versions(
 ) -> None:
     item = make_item(tmp_path, display_version=shown)
     assert item.as_dependency(minimum).software.needed == needed
+
+
+def test_a_store_product_has_one_unknown_rival(tmp_path: Path, details: mock.Mock) -> None:
+    """The Store lists no other names, so the name in the MSI file adds nothing."""
+    details.return_value = MsiProduct("App Pro", "1.10", "Vendor", CODE, "")
+    package = replace(make_package(), rivals=(StoreSource.UNKNOWN,), license="", homepage="")
+    item = make_item(tmp_path, package=package, product_codes=(CODE.replace("1}", "2}"),))
+    assert item.package.rivals == (StoreSource.UNKNOWN,)
+    assert item.software.exact_codes == (CODE,)
+    write_package(tmp_path, item, MACHINE)
+    readme = read(tmp_path)["README.md"]
+    assert f"This can be mistaken for `{StoreSource.UNKNOWN.id}`.\n" in readme
+    assert "winget also has" not in readme + "".join(item.warnings)
+    assert "- **Homepage**: not given\n- **License**: not given. Nobody was asked" in readme
+    assert "updateOperation" in read(tmp_path)["tanium-deploy-metadata.json"]
+
+
+def test_no_update_is_suggested_that_would_always_refuse(tmp_path: Path) -> None:
+    """The Store says nothing that tells an installer of another type from other software."""
+    package = replace(make_package(), rivals=(StoreSource.UNKNOWN,))
+    item = make_item(tmp_path, kind="inno", package=package, product_codes=(CODE,))
+    assert item.software.exact_codes == ()
+    write_package(tmp_path, item, MACHINE)
+    files = read(tmp_path)
+    metadata = json.loads(files["tanium-deploy-metadata.json"])
+    assert "updateOperation" not in metadata
+    assert metadata["updateDetection"] is None
+    assert "**Update**: none. The update script refuses to work" in files["README.md"]
+    # After the change that the README describes, it works
+    assert "Update-V.App.ps1" in files
 
 
 def test_the_readme_explains_a_dependency_with_rivals(tmp_path: Path) -> None:

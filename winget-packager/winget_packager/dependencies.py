@@ -4,7 +4,7 @@ from dataclasses import dataclass, replace
 
 from .manifest import MSIX_TYPES, Installer, Package, select_installer
 from .package_builder import Target
-from .source_client import WingetSource
+from .source_client import StoreSource, WingetSource
 from .versions import is_newer
 
 MODES = ("separate", "integrated", "skip")
@@ -43,7 +43,7 @@ def _select(package: Package, target: Target, mode: str) -> tuple[Installer, Tar
     raise ValueError(f"{problems[0]}. The package needs it; --dependencies skip leaves it out")
 
 
-def _read_all(source: WingetSource, main: Choice, mode: str) -> dict[str, Choice]:
+def _read_all(source: WingetSource | StoreSource, main: Choice, mode: str) -> dict[str, Choice]:
     """Read everything that is needed, by its ID in lower case, and check the versions.
 
     Each package is read once, with the highest version that any other one asks for.
@@ -73,7 +73,9 @@ def _read_all(source: WingetSource, main: Choice, mode: str) -> dict[str, Choice
     return found
 
 
-def find_dependencies(source: WingetSource, main: Choice, mode: str) -> tuple[Choice, list[Choice]]:
+def find_dependencies(
+    source: WingetSource | StoreSource, main: Choice, mode: str
+) -> tuple[Choice, list[Choice]]:
     """Find everything that an installer needs.
 
     Args:

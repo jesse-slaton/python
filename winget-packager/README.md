@@ -28,6 +28,7 @@ winget-packager Git.Git --version 2.55.0.5 --scope user --output ./packages
 ```text
   package               Package ID, such as 7zip.7zip
   --version VERSION     As winget shows it (default: the latest)
+  --source              winget (default), or msstore for a product ID of the Store
   --arch                Architecture of Windows: x64, x86 or arm64 (default: x64)
   --scope               machine (default), or user for the signed-in user
   --locale TAG          Only an installer for this locale, such as fr-FR
@@ -93,6 +94,31 @@ the name and the publisher of the software, and a version of this package.
 One of these in a ZIP file works too. The tool refuses the others and says why: `portable`
 programs, which have no installer (winget itself places their files), fonts, and
 installers without a silent mode or without an `https` address.
+
+### Microsoft Store
+
+```bash
+winget-packager XPDP273C0XHQH2 --source msstore --list-only
+```
+
+Products whose ID starts with `XP` have an installer from their publisher. The Store's
+source gives its address and SHA-256 to everybody. That answer has no hash or signature of its
+own, so only the HTTPS connection to Microsoft protects it. The source gives only the current
+version, for the market US. It often does not say under which name Windows lists the software,
+so compare the rules with care. It also does not say which other products have the same name, so
+the scripts trust only the product code of an MSI file or a bundle, and only that of this
+version. **With any other installer they install the product, but never update or remove it.**
+The metadata then has no update operation, because Tanium would start it again and again.
+Use the same software from winget's own source for that.
+
+All other products are MSIX packages that Microsoft gives only to a signed-in computer, or
+with a license to an administrator who signs in with Microsoft Entra ID. The tool refuses
+them, and respects a publisher who does not allow offline downloads. It does not build a
+package that calls winget on the computer either: Microsoft [does not support][system]
+`winget.exe` for SYSTEM. Two other ways:
+
+- The same app can be in winget's own source. Look there first.
+- An administrator can run `winget download` and get the files and the license.
 
 ### Dependencies
 
@@ -288,5 +314,6 @@ MIT
 
 [pkgs]: https://github.com/microsoft/winget-pkgs
 [rules]: https://docs.tanium.com/en/user-guides/tanium-endpoint-management/software-management/reference-applicability-rule-syntax
+[system]: https://learn.microsoft.com/en-us/windows/package-manager/winget/troubleshooting
 [tanium]: https://docs.tanium.com/en/user-guides/tanium-endpoint-management/software-management/managing-software
 [winget]: https://learn.microsoft.com/en-us/windows/package-manager/

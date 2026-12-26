@@ -92,7 +92,7 @@ def run(monkeypatch: pytest.MonkeyPatch) -> Callable[..., int]:
     ) -> int:
         FakeSource.error = error
         FakeSource.missing = missing
-        monkeypatch.setattr(cli, "WingetSource", FakeSource)
+        monkeypatch.setattr(cli, "StoreSource" if "msstore" in args else "WingetSource", FakeSource)
         monkeypatch.setattr(sys, "argv", ["winget-packager", "Vendor.App", *args])
         return cli.main()
 
@@ -388,6 +388,11 @@ def test_a_failed_download_builds_nothing(
     assert run(*options, missing=("https://example.com/a.msi",)) == 1
     assert "no such file" in capsys.readouterr().err
     assert list(tmp_path.iterdir()) == []
+
+
+def test_the_store_is_another_source(run: Callable[..., int]) -> None:
+    # Without the option, or with another source, there is no fake and so a real request
+    assert run("--source", "msstore", "--list-only") == 0
 
 
 def test_only_a_package_is_replaced(

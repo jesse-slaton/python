@@ -40,6 +40,7 @@ Python tool to build Tanium Deploy packages from winget packages.
 
 - Finds the installer in winget's public source and downloads it, usually from the publisher's
   server. It needs neither winget nor Windows
+- Also takes Microsoft Store products that have their own installer
 - Scripts to install, update and remove it, for the computer or for one user
 - Checks the installer's hash twice: when it is downloaded, and before it runs
 

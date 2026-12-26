@@ -2,6 +2,7 @@
 
 import hashlib
 import io
+import json
 import re
 import sqlite3
 import struct
@@ -9,6 +10,7 @@ import zipfile
 import zlib
 from contextlib import closing
 from typing import Any
+from unittest import mock
 from urllib.parse import unquote
 
 import pytest
@@ -16,7 +18,8 @@ import requests
 
 from winget_packager import source_client
 from winget_packager.manifest import Package
-from winget_packager.source_client import WingetSource, _decompress
+from winget_packager.matching import limit_versions
+from winget_packager.source_client import StoreSource, WingetSource, _decompress
 
 MANIFEST = f"""
 PackageIdentifier: Vendor.App
@@ -516,3 +519,129 @@ def test_a_block_cannot_grow_without_limit(monkeypatch: pytest.MonkeyPatch) -> N
     with pytest.raises(ValueError, match="does not have the size"):
         _decompress(data)
     assert sizes == [10]
+
+
+def make_store(
+    status: int = 200, product_id: str = "XP0000000000AB", answer: Any = None, **version: Any
+) -> tuple[StoreSource, mock.Mock]:
+    """The Store with one product, as its source describes it."""
+    installer = {
+        "$type": "SparkInstaller",
+        "Architecture": "x64",
+        "InstallerType": "exe",
+        "InstallerUrl": "https://example.com/a.exe",
+        "InstallerSha256": "ab" * 32,
+        "InstallerSwitches": {"$type": "InstallerSwitch", "Silent": "/q"},
+        "ExpectedReturnCodes": [
+            {"InstallerReturnCode": 3010, "ReturnResponse": "rebootRequiredToFinish"}
+        ],
+        "Scope": None,
+        "DownloadCommandProhibited": False,
+        **version,
+    }
+    names = {"PackageName": "App", "Publisher": "Vendor", "License": "Terms"}
+    product = {"PackageVersion": "1.10", "DefaultLocale": names, "Installers": [installer]}
+    data = {"PackageIdentifier": product_id, "Versions": [product]}
+    response = requests.Response()
+    response.status_code = status
+    response.raw = io.BytesIO(json.dumps({"Data": data} if answer is None else answer).encode())
+    session = mock.Mock(get=mock.Mock(return_value=response))
+    return StoreSource(session), session
+
+
+def test_a_product_with_its_own_installer() -> None:
+    source, session = make_store()
+    package = source.get_package("xp0000000000ab")
+    assert (package.id, package.version) == ("XP0000000000AB", "1.10")
+    assert (package.name, package.publisher, package.license) == ("App", "Vendor", "Terms")
+    [installer] = package.installers
+    assert (installer.arguments, installer.problem) == ("/q", "")
+    assert installer.codes == {3010: "rebootRequiredToFinish"}
+    url = "https://storeedgefd.dsx.mp.microsoft.com/v9.0/packageManifests/XP0000000000AB"
+    assert source.get_versions("xp0000000000ab") == ["1.10"]
+    session.get.assert_called_once()
+    assert session.get.call_args.args == (f"{url}?market=US",)
+
+
+@pytest.mark.parametrize(
+    ("values", "problem"),
+    [
+        ({"InstallerType": "msstore"}, "only to signed-in computers"),
+        ({"DownloadCommandProhibited": True}, "does not allow offline downloads"),
+    ],
+)
+def test_products_that_microsoft_does_not_give_out(values: dict[str, Any], problem: str) -> None:
+    package = make_store(**values)[0].get_package("XP0000000000AB")
+    assert problem in package.installers[0].problem
+
+
+def test_nothing_tells_what_a_product_can_be_mistaken_for() -> None:
+    package = make_store()[0].get_package("XP0000000000AB")
+    limits = limit_versions(package, "1.10")
+    assert (limits.exact, limits.rivals) == (True, (StoreSource.UNKNOWN.id,))
+
+
+@pytest.mark.parametrize("host", ["https://storeedgefd.dsx.mp.microsoft.com", "https://b.example"])
+def test_the_store_is_not_redirected(host: str) -> None:
+    """Nothing but HTTPS to this host protects the answer, so not even it may name another place."""
+    source, session = make_store(status=302)
+    session.get.return_value.headers["location"] = f"{host}/v9.0/packageManifests/XP0000000000AB"
+    with pytest.raises(ValueError, match=f"redirected to {host}/"):
+        source.get_package("XP0000000000AB")
+    session.get.assert_called_once()
+
+
+def test_the_store_has_only_the_current_version() -> None:
+    source, _ = make_store()
+    assert source.get_package("XP0000000000AB", "1.10").version == "1.10"
+    with pytest.raises(ValueError, match=r"has only version 1\.10"):
+        source.get_package("XP0000000000AB", "1.9")
+
+
+@pytest.mark.parametrize("product_id", ["7zip.7zip", "../XP000000000", "XP0000000000AB?x"])
+def test_only_product_ids_are_asked_for(product_id: str) -> None:
+    source, session = make_store()
+    with pytest.raises(ValueError, match="Not an ID of the Microsoft Store"):
+        source.get_package(product_id)
+    session.get.assert_not_called()
+
+
+def test_a_product_that_the_store_does_not_have() -> None:
+    with pytest.raises(ValueError, match="has no XP0000000000AB for the market US"):
+        make_store(status=404)[0].get_package("XP0000000000AB")
+    with pytest.raises(requests.HTTPError):
+        make_store(status=500)[0].get_package("XP0000000000AB")
+
+
+@pytest.mark.parametrize("content", [b"<html>Sign in</html>", b"\xff\xfe\x00", b""])
+def test_a_page_instead_of_an_answer(content: bytes) -> None:
+    source, session = make_store()
+    session.get.return_value.raw = io.BytesIO(content)
+    with pytest.raises(ValueError, match="answer for XP0000000000AB is no JSON"):
+        source.get_package("XP0000000000AB")
+
+
+def test_the_store_must_answer_the_question() -> None:
+    source, _ = make_store(product_id="XP0000000000AC")
+    with pytest.raises(ValueError, match="answered for 'XP0000000000AC'"):
+        source.get_package("XP0000000000AB")
+
+
+@pytest.mark.parametrize("name", ["PackageVersion", "PackageName", "Publisher"])
+@pytest.mark.parametrize("value", [None, "", 1.5])
+def test_a_product_needs_a_version_a_name_and_a_publisher(name: str, value: Any) -> None:
+    """Without them the scripts would look for a program with no name, or the version None."""
+    _, session = make_store()
+    response = session.get.return_value
+    answer = json.loads(response.raw.read())
+    product = answer["Data"]["Versions"][0]
+    (product if name in product else product["DefaultLocale"])[name] = value
+    response.raw = io.BytesIO(json.dumps(answer).encode())
+    with pytest.raises(ValueError, match="answer has no version, name or publisher"):
+        StoreSource(session).get_package("XP0000000000AB")
+
+
+@pytest.mark.parametrize("answer", [[], {"Data": None}, {"Data": {"PackageIdentifier": 1}}, {}])
+def test_a_strange_answer_of_the_store_is_reported(answer: Any) -> None:
+    with pytest.raises(ValueError, match="Store"):
+        make_store(answer=answer)[0].get_package("XP0000000000AB")
