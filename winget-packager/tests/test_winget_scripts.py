@@ -406,7 +406,7 @@ def test_an_update_that_fails_after_the_removal_says_what_to_do(computer: Comput
 def test_only_the_version_that_was_checked_is_removed(computer: Computer, key: str) -> None:
     """Somebody else installs a newer one right before the removal, in its place or another."""
     script = install(make_software("inno", upgrade_behavior="uninstallPrevious"), update=True)
-    call = "        Remove-Installed $Software $Older $Newer"
+    call = "        Remove-Installed $Software $Older $Kept"
     assert script.count(call) == 1
     script = script.replace(call, f"        Set-NextState\n{call}")
     computer.set(entry("1.9", UninstallString=computer.uninstaller))
@@ -1521,7 +1521,38 @@ def test_a_user_keeps_a_newer_msix_app(computer: Computer) -> None:
     newer, new = for_a_user("5.0.0.0"), provisioned("1.10.0.0")
     computer.set(provisioned("1.9.0.0"), newer)
     computer.succeeds("Installed: Vendor.App", install(app, update=True), [newer], [new, newer])
-    assert [call.split()[0] for call in computer.calls] == ["deprovision", "provision"]
+    # Without AllUsers, which would take it from the user too
+    assert computer.calls == [
+        "deprovision app_1.9.0.0_all_id AllUsers=False",
+        "provision app.exe SkipLicense=True",
+    ]
+    # Also when the user gets it only while the script runs
+    script = install(app, update=True)
+    call = "        Remove-Installed $Software $Older $Kept"
+    assert script.count(call) == 1
+    computer.set(provisioned("1.9.0.0"))
+    calls = len(computer.calls)
+    both = [provisioned("1.9.0.0"), newer]
+    script = script.replace(call, f"        Set-NextState\n{call}")
+    computer.succeeds("Installed: Vendor.App", script, both, [newer], [new, newer])
+    assert computer.calls[calls:] == computer.calls[:calls]
+    # Its own version is that of the app, and that of the package can be of a bundle
+    bundle = replace(app, version="3001.1.0.0")
+    computer.set(provisioned("3000.1.0.0"), newer)
+    computer.succeeds("Installed: ", install(bundle), [newer], [provisioned("3001.1.0.0"), newer])
+    # For one user both are versions of the app
+    calls = len(computer.calls)
+    computer.set(for_a_user("1.9.0.0"))
+    computer.succeeds("Installed: ", install(app, user=True), [], [for_a_user("1.10.0.0")])
+    assert [call.split()[0] for call in computer.calls[calls:]] == ["remove", "add"]
+
+
+@needs_powershell
+def test_an_msix_app_that_a_user_gets_meanwhile_is_not_gone(computer: Computer) -> None:
+    everybody, user = provisioned("1.9.0.0"), for_a_user("1.9.0.0")
+    everybody["PackageName"] = user["PackageFullName"]
+    computer.set(everybody)
+    computer.fails("list again: Vendor.App 1.9.0.0 for some users", remove(APP), [user])
 
 
 @needs_powershell

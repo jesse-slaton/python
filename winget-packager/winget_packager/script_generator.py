@@ -432,7 +432,7 @@ function Get-RemoveCommand {
 function Get-EntryText {
     param($Entry)
 
-    $Values = foreach ($Name in 'Path', 'Name', 'Version', 'Publisher', 'IsMsi', 'IsBurn', 'Command', 'QuietCommand') {
+    $Values = foreach ($Name in 'Path', 'Kind', 'Name', 'Version', 'Publisher', 'IsMsi', 'IsBurn', 'Command', 'QuietCommand') {
         $Entry.$Name
     }
     return $Values -join '|'
@@ -452,19 +452,23 @@ function Test-Gone {
 }
 
 # Remove these entries of a program, and stop when anything of it is left except what was
-# there before, or in $Kept for an MSIX package, whose copies all belong to it
+# there before. All copies of an MSIX package belong to it. An update names those that stay in
+# $Kept, and for the whole computer it never touches the copy of a user.
 function Remove-Installed {
-    param($Software, $Installed, $Kept = @())
+    param($Software, $Installed, $Kept)
 
     $Everywhere = Get-Everywhere $Software
     $Codes = @(@($Installed.Id) -match '^\{[0-9A-Fa-f-]{36}\}$')
     # What can be left: also a product by its code, whatever its name and version are now
     $Find = {
-        if ($Software.Identity) { return Get-Installed $Software }
+        if ($Software.Identity) {
+            return Get-Installed $Software |
+                Where-Object { $null -eq $Kept -or $UserScope -or $_.Kind -eq 'for all users' }
+        }
         Get-Listed $Everywhere | Where-Object { $_.HasOrigin -or $_.HasCode }
         Get-Entry $Everywhere.Types | Where-Object { $_.Name -and $_.Id -in $Codes }
     }
-    $Others = $(if ($Software.Identity) { $Kept } else { & $Find }) | ForEach-Object { Get-EntryText $_ }
+    $Others = @($(if ($Software.Identity) { $Kept } else { & $Find }) | Where-Object { $_ } | ForEach-Object { Get-EntryText $_ })
     foreach ($Entry in $Installed) {
         $Gone = { Test-Gone $Software $Entry }
         # The removal of one entry can take others with it
@@ -472,8 +476,8 @@ function Remove-Installed {
         Write-Host "Removing $(Format-Entry $Entry)"
         $Code, $Tries = 0, 60
         if ($Entry.Kind -eq 'for all users') {
-            # Also for the users who have it already
-            Remove-AppxProvisionedPackage -Online -AllUsers -PackageName $Entry.Path | Out-Null
+            # Also for the users who have it already, but not in an update
+            Remove-AppxProvisionedPackage -Online -AllUsers:($null -eq $Kept) -PackageName $Entry.Path | Out-Null
         }
         elseif ($Entry.Kind -and $UserScope) { Remove-AppxPackage -Package $Entry.Path }
         elseif ($Entry.Kind) { Remove-AppxPackage -Package $Entry.Path -AllUsers }
@@ -503,7 +507,9 @@ function Remove-Installed {
     # The removal of one entry can bring back another, and an uninstaller can move its entry,
     # also to the other part of the list or over another entry
     $Left = @($Installed | Where-Object { -not (Test-Gone $Software $_) })
-    $Left += @(& $Find | Where-Object { $_.Path -notin $Installed.Path -and (Get-EntryText $_) -notin $Others } |
+    # The app for all users and that of one user can have the same full name
+    $Places = @($Installed | ForEach-Object { "$($_.Path)|$($_.Kind)" })
+    $Left += @(& $Find | Where-Object { "$($_.Path)|$($_.Kind)" -notin $Places -and (Get-EntryText $_) -notin $Others } |
             Sort-Object -Property Path -Unique)
     if ($Left) { throw "It is in Windows' list again: $(Format-Entry $Left)" }
 }
@@ -593,10 +599,16 @@ function Install-Software {
         if ($Similar -and -not $Installed) {
             throw "The older version must be removed first, and it is not certain that this is one: $(Format-Similar $Software)"
         }
-        # A user can have an MSIX package in a newer version than this one, and keeps it
-        $Newer = @($Installed | Where-Object { $_.Kind -and (Compare-Version $_.Version $Software.Version) -ge 0 })
-        $Older = @($Installed | Where-Object { $_.Path -notin $Newer.Path })
-        Remove-Installed $Software $Older $Newer
+        # A user keeps a newer MSIX package than this one. For the whole computer, no copy of a
+        # user is removed here: the one from a bundle has the version of the app and not that of
+        # the bundle, so nothing tells whether it is older
+        $Older, $Kept = @(), @()
+        foreach ($Entry in $Installed) {
+            if ($UserScope) { $IsKept = $Entry.Kind -and (Compare-Version $Entry.Version $Software.Version) -ge 0 }
+            else { $IsKept = $Entry.Kind -eq 'for some users' }
+            if ($IsKept) { $Kept += $Entry } else { $Older += $Entry }
+        }
+        Remove-Installed $Software $Older $Kept
         # Nothing is left to upgrade
         $Installed = @()
         # That can take a while, so check the file again right before it runs
