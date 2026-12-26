@@ -1,5 +1,6 @@
 """The PowerShell scripts of a package, and how they recognize the software."""
 
+import functools
 import re
 from dataclasses import dataclass
 from typing import Any
@@ -7,7 +8,8 @@ from typing import Any
 from tanium_common.powershell import in_comment, literal, log_setup, script_end
 
 from .manifest import MSI_TYPES, MSIX_TYPES, Installer, Package
-from .matching import LEGAL_FORMS, is_guid, name_pattern
+from .matching import LEGAL_FORMS, is_guid, limit_versions, name_pattern
+from .versions import UNCLEAR, Limits, bare_code
 
 _HEADER = r"""<#
 .SYNOPSIS
@@ -120,10 +122,30 @@ function Get-Entry {
     }
 }
 
+$Unclear = __UNCLEAR__
+
+# Whether a version belongs to this package: true, false, or nothing when that is not clear
+function Test-Limit {
+    param($Software, [string]$Version)
+
+    if (-not $Software.Lowest -and -not $Software.Below) { return $true }
+    # Only the numbers count: 9.0.0-rc.2 is a 9.0.0, although it is older than that. There are
+    # none without a digit, and when more digits can belong to them, as in 2,6 or 2 Update 6.
+    $Numbers = $Version.Trim() -replace '^[^0-9.]+(?=[0-9])'
+    if ($Numbers -match $Unclear) { return }
+    $Numbers = $Numbers -replace '[^0-9.].*'
+    if ($Numbers -notmatch '[0-9]') { return }
+    return (-not $Software.Lowest -or (Compare-Version $Numbers $Software.Lowest) -ge 0) -and
+        (-not $Software.Below -or (Compare-Version $Numbers $Software.Below) -lt 0)
+}
+
 # Everything in Windows' list that can be the software, in any version. Removing the wrong
 # software is worse than removing none, so Certain is true only when all of this is:
 # - It has the name.
 # - It has the publisher, a product code that is a GUID, or the upgrade code.
+# - Its version belongs to this package, and not to another one with the same name.
+# - If versions cannot tell such packages apart, it has a product code of this package that no
+#   other one has.
 function Get-Listed {
     param($Software)
 
@@ -133,11 +155,15 @@ function Get-Listed {
         $HasName = $Entry.Name -and $Entry.Name -match $Software.NamePattern
         $HasCode = $Entry.Id -in $Software.ProductCodes -or $Entry.Id -in $Related
         if (-not $HasName -and -not $HasCode) { continue }
+        $Fits = Test-Limit $Software $Entry.Version
+        # It surely is another product
+        if ($Fits -eq $false) { continue }
         $Publisher = Get-PublisherKey $Entry.Publisher
         $HasOrigin = $HasCode -or ($Publisher -and $Publisher -in $Publishers)
+        $IsKnown = -not $Software.Rivals -or $Entry.Id -in $Software.ExactCodes
         $Entry | Add-Member HasCode $HasCode
         $Entry | Add-Member HasOrigin ([bool]($HasName -and $HasOrigin))
-        $Entry | Add-Member Certain ([bool]($HasName -and $HasOrigin))
+        $Entry | Add-Member Certain ([bool]($HasName -and $HasOrigin -and $Fits -and $IsKnown))
         $Entry
     }
 }
@@ -176,6 +202,16 @@ function Get-Similar {
     Get-Listed $Software | Where-Object { -not $_.Certain }
 }
 
+function Format-Similar {
+    param($Software)
+
+    $Text = Format-Entry @(Get-Similar $Software)
+    if ($Software.Rivals) {
+        $Text += ". Their names and versions do not tell $($Software.Id) from $($Software.Rivals -join ', ')"
+    }
+    return $Text
+}
+
 function Format-Entry {
     param($Entries)
 
@@ -211,9 +247,9 @@ function Compare-Version {
 }
 
 function Test-UpToDate {
-    param($Software)
+    param($Software, $Entries = @(Get-Installed $Software))
 
-    foreach ($Entry in Get-Installed $Software) {
+    foreach ($Entry in $Entries) {
         # Without a version, nothing shows that it is this one
         if (-not $Entry.Version.Trim()) { continue }
         if ((Compare-Version $Entry.Version $Software.Version) -ge 0) { return $true }
@@ -296,23 +332,25 @@ function Test-Nsis {
     return $Text.Contains((-join [char[]](0xEF, 0xBE, 0xAD, 0xDE)) + 'NullsoftInst')
 }
 
-# Stop unless Windows Installer knows a product by the name and the publisher of the software.
+# Stop unless what Windows Installer knows about a product is as certain as an entry has to be.
 # Only the command of an entry says that they belong together, and a wrong one would remove
 # something else.
 function Assert-Product {
     param($Software, $Entry, [string]$Code)
 
-    $Name, $Publisher = '', ''
+    $Name, $Publisher, $Version = '', '', ''
     try {
         $Installer = New-Object -ComObject WindowsInstaller.Installer
         $Name = [string]$Installer.ProductInfo($Code, 'InstalledProductName')
         $Publisher = [string]$Installer.ProductInfo($Code, 'Publisher')
+        $Version = [string]$Installer.ProductInfo($Code, 'VersionString')
     }
     catch { Write-Warning "Windows Installer does not tell what ${Code} is: $_" }
     $Key = Get-PublisherKey $Publisher
     $Publishers = @($Software.Publishers | ForEach-Object { Get-PublisherKey $_ })
-    if ($Name -notmatch $Software.NamePattern -or -not $Key -or $Key -notin $Publishers) {
-        throw "It is not certain that the command of $($Entry.Name), key $($Entry.Id), removes it and not '$Name' by '$Publisher': $Code"
+    if ($Name -notmatch $Software.NamePattern -or -not $Key -or $Key -notin $Publishers -or
+        -not (Test-Limit $Software $Version)) {
+        throw "It is not certain that the command of $($Entry.Name), key $($Entry.Id), removes it and not '$Name' by '$Publisher', version '$Version': $Code"
     }
 }
 
@@ -382,8 +420,13 @@ function Remove-Installed {
     param($Software, $Installed)
 
     $Everywhere = Get-Everywhere $Software
-    $Others = @(Get-Listed $Everywhere | Where-Object { $_.Path -notin $Installed.Path } |
-            ForEach-Object { Get-EntryText $_ })
+    $Codes = @(@($Installed.Id) -match '^\{[0-9A-Fa-f-]{36}\}$')
+    # What can be left: also a product by its code, whatever its name and version are now
+    $Find = {
+        Get-Listed $Everywhere | Where-Object { $_.HasOrigin -or $_.HasCode }
+        Get-Entry $Everywhere.Types | Where-Object { $_.Name -and $_.Id -in $Codes }
+    }
+    $Others = @(& $Find | ForEach-Object { Get-EntryText $_ })
     foreach ($Entry in $Installed) {
         $Gone = { Test-Gone $Software $Entry }
         # The removal of one entry can take others with it
@@ -414,8 +457,8 @@ function Remove-Installed {
     # The removal of one entry can bring back another, and an uninstaller can move its entry,
     # also to the other part of the list or over another entry
     $Left = @($Installed | Where-Object { -not (Test-Gone $Software $_) })
-    $Left += @(Get-Listed $Everywhere | Where-Object {
-            ($_.HasOrigin -or $_.HasCode) -and $_.Path -notin $Installed.Path -and (Get-EntryText $_) -notin $Others })
+    $Left += @(& $Find | Where-Object { $_.Path -notin $Installed.Path -and (Get-EntryText $_) -notin $Others } |
+            Sort-Object -Property Path -Unique)
     if ($Left) { throw "It is in Windows' list again: $(Format-Entry $Left)" }
 }
 """
@@ -444,6 +487,38 @@ function Get-Installer {
     return $Nested
 }
 
+# What is installed after an installer has run. Nothing that can be another package was there
+# before, so what has the origin now is this one.
+function Get-Current {
+    param($Software)
+
+    if ($Software.Rivals) { Get-Listed $Software | Where-Object { $_.HasOrigin } }
+    else { Get-Installed $Software }
+}
+
+# Whether software that was there before is missing now. An uninstaller that fails can change
+# its entry, and the script would not know it any more, so the places of the old ones count too.
+function Test-Missing {
+    param($Software, $Old)
+
+    # Also one that is not certain, such as a new version whose number is not there yet
+    if ((Get-Installed $Software) -or @(Get-Similar $Software).HasOrigin -contains $true) { return $false }
+    return @($Old | Where-Object { -not (Test-Gone $Software $_) }).Count -eq 0
+}
+
+# Stop when something can be another package with the same name, because an installer could
+# replace it
+function Assert-NoRival {
+    param($Software)
+
+    if (@(Get-Similar $Software).HasOrigin -contains $true) {
+        throw "Nothing is installed, because it is not certain what this is: $(Format-Similar $Software)"
+    }
+    if ($Software.Rivals -and $Unreadable.Count -gt 0) {
+        throw "Nothing is installed, because one of these entries can be $($Software.Rivals -join ' or '), and they cannot be read: $($Unreadable.Keys -join '; ')"
+    }
+}
+
 function Install-Software {
     param($Software)
 
@@ -451,11 +526,12 @@ function Install-Software {
     $Path = Get-Installer $Software
     # That can take a while, so look again: somebody else can have changed the software
     $Installed = @(Get-Installed $Software)
-    if ($WasInstalled -and -not $Installed) { throw "$($Software.Name) has been removed while the script ran" }
     if (Test-UpToDate $Software) {
         Write-Host "Installed meanwhile: $(Format-Entry $Installed)"
         return
     }
+    Assert-NoRival $Software
+    if ($WasInstalled -and -not $Installed) { throw "$($Software.Name) has been removed while the script ran" }
     $Similar = @(Get-Similar $Software)
     if ($Similar) { Write-Warning "Other software with this name is left alone: $(Format-Entry $Similar)" }
     if (-not $Installed -and $Unreadable.Count -gt 0 -and $Software.UpgradeBehavior -ne 'install') {
@@ -466,13 +542,9 @@ function Install-Software {
     }
     if ($Software.UpgradeBehavior -eq 'uninstallPrevious') {
         if ($Similar -and -not $Installed) {
-            throw "The older version must be removed first, and it is not certain that this is one: $(Format-Entry $Similar)"
+            throw "The older version must be removed first, and it is not certain that this is one: $(Format-Similar $Software)"
         }
         Remove-Installed $Software $Installed
-        if (Test-UpToDate $Software) {
-            Write-Host "Installed meanwhile: $(Format-Entry @(Get-Installed $Software))"
-            return
-        }
         # Nothing is left to upgrade
         $Installed = @()
         # That can take a while, so check the file again right before it runs
@@ -480,22 +552,29 @@ function Install-Software {
     }
     $Arguments = $Software.Arguments
     if ($Installed) { $Arguments = "$Arguments $($Software.UpgradeArguments)".Trim() }
-
-    $Before = @(Get-Entry @($Roots.Keys) | ForEach-Object { "$($_.Path)|$($_.Name)|$($_.Version)" })
     $InstallerLog = [IO.Path]::ChangeExtension($LogPath, "$($Software.File).log")
     $Arguments = $Arguments.Replace('<LOGPATH>', $InstallerLog)
     if ($Software.IsMsi) {
         $Arguments = "/i `"$Path`" $Arguments"
         $Path = 'msiexec.exe'
     }
+
+    $Before = @(Get-Entry @($Roots.Keys) | ForEach-Object { "$($_.Path)|$($_.Name)|$($_.Version)" })
+
+    # The last look, right before the installer runs
+    if (Test-UpToDate $Software) {
+        Write-Host "Installed meanwhile: $(Format-Entry @(Get-Installed $Software))"
+        return
+    }
+    Assert-NoRival $Software
     $Code = Invoke-Program $Path $Arguments
     Assert-ExitCode $Code $Software.Codes $Software.SuccessCodes 'The installer'
 
-    $Done = Wait-For { Test-UpToDate $Software }
-    $Found = Format-Entry @(Get-Installed $Software)
+    $Done = Wait-For { Test-UpToDate $Software (Get-Current $Software) }
+    $Found = Format-Entry @(Get-Current $Software)
     if (-not $Done) {
         $New = Get-Entry @($Roots.Keys) | Where-Object { "$($_.Path)|$($_.Name)|$($_.Version)" -notin $Before }
-        throw "The installer reported success, but $($Software.Name) $($Software.Version) is not installed. Found: $Found. Not certain: $(Format-Entry @(Get-Similar $Software)). New in Windows' list: $(Format-Entry @($New))$(if ($RestartNeeded) { '. The installer asks for a restart: restart the computer, and then run this again' })"
+        throw "The installer reported success, but $($Software.Name) $($Software.Version) is not installed. Found: $Found. Not certain: $(Format-Similar $Software). New in Windows' list: $(Format-Entry @($New))$(if ($RestartNeeded) { '. The installer asks for a restart: restart the computer, and then run this again' })"
     }
     Write-Host "Installed: $Found"
 }
@@ -505,14 +584,14 @@ __USER_CHECK__    if (Test-UpToDate $Main) {
         Write-Host "$($Main.Name) $($Main.Version) or newer is installed: nothing to do"
     }
     else {
-        $WasInstalled = @(Get-Installed $Main).Count -gt 0
+        $WasInstalled = @(Get-Installed $Main)
 __UPDATE_CHECK__        try { Install-Software $Main }
         catch {
             $Problem = $_
             if (-not $WasInstalled) { throw }
-            try { $IsInstalled = @(Get-Installed $Main).Count -gt 0 }
+            try { $IsMissing = Test-Missing $Main $WasInstalled }
             catch { throw "$Problem. It is not known whether $($Main.Name) is still installed: $_" }
-            if ($IsInstalled) { throw $Problem }
+            if (-not $IsMissing) { throw $Problem }
             if ($Unreadable.Count -gt 0) {
                 throw "$Problem. It is not known whether $($Main.Name) is still installed, because these entries cannot be read: $($Unreadable.Keys -join '; ')"
             }
@@ -534,7 +613,7 @@ try {
 __USER_CHECK__    $Installed = @(Get-Installed $Main)
     $Similar = @(Get-Similar $Main)
     if ($Installed) {
-        if ($Similar) { Write-Warning "This is not certain to be the same, so it is left alone: $(Format-Entry $Similar)" }
+        if ($Similar) { Write-Warning "This is not certain to be the same, so it is left alone: $(Format-Similar $Main)" }
         Remove-Installed $Main $Installed
         if ($Other = @(Get-Elsewhere $Main)) {
             Write-Warning "$($Main.Name) is also installed as $(Format-Entry $Other), which this package is not for"
@@ -542,15 +621,15 @@ __USER_CHECK__    $Installed = @(Get-Installed $Main)
         Write-Host "$($Main.Name) is removed"
     }
     elseif ($Similar) {
-        throw "Nothing is removed, because it is not certain that this is $($Main.Name) by $($Main.Publishers -join ' or '): $(Format-Entry $Similar)"
+        throw "Nothing is removed, because it is not certain that this is $($Main.Name) by $($Main.Publishers -join ' or '): $(Format-Similar $Main)"
     }
     elseif ($Other = @(Get-Elsewhere $Main)) {
         throw "$($Main.Name) is installed as $(Format-Entry $Other), which this package is not for"
     }
     elseif ($Unreadable.Count -gt 0) {
-        throw "$($Main.Name) is not found, but it is not certain that it is not installed, because these entries cannot be read: $($Unreadable.Keys -join '; ')"
+        throw "$($Main.Name)$($Main.Range) is not found, but it is not certain that it is not installed, because these entries cannot be read: $($Unreadable.Keys -join '; ')"
     }
-    else { Write-Host "$($Main.Name) is not installed: nothing to do" }
+    else { Write-Host "$($Main.Name)$($Main.Range) is not installed: nothing to do" }
 """
 
 _RESTART = r"""    foreach ($Text in $Unreadable.Keys) { Write-Warning "An entry cannot be read. $Text" }
@@ -563,7 +642,7 @@ _USER_CHECK = r"""    if ([Security.Principal.WindowsIdentity]::GetCurrent().IsS
     }
 """
 _UPDATE_CHECK = r"""        if (-not $WasInstalled) {
-            throw "$($Main.Name) is not installed. Not certain: $(Format-Entry @(Get-Similar $Main))"
+            throw "$($Main.Name)$($Main.Range) is not installed. Not certain: $(Format-Similar $Main)"
         }
 """
 
@@ -585,6 +664,15 @@ class Software:
         """A regular expression for the name in Windows' list, in any version."""
         return name_pattern(self.package, self.version, self.installer.display_name)
 
+    @functools.cached_property
+    def limits(self) -> Limits:
+        """The versions that belong to the package.
+
+        Raises:
+            ValueError: If the ID is for one series and nothing shows which it is
+        """
+        return limit_versions(self.package, self.version, self.installer.display_name)
+
     @property
     def product_codes(self) -> tuple[str, ...]:
         """The product codes of all versions that say what an entry is.
@@ -594,6 +682,22 @@ class Software:
         codes = (*self.installer.product_codes, *self.package.known_codes)
         # The index has them in lower case
         return tuple({code.lower(): code for code in reversed(codes) if is_guid(code)}.values())
+
+    @property
+    def exact_codes(self) -> tuple[str, ...]:
+        """The product codes that no rival has.
+
+        An MSI file or a bundle has a new one in every version. Other installers keep theirs,
+        and a rival can have the same one. So when winget lists no codes of a rival, only
+        those of the version to install count, and only from an MSI file or a bundle.
+        """
+        rivals = [rival for rival in self.package.rivals if rival.id in self.limits.rivals]
+        shared = {bare_code(code) for rival in rivals for code in rival.shared_codes}
+        codes = self.product_codes
+        if not all(rival.lists_codes for rival in rivals):
+            is_unique = self.installer.type in (*MSI_TYPES, "burn")
+            codes = tuple(filter(is_guid, self.installer.product_codes)) if is_unique else ()
+        return tuple(code for code in codes if bare_code(code) not in shared)
 
     def types(self, user: bool) -> tuple[str, ...]:
         """Where Windows lists the software, by the names of Tanium's Type field."""
@@ -622,14 +726,29 @@ def _to_powershell(value: Any) -> str:
     return f"@({', '.join(map(_to_powershell, value))})"
 
 
+def describe_limits(limits: Limits) -> str:
+    """Say in words which versions belong to a package, or nothing when all do."""
+    if limits.lowest and limits.below:
+        return f" from version {limits.lowest} to before {limits.below}"
+    if limits.lowest:
+        return f" from version {limits.lowest}"
+    return f" before version {limits.below}" if limits.below else ""
+
+
 def _describe(software: Software, user: bool) -> str:
     """Write what the scripts know about a program as a PowerShell hashtable."""
-    installer = software.installer
+    installer, limits = software.installer, software.limits
     values = {
+        "Id": software.package.id,
         "Name": software.package.name,
         "Version": software.version,
         "NamePattern": software.name_pattern,
+        "Lowest": limits.lowest,
+        "Below": limits.below,
+        "Range": describe_limits(limits),
+        "Rivals": limits.rivals,
         "ProductCodes": software.product_codes,
+        "ExactCodes": software.exact_codes if limits.exact else (),
         "UpgradeCodes": tuple(filter(is_guid, installer.upgrade_codes))
         if installer.type in MSI_TYPES
         else (),
@@ -661,6 +780,7 @@ def _fill(template: str, action: str, script: str, main: Software, user: bool, *
         "USER_SCOPE": _to_powershell(user),
         "USER_CHECK": _USER_CHECK if user else "",
         "LEGAL_FORMS": _to_powershell(LEGAL_FORMS),
+        "UNCLEAR": _to_powershell(UNCLEAR.pattern),
         "MAIN": _describe(main, user),
         **more,
     }

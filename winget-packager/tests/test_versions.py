@@ -69,7 +69,7 @@ def test_a_limit_can_be_open() -> None:
 
 def test_a_version_without_numbers_is_within_no_limit() -> None:
     assert Limits().allow("")
-    for version in ("", "latest", "\u0663"):
+    for version in ("", "latest", "\u0663", ".", "..", ".beta 1"):
         assert not Limits("", "2").allow(version)
         assert not Limits("0").allow(version)
 
