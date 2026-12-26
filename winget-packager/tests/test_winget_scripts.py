@@ -51,6 +51,8 @@ function Set-NextState {
 function Get-ChildItem { [CmdletBinding()] param($LiteralPath)
     foreach ($Entry in Get-State | Where-Object { $_.Root -eq $LiteralPath }) {
         if ($Entry.Broken -eq 'denied') { Write-Error 'no access' -Category PermissionDenied; continue }
+        if ($Entry.Broken -eq 'failed') { Write-Error 'disk error' -Category ReadError; continue }
+        if ($Entry.Broken -eq 'deleted') { Write-Error 'no such key' -Category ObjectNotFound; continue }
         $Entry | Add-Member PSChildName $Entry.Key
         $Entry | Add-Member PSPath "$LiteralPath\$($Entry.Key)"
         $Entry | Add-Member ScriptMethod GetValue { param($Name)
@@ -67,7 +69,10 @@ function Test-Path {
     [bool](Get-State | Where-Object { "$($_.Root)\$($_.Key)" -eq $Path -and $_.Broken -ne 'deleted' }) }
 function Get-Item { param($LiteralPath)
     if ($LiteralPath -eq $env:MISSING -and -not (Test-Path $LiteralPath)) { throw 'Cannot find path' }
-    if ($LiteralPath -eq $env:UNREADABLE) { throw 'Requested registry access is not allowed.' } }
+    if ($LiteralPath -eq $env:UNREADABLE) { throw 'Requested registry access is not allowed.' }
+    $Key = [pscustomobject]@{ Path = $LiteralPath }
+    $Key | Add-Member ScriptMethod GetSubKeyNames {
+        if ($this.Path -eq $env:UNLISTED) { throw 'The list of keys is not allowed.' } } -PassThru }
 function Start-Sleep { param($Seconds) Add-Call "sleep $Seconds"
     if ($env:AFTER_SLEEP) { Set-NextState } }
 function Start-Process { param($FilePath, $ArgumentList, [switch]$PassThru)
@@ -786,6 +791,9 @@ def test_an_entry_that_moves_and_gets_another_name(computer: Computer) -> None:
         {"Publisher": "Other"},
         {"QuietUninstallString": "other.exe /q"},
         {"UninstallString": "other.exe"},
+        # These decide how to remove it
+        {"WindowsInstaller": 1},
+        {"BundleCachePath": "setup.exe"},
     ],
 )
 def test_an_entry_that_changes_before_its_turn_is_left_alone(
@@ -829,6 +837,7 @@ def test_a_list_that_cannot_be_read_is_not_empty(computer: Computer) -> None:
     for script in scripts:
         for root in (MACHINE, MACHINE32):
             computer.fails("registry access is not allowed", script, UNREADABLE=root)
+            computer.fails("list of keys is not allowed", script, UNLISTED=root)
     assert computer.calls == []
 
 
@@ -845,7 +854,7 @@ def test_a_new_user_has_no_list(computer: Computer) -> None:
 def test_an_entry_that_cannot_be_read_is_reported(computer: Computer) -> None:
     app = entry(UninstallString=computer.uninstaller)
     script = remove(make_software("inno"))
-    for problem in ("denied", "damaged"):
+    for problem in ("denied", "damaged", "failed"):
         other = entry(DisplayName="Other", Key="secret", Broken=problem)
         computer.set(app, other)
         result = computer.run(script, [other])

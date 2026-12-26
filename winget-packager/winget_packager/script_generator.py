@@ -87,8 +87,9 @@ function Get-Entry {
     foreach ($Type in $Types | Where-Object { $Roots[$_] }) {
         # A new user has no list of programs yet
         if (-not (Test-Path -LiteralPath $Roots[$Type])) { continue }
-        # This stops the script when the list cannot be read. It would look empty otherwise
-        $null = Get-Item -LiteralPath $Roots[$Type]
+        # This stops the script when the list cannot be read. It would look empty otherwise,
+        # because Get-ChildItem has to go on after an entry that cannot be read
+        $null = (Get-Item -LiteralPath $Roots[$Type]).GetSubKeyNames()
         foreach ($Key in Get-ChildItem -LiteralPath $Roots[$Type] -ErrorAction SilentlyContinue -ErrorVariable Problems) {
             try {
                 [pscustomobject]@{
@@ -110,7 +111,8 @@ function Get-Entry {
                 if (Test-Path -LiteralPath $Key.PSPath) { Write-Warning "$($Key.PSPath) cannot be read: $_" }
             }
         }
-        $Problems | Where-Object { $_.CategoryInfo.Category -eq 'PermissionDenied' } |
+        # Except for one that somebody has deleted meanwhile
+        $Problems | Where-Object { $_.CategoryInfo.Category -ne 'ObjectNotFound' } |
             ForEach-Object { Write-Warning "An entry in $($Roots[$Type]) cannot be read: $_" }
     }
 }
@@ -358,7 +360,10 @@ function Get-RemoveCommand {
 function Get-EntryText {
     param($Entry)
 
-    $Entry.Path, $Entry.Name, $Entry.Version, $Entry.Publisher, $Entry.Command, $Entry.QuietCommand -join '|'
+    $Values = foreach ($Name in 'Path', 'Name', 'Version', 'Publisher', 'IsMsi', 'IsBurn', 'Command', 'QuietCommand') {
+        $Entry.$Name
+    }
+    return $Values -join '|'
 }
 
 # Whether Windows no longer lists an entry. An uninstaller can change everything in it and then
