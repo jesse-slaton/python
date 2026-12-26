@@ -32,6 +32,7 @@ winget-packager Git.Git --version 2.55.0.5 --scope user --output ./packages
   --scope               machine (default), or user for the signed-in user
   --locale TAG          Only an installer for this locale, such as fr-FR
   --installer-type      Only this type (default: see below)
+  --dependencies MODE   What the package needs: separate (default), integrated or skip
   --os-edition-id, --os-product-name, --os-build
                         Only computers with these values in the registry; the build is
                         the lowest one
@@ -93,6 +94,34 @@ One of these in a ZIP file works too. The tool refuses the others and says why: 
 programs, which have no installer (winget itself places their files), fonts, and
 installers without a silent mode or without an `https` address.
 
+### Dependencies
+
+A manifest can name other packages that must be there first, such as the Visual C++ runtime.
+
+- `separate` builds a package for each, with its own rules, in the folder `dependencies` of
+  the main package. The numbers give the order. Deploy them first, for example in a bundle.
+- `integrated` puts their installers into the main package. Its script first installs each
+  one that is missing or older than the manifest asks for. When Windows shows other versions of
+  it than winget, each one older than that in the package is replaced. The remove script leaves
+  them.
+- `skip` only warns, also about the framework packages of an MSIX app. Then the app can be
+  installed only where these are there already.
+
+With `integrated`, install and update do nothing only when the software and all of these are
+there, and at the end they check all of them again. So running the install script again repairs
+what is missing. But Tanium does not start it for that: its rules look only at the software
+itself, and say that it is installed.
+
+When the installer of a dependency needs an older version to be removed first, the tool warns,
+because other programs on the computer may need it. A separate package also replaces an older
+version that would be good enough.
+
+What a dependency needs is included too. When several packages need the same one, the
+highest version that they ask for counts. Without `skip`, the framework packages of an MSIX app
+go into its own package, because Windows adds them together with the app. An integrated
+package is only for computers that can run all of its parts. The tool cannot
+provide Windows features and software that winget does not have, so it warns about them.
+
 ### For One User
 
 With `--scope user` the software goes into the profile of the signed-in user. SYSTEM has a
@@ -102,7 +131,8 @@ user who is signed in, and the scripts only at that of the active user.
 
 The tool refuses an installer that the manifest declares only for the other scope, or whose
 elevation cannot work. When a manifest leaves something open, the tool warns, and the
-package's README says it too.
+package's README says it too. A dependency that exists only for the whole computer needs
+`--dependencies separate`: its own package runs as SYSTEM.
 
 ### What Counts as the Software
 
@@ -218,7 +248,6 @@ can keep downloads away from private addresses.
 ## Good to Know
 
 - **Nobody accepts a license for you.** Read it before you deploy the package.
-- **Dependencies are only named.** The tool warns about them.
 - **A restart is never started by the scripts.** When an installer asks for one, the script
   succeeds with a warning in the log. When Windows does not list the new version before the
   restart, the script fails, and the error says to restart and run it again.
@@ -231,7 +260,7 @@ can keep downloads away from private addresses.
   install operation: the update operation needs an installed version.
 - **A new build replaces the folder** of the old one when it is complete. The folder's name has
   only the ID, the version, the architecture and the scope, so use another `--output` for a
-  package with another installer or other limits for Windows. It also deletes
+  package with another installer, other `--dependencies` or other limits for Windows. It also deletes
   the files that you have added there. A build that fails changes nothing. The tool replaces
   only a complete package, and no link, and nothing that changes during the build.
 - **`--arch arm64` can select an x64 installer** when there is no other. Windows on ARM runs

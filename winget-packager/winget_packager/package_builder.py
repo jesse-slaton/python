@@ -23,7 +23,7 @@ from .script_generator import (
     generate_install_script,
     generate_remove_script,
 )
-from .versions import Rival
+from .versions import Rival, is_newer
 
 _WINDOWS = r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion"
 _ALL_USERS_APPS = (
@@ -65,12 +65,43 @@ class Rules:
 
 @dataclass(frozen=True)
 class Item:
-    """A winget package whose installer is downloaded and checked."""
+    """A winget package whose installer is downloaded and checked.
+
+    The script installs ``first`` before it, in this order. Windows adds the MSIX packages in
+    ``frameworks`` together with it. ``separate`` are the names of the packages that the
+    operator must deploy before it.
+    """
 
     package: Package
     software: Software
     msix: MsixPackage | None = None
     warnings: tuple[str, ...] = ()
+    first: tuple["Item", ...] = ()
+    separate: tuple[str, ...] = ()
+    frameworks: tuple["Item", ...] = ()
+
+    def with_frameworks(self, parts: tuple["Item", ...]) -> "Item":
+        """Add the frameworks of an MSIX package, also to what the script installs."""
+        software = replace(self.software, frameworks=tuple(part.software for part in parts))
+        return replace(self, software=software, frameworks=parts)
+
+    def as_dependency(self, needed: str | None = None) -> "Item":
+        """Prepare a package that another one needs.
+
+        A script installs it when no version from ``needed`` on is there, or with an empty
+        text, when none is there at all.
+        """
+        warnings, version = self.warnings, self.package.version
+        shown = self.software.version
+        if needed and (is_newer(shown, version) or is_newer(version, shown)):
+            # Windows shows other versions than winget, so only the one in the package is sure
+            needed = None
+        if self.software.installer.upgrade_behavior == "uninstallPrevious":
+            warnings += (
+                f"To replace an older version of {self.package.name}, it is removed first, because"
+                " the new installer needs that. Other programs on the computer may need it",
+            )
+        return replace(self, software=replace(self.software, needed=needed), warnings=warnings)
 
 
 _EXACT = """\
@@ -183,9 +214,8 @@ def fetch_item(
         download: Saves an address with a SHA-256 to a path, or raises ValueError
 
     Raises:
-        ValueError: If the file is not the one that the manifest describes, or cannot be
-            installed on its own, the target is too old for it, or nothing tells the
-            software from another series
+        ValueError: If the file is not the one that the manifest describes, the target is
+            too old for it, or nothing tells the software from another series
     """
     if target.os_build and int(target.os_build) < installer.minimum_build:
         raise ValueError(
@@ -210,8 +240,6 @@ def fetch_item(
             what = f"other software named {details.name!r} (winget has another name for this one)"
             package = replace(package, rivals=(*package.rivals, Rival(what, (), lists_codes=False)))
             installer = replace(installer, product_codes=(details.product_code,))
-    if msix and msix.is_framework:
-        raise ValueError(f"{package.id} is a part of other apps, and not installed on its own")
 
     if installer.type in MSI_TYPES and not target.user and "ALLUSERS" not in installer.arguments:
         # Some would otherwise install into the profile of SYSTEM
@@ -276,6 +304,35 @@ def _find_warnings(software: Software, target: Target) -> Iterator[str]:
         )
 
 
+def _parts(item: Item) -> list[Item]:
+    """Return everything that the install script installs."""
+    return [part for main in (*item.first, item) for part in (*main.frameworks, main)]
+
+
+def _minimum_build(item: Item) -> int:
+    """Return the lowest Windows build that runs everything in the package."""
+    return max(part.software.installer.minimum_build for part in _parts(item))
+
+
+def _computers(item: Item, target: Target) -> list[str]:
+    """Return the architectures, in Tanium's names, that run everything in the package."""
+
+    def runs(name: str, part: Item) -> bool:
+        # Windows for ARM runs x64 programs too, but only the operator knows if this one works
+        if name.lower() == target.architecture:
+            return True
+        if part.msix and part.msix.is_bundle:
+            # It can lack an app for another architecture, or have it in another version
+            return False
+        installer = part.software.installer
+        excluded = (architecture.lower() for architecture in installer.unsupported_architectures)
+        return name in _COMPUTERS[installer.architecture] and name.lower() not in excluded
+
+    return [
+        name for name in ("x86", "x64", "ARM64") if all(runs(name, part) for part in _parts(item))
+    ]
+
+
 def generate_rules(item: Item, target: Target) -> Rules:
     """Generate rules that find the software by its name in Windows' list."""
     software, msix = item.software, item.msix
@@ -304,7 +361,7 @@ def generate_rules(item: Item, target: Target) -> Rules:
         missing += [compare("greater than or equal to", limits.below)] * is_shared
         verified.append(compare("less than", limits.below))
     requirements = f"({' OR '.join(missing)})" if len(missing) > 1 else missing[0]
-    build = target.os_build or software.installer.minimum_build
+    build = target.os_build or _minimum_build(item)
     conditions = (
         ("CurrentBuild", "is greater than or equal to", build),
         ("EditionID", "is equal to", target.os_edition_id),
@@ -341,31 +398,21 @@ def generate_metadata(
     """
     package, installer, rules = item.package, item.software.installer, generate_rules(item, target)
     script = safe_name(package.id)
+    install_timeout = _TIMEOUT * (1 + len(item.first))
     can_update = installer.upgrade_behavior != "deny"
-    excluded = [name.lower() for name in installer.unsupported_architectures]
-    computers = [
-        name
-        for name in ("x86", "x64", "ARM64")
-        # Windows for ARM runs x64 programs too, but only the operator knows if this one works
-        if name.lower() == target.architecture
-        or (name in _COMPUTERS[installer.architecture] and name.lower() not in excluded)
-    ]
-    if item.msix and item.msix.is_bundle:
-        # It can lack an app for another architecture, or have it in another version
-        computers = [name for name in computers if name.lower() == target.architecture]
     return TaniumDeployMetadata(
         vendor=package.publisher,
         product_name=package.name,
         product_version=package.version,
-        architecture=", ".join(computers),
+        architecture=", ".join(_computers(item, target)),
         # What Tanium advises
         disk_space_mb=math.ceil(size * 3 / 1024**2),
         memory_mb=_MEMORY_MB,
         install_command=script_command(f"Install-{script}.ps1"),
-        install_timeout=_TIMEOUT,
+        install_timeout=install_timeout,
         install_success_codes=[0],
         update_command=script_command(f"Update-{script}.ps1") if can_update else None,
-        update_timeout=_TIMEOUT,
+        update_timeout=install_timeout,
         update_success_codes=[0],
         remove_command=script_command(f"Remove-{script}.ps1"),
         remove_timeout=_TIMEOUT,
@@ -373,7 +420,7 @@ def generate_metadata(
         timeout_unit="seconds",
         os_edition_id=target.os_edition_id,
         os_product_name=target.os_product_name,
-        os_build=target.os_build or str(installer.minimum_build or "") or None,
+        os_build=target.os_build or str(_minimum_build(item) or "") or None,
         self_service_name=package.name,
         self_service_icon=icon,
         install_requirements=rules.requirements,
@@ -400,6 +447,35 @@ def _code(text: str) -> str:
     longest = max(map(len, re.findall("`+", text)), default=0)
     fence, space = "`" * (longest + 1), " " * bool(longest)
     return f"{fence}{space}{text}{space}{fence}"
+
+
+def _describe_part(software: Software) -> str:
+    """Describe something else in the package in one line of the README."""
+    package = software.package
+    return (
+        f"- {_markdown(package.name)} {_markdown(package.version)} by"
+        f" {_markdown(package.publisher)}, license {_markdown(package.license)}, SHA-256"
+        f" `{software.installer.sha256}`\n"
+    )
+
+
+def _explain_rivals(software: Software) -> str:
+    """Explain what a dependency does when nothing tells it from another package."""
+    if not software.limits.exact:
+        return ""
+    again = """
+The update script does so too, because nothing shows that the copy there is the one that this
+package has installed."""
+    return f"""
+**{_markdown(software.package.name)} can stop the installation.** winget also has
+{", ".join(map(_code, software.limits.rivals))}, and nothing in Windows' list
+tells their software from this one. When such software is there, the install script stops
+instead of installing over it.{again} When you know that none of your computers has these other
+packages, change `Rivals = ...` to `Rivals = @()` in the install and update scripts, in the
+block with `Id = '{software.package.id}'`. **Undo this before one of them is installed anywhere**,
+also in the copy that Tanium has. The scripts would take the other software for this one, and
+could remove it to replace it.
+"""
 
 
 def _removed_versions(software: Software, user: bool) -> str:
@@ -439,7 +515,12 @@ as installed, but the scripts do not. So Tanium can leave out the installation o
 computer, and it offers the update only when a user has an older version. To have the app for
 all users there, run the install script as an administrator. The removal takes it from everybody.
 """
-    notes += "".join(f"\n**Check this:** {_markdown(text)}.\n" for text in item.warnings)
+    notes += "".join(
+        f"\n**Check this{'' if i is item else f' for {_markdown(i.package.name)}'}:**"
+        f" {_markdown(text)}.\n"
+        for i in (item, *item.first)
+        for text in i.warnings
+    )
     if installer.upgrade_behavior == "uninstallPrevious":
         notes += """
 An update first removes the older version, because the new installer needs that. **When it fails
@@ -479,6 +560,26 @@ version. The scripts ignore them. If Tanium does not, its rules can say that thi
 installed although an older one is."""
     if software.identity:
         certain = "The scripts look for the MSIX package " + _code(software.identity) + "."
+    if item.separate:
+        notes += "\nIt needs these packages, which are in the folder `dependencies`. Deploy them "
+        notes += "first, in this\norder, for example in a Tanium bundle:\n\n"
+        notes += "".join(f"- `{name}`\n" for name in item.separate)
+        notes += """
+Each has its own README with what to check. Its update operation replaces every older version,
+also one that would be good enough for this software.
+"""
+    if item.first:
+        notes += "\nThe install script first installs what is missing of these. The remove "
+        notes += "script leaves them:\n\n"
+        notes += "".join(_describe_part(part.software) for part in item.first)
+        notes += """
+When one of these goes missing later, the install script installs it again. But Tanium does not
+start the script then: its rules look only at the software itself, and say that it is installed.
+"""
+        notes += "".join(_explain_rivals(part.software) for part in item.first)
+    if frameworks := [part for i in (*item.first, item) for part in i.software.frameworks]:
+        notes += "\nWindows adds these parts together with the apps that need them:\n\n"
+        notes += "".join(dict.fromkeys(_describe_part(part) for part in frameworks))
     update = f"- **Update**: `{metadata.update_command}`\n"
     detection = f"- **Update detection**: {rule(metadata.update_detection)}\n"
     if not metadata.update_command:
@@ -496,7 +597,7 @@ installed although an older one is."""
 ## Set Up in Tanium
 
 Add every file in this folder to the software package, then set these operations. {account}
-Each may take up to {_TIMEOUT // 60} minutes, and only exit code 0 is a success: a needed
+Each may take up to {metadata.install_timeout // 60} minutes, and only exit code 0 is a success: a needed
 restart is a warning in the log.
 
 - **Install**: `{metadata.install_command}`
@@ -517,7 +618,7 @@ with the line `Installed:` in the log, and change the rules when they differ.
 
 ## What Happens on the Computer
 
-1. The install script stops when this version or a newer one is installed.
+1. The install script stops when this version or a newer one is installed{", and what it needs" * bool(item.first)}.
 2. It compares the installer with the SHA-256 above, and runs it without questions.
 3. It succeeds only when Windows lists the new version within five minutes.
 
@@ -529,14 +630,22 @@ The remove script removes {_removed_versions(software, target.user)}. The logs a
 def write_package(
     folder: Path, item: Item, target: Target, icon: str | None = None
 ) -> TaniumDeployMetadata:
-    """Write the scripts, the metadata and the README next to the downloaded files."""
+    """Write the scripts, the metadata and the README next to the downloaded files.
+
+    Raises:
+        ValueError: If something in the package cannot be installed on its own
+    """
+    for part in (*item.first, item):
+        if part.msix and part.msix.is_framework:
+            raise ValueError(f"{part.package.id} is a part of other apps, not one to install alone")
     software, name = item.software, safe_name(item.package.id)
-    size = sum(path.stat().st_size for path in folder.iterdir())
+    size = sum(path.stat().st_size for path in folder.iterdir() if path.is_file())
     metadata = generate_metadata(item, target, size, icon)
-    scripts = {"Install": generate_install_script(f"Install-{name}", software, target.user)}
+    first = [part.software for part in item.first]
+    scripts = {"Install": generate_install_script(f"Install-{name}", software, target.user, first)}
     if metadata.update_command:
         scripts["Update"] = generate_install_script(
-            f"Update-{name}", software, target.user, update=True
+            f"Update-{name}", software, target.user, first, update=True
         )
     scripts["Remove"] = generate_remove_script(f"Remove-{name}", software, target.user)
     for action, script in scripts.items():

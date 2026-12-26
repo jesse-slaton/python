@@ -5,12 +5,14 @@ import functools
 import io
 import sys
 import traceback
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
+from dataclasses import replace
 from pathlib import Path
 from urllib.parse import urlsplit
 
 import requests
 
+from .dependencies import MODES, Choice, find_dependencies
 from .installer_files import download_checked
 from .manifest import (
     ARCHITECTURES,
@@ -21,7 +23,7 @@ from .manifest import (
     Package,
     select_installer,
 )
-from .package_builder import Target, fetch_item, replacing, safe_name, write_package
+from .package_builder import Item, Target, fetch_item, replacing, safe_name, write_package
 from .source_client import WingetSource
 
 _VERSIONS_SHOWN = 10
@@ -88,6 +90,13 @@ Examples:
         choices=INSTALLER_TYPES,
         help="Only this type of installer (default: the first of these, among those that fit"
         " equally well by language, declared scope and architecture)",
+    )
+    parser.add_argument(
+        "--dependencies",
+        choices=MODES,
+        default="separate",
+        help="What the package needs: as packages of their own, installed by its script, or "
+        "only named in a warning (default: separate)",
     )
     parser.add_argument("--os-edition-id", help="Only this Windows edition, such as Enterprise")
     parser.add_argument(
@@ -157,27 +166,73 @@ def _download_icon(
     return name
 
 
-def _build(package: Package, installer: Installer, args: argparse.Namespace) -> Path:
-    """Build a package and return its folder."""
-    target = Target(
-        architecture=args.arch,
-        user=args.scope == "user",
-        os_edition_id=args.os_edition_id,
-        os_product_name=args.os_product_name,
-        os_build=args.os_build,
-    )
-    name = f"{safe_name(package.id, package.version)}-{args.arch}" + "-user" * target.user
-    folder: Path = args.output / name
-    print(f"\nDownloading {package.name} {package.version}...")
+def _show_warnings(package: Package, installer: Installer, skipped: bool) -> None:
+    """Name what a package needs and will not get."""
+    if skipped:
+        for needed in installer.dependencies:
+            name = " ".join(needed).strip()
+            print(f"Warning: {package.id} needs {name}, which is not in the package")
+    for name in installer.other_dependencies:
+        print(f"Warning: {package.id} needs {name}, which winget does not provide")
+
+
+def _build(
+    main: Choice,
+    folder: Path,
+    dependencies: Sequence[Choice] = (),
+    separate: bool = False,
+    is_needed: bool = False,
+) -> None:
+    """Build a package in an empty folder, and those that it needs in folders in it."""
     download = functools.partial(download_checked, requests.Session())
-    with replacing(folder) as new:
-        with_progress = functools.partial(download, progress=_show_progress)
-        item = fetch_item(package, installer, target, new, with_progress)
-        print("The SHA-256 matches the manifest")
-        for text in item.warnings:
-            print(f"Warning: {text}")
-        write_package(new, item, target, _download_icon(package, new, download))
-    return folder
+
+    fetched: dict[str, tuple[Installer, Item]] = {}
+
+    def fetch(choice: Choice) -> Item:
+        package = choice.package
+        # Several apps can have the same framework
+        if package.id not in fetched:
+            print(f"Downloading {package.name} {package.version}...")
+            with_progress = functools.partial(download, progress=_show_progress)
+            item = fetch_item(package, choice.installer, main.target, folder, with_progress)
+            print("The SHA-256 matches the manifest")
+            for text in item.warnings:
+                print(f"Warning: {package.id}: {text}")
+            fetched[package.id] = (choice.installer, item)
+        installer, item = fetched[package.id]
+        if installer != choice.installer:
+            # Both files would have the same name
+            raise ValueError(f"The package would need two installers of {package.id}")
+        return item.with_frameworks(tuple(map(fetch, choice.frameworks)))
+
+    def as_dependency(item: Item, minimum: str | None = None) -> Item:
+        needed = item.as_dependency(minimum)
+        for text in needed.warnings[len(item.warnings) :]:
+            print(f"Warning: {item.package.id}: {text}")
+        return needed
+
+    first: list[Item] = []
+    names: list[str] = []
+    for needed in dependencies:
+        if separate:
+            names.append(f"{len(names) + 1}-{_folder_name(needed)}")
+            new = folder / "dependencies" / names[-1]
+            new.mkdir(parents=True)
+            _build(needed, new, is_needed=True)
+        else:
+            first.append(as_dependency(fetch(needed), needed.minimum_version))
+    item = fetch(main)
+    if is_needed:
+        item = as_dependency(item)
+    item = replace(item, first=tuple(first), separate=tuple(names))
+    write_package(folder, item, main.target, _download_icon(main.package, folder, download))
+
+
+def _folder_name(choice: Choice) -> str:
+    """Return the name of a package's folder."""
+    package, target = choice.package, choice.target
+    name = f"{safe_name(package.id, package.version)}-{target.architecture}"
+    return name + "-user" * target.user
 
 
 def _run(args: argparse.Namespace) -> int:
@@ -187,18 +242,32 @@ def _run(args: argparse.Namespace) -> int:
     _print_package(package, source.get_versions(args.package))
     installer = select_installer(package, args.arch, args.scope, args.locale, args.installer_type)
     print(f"\nSelected: {_describe(installer)}\n  {installer.url}\n  SHA-256 {installer.sha256}")
-    for name in [" ".join(item).strip() for item in installer.dependencies]:
-        print(f"Warning: it needs {name}, which is not in the package")
-    for name in installer.other_dependencies:
-        print(f"Warning: it needs {name}, which winget does not provide")
+    target = Target(
+        architecture=args.arch,
+        user=args.scope == "user",
+        os_edition_id=args.os_edition_id,
+        os_product_name=args.os_product_name,
+        os_build=args.os_build,
+    )
+    main = Choice(package, installer, target)
+    main, dependencies = find_dependencies(source, main, args.dependencies)
+    # Every package once, also when several apps have it as a framework
+    parts = [part for choice in (main, *dependencies) for part in choice.frameworks]
+    for needed in {part.package.id: part for part in (*parts, *dependencies)}.values():
+        print(f"Needs: {needed.package.id} {needed.package.version}, {_describe(needed.installer)}")
+        _show_warnings(needed.package, needed.installer, skipped=False)
+    _show_warnings(package, installer, skipped=args.dependencies == "skip")
     if args.list_only:
         return 0
 
-    folder = _build(package, installer, args)
+    folder = args.output / _folder_name(main)
+    print()
+    with replacing(folder) as new:
+        _build(main, new, dependencies, args.dependencies == "separate")
     print(f"Package created: {folder}")
     try:
-        for item in sorted(folder.iterdir()):
-            print(f"  {item.stat().st_size:>13,}  {item.name}")
+        for path in sorted(path for path in folder.rglob("*") if path.is_file()):
+            print(f"  {path.stat().st_size:>13,}  {path.relative_to(folder)}")
     except OSError as error:
         # The package is complete all the same
         print(f"Warning: its files cannot be listed: {error}")

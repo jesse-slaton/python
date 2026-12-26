@@ -125,7 +125,8 @@ flowchart TB
   source --> manifest["parse_package<br>read the manifest, check its text"]
   manifest --> select["select_installer<br>the best one that fits"]
   select -->|--list-only| done([Exit 0])
-  select --> fetch["fetch_item<br>download, compare the SHA-256, look into MSIX files"]
+  select --> dependencies["find_dependencies<br>what must be installed first, in order"]
+  dependencies --> fetch["fetch_item<br>download, compare the SHA-256, look into MSIX files"]
   fetch <--> vendor[("The publisher's server")]
   fetch --> write["write_package"]
   subgraph package [Package folder]

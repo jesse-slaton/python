@@ -117,8 +117,11 @@ def test_the_full_name_of_an_msix_package_is_checked(tmp_path: Path, details: mo
 def test_a_framework_is_refused(tmp_path: Path, details: mock.Mock) -> None:
     framework = MsixPackage("V.F", "1.0.0.0", "1.0.0.0", "V.F_1", True)
     details.return_value = framework
-    with pytest.raises(ValueError, match=r"V\.App is a part of other apps"):
-        make_item(tmp_path, kind="msix")
+    item = make_item(tmp_path, kind="msix")
+    details.return_value = None
+    for refused in (item, replace(make_item(tmp_path), first=(item,))):
+        with pytest.raises(ValueError, match=r"V\.App is a part of other apps"):
+            write_package(tmp_path, refused, MACHINE)
 
 
 def test_metadata(tmp_path: Path) -> None:
@@ -623,6 +626,98 @@ def test_a_junction_is_not_replaced(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(Path, "is_junction", lambda path: path == folder)
     with pytest.raises(ValueError, match="link or a file"), replacing(folder):
         pass
+
+
+def test_what_the_package_needs(tmp_path: Path) -> None:
+    runtime = replace(make_package("Run[time]"), license="Terms", id="V.Run")
+    needed = make_item(
+        tmp_path, package=runtime, kind="burn", architecture="x64", minimum_build=22000
+    )
+    framework = replace(needed.software, file_name="framework.appx", package=make_package("Frame"))
+    item = make_item(tmp_path, architecture="x86", minimum_build=17763)
+    computers = "x86, x64, ARM64"
+    assert generate_metadata(item, MACHINE, 1).architecture == computers
+    alone = make_item(tmp_path, architecture="x86", unsupported_architectures=("arm64",))
+    framework = replace(framework, installer=alone.software.installer)
+    item = replace(item, separate=("1-V.One", "2-V.Two"))
+    item = item.with_frameworks((replace(alone, software=framework),))
+    assert generate_metadata(item, MACHINE, 1).architecture == "x86, x64"
+    item = replace(item, first=(needed, needed))
+    (tmp_path / "dependencies").mkdir()
+    write_package(tmp_path, item, MACHINE)
+    files = read(tmp_path)
+    metadata = json.loads(files["tanium-deploy-metadata.json"])
+    # What the whole package needs
+    assert metadata["architecture"] == "x64"
+    assert metadata["osRequirements"]["build"] == "22000"
+    assert '"22000"' in metadata["requirements"]
+    timeouts = [metadata[f"{name}Operation"]["timeout"] for name in ("install", "update", "remove")]
+    assert timeouts == [3 * 3600, 3 * 3600, 3600]
+    for name in ("Install", "Update"):
+        assert files[f"{name}-V.App.ps1"].count("NamePattern = ") == 3
+    readme = files["README.md"]
+    assert "or a newer one is installed, and what it needs.\n" in readme
+    assert "But Tanium does not\nstart the script then" in readme
+    assert "- `1-V.One`\n- `2-V.Two`\n" in readme
+    sha256 = "ab" * 32
+    line = rf"- Run\[time\] 1.10 by Vendor, license Terms, SHA-256 `{sha256}`" + "\n"
+    assert line * 2 in readme
+    assert f"- Frame 1.10 by Vendor, license MIT, SHA-256 `{sha256}`\n" in readme
+
+
+def test_a_bundle_anywhere_limits_the_computers(tmp_path: Path, details: mock.Mock) -> None:
+    """Windows adds a framework with the app, and it can be a bundle when the app is none."""
+    for target, computer in (("x64", "x64"), ("arm64", "ARM64")):
+        machine = Target(target)
+        details.return_value = MSIX
+        bundle = make_item(tmp_path, machine, "msix", architecture="neutral")
+        details.return_value = replace(MSIX, full_name="V.App_3001.1.0.0_neutral__id")
+        app = make_item(tmp_path, machine, "msix", architecture="neutral")
+        assert generate_metadata(app, machine, 1).architecture == "x86, x64, ARM64"
+        dependency = app.with_frameworks((bundle,))
+        for item in (dependency, replace(app, first=(bundle,)), replace(app, first=(dependency,))):
+            assert generate_metadata(item, machine, 1).architecture == computer
+
+
+@pytest.mark.parametrize(
+    ("shown", "minimum", "needed"),
+    [
+        *(("1.10", "1.5", "1.5"), ("1.10.0", "1.5", "1.5"), ("1.10", "", "")),
+        # Windows counts in another way, so 1.5 says nothing about what it shows
+        *(("0.3", "1.5", None), ("2025.1", "1.5", None), ("0.3", "", "")),
+    ],
+)
+def test_a_minimum_counts_only_when_windows_shows_the_same_versions(
+    tmp_path: Path, shown: str, minimum: str, needed: str | None
+) -> None:
+    item = make_item(tmp_path, display_version=shown)
+    assert item.as_dependency(minimum).software.needed == needed
+
+
+def test_the_readme_explains_a_dependency_with_rivals(tmp_path: Path) -> None:
+    runtime = replace(make_package("Runtime"), id="V.Run", rivals=(BETA,))
+    item = replace(make_item(tmp_path), first=(make_item(tmp_path, package=runtime),))
+    write_package(tmp_path, item, MACHINE)
+    files = read(tmp_path)
+    assert (
+        "**Runtime can stop the installation.** winget also has\n`V.App.Beta`"
+        in (files["README.md"])
+    )
+    assert "in the\nblock with `Id = 'V.Run'`" in files["README.md"]
+    assert "The update script does so too" in files["README.md"]
+    assert "for this one, and\ncould remove it to replace it" in files["README.md"]
+    assert "scripts can refuse to work" not in files["README.md"]
+    # As the README says, the block of each program begins with its ID and has its rivals
+    block = files["Install-V.App.ps1"].split("    Id = 'V.Run'\n")[1].split("}")[0]
+    assert "    Rivals = @('V.App.Beta')\n" in block
+    write_package(tmp_path, replace(item, first=(make_item(tmp_path),)), MACHINE)
+    assert "can stop the installation" not in read(tmp_path)["README.md"]
+
+
+def test_a_name_cannot_format_the_readme(tmp_path: Path) -> None:
+    package = make_package("<img> [a](b) `c`")
+    write_package(tmp_path, make_item(tmp_path, package=package), MACHINE)
+    assert r"# \<img\> \[a\](b) \`c\` 1.10" in read(tmp_path)["README.md"]
 
 
 def test_an_unknown_name_leaves_only_the_code_of_the_file(
