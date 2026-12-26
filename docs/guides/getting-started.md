@@ -120,3 +120,34 @@ Deploy metadata and a README with the next steps. The package is small: each com
 downloads the Office files, about 4 GB, from Microsoft and checks every one. The
 [command line page](https://jesse-slaton.github.io/python/reference/cli/m365-apps-packager/)
 lists every option.
+
+## Winget Packager
+
+It also runs on any system with Python, and does not need winget. Start in the
+repository's root folder, in a new terminal or after `deactivate` and `cd ..`.
+
+```bash
+cd winget-packager
+python -m venv .venv
+source .venv/bin/activate    # in PowerShell: .\.venv\Scripts\Activate.ps1
+pip install ../tanium-common -e .
+```
+
+First look at a package. This lists its installers and versions, and builds nothing:
+
+```bash
+winget-packager 7zip.7zip --list-only
+```
+
+Then build a Tanium Deploy package with the installer that it selected:
+
+```bash
+winget-packager 7zip.7zip --output packages
+```
+
+The result is a folder with the installer, the scripts to install, update and remove it, the
+Tanium Deploy metadata and a README with the next steps. The installer has the SHA-256 from
+winget's manifest, and the scripts check that again on each computer. Try the package on one
+computer first: its README says what to compare. The
+[command line page](https://jesse-slaton.github.io/python/reference/cli/winget-packager/)
+lists every option.

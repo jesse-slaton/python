@@ -1,9 +1,16 @@
 """Command-line interface for winget-packager."""
 
 import argparse
+import functools
+import io
 import sys
 import traceback
+from collections.abc import Callable
+from pathlib import Path
 
+import requests
+
+from .installer_files import download_checked
 from .manifest import (
     ARCHITECTURES,
     INSTALLER_TYPES,
@@ -13,6 +20,7 @@ from .manifest import (
     Package,
     select_installer,
 )
+from .package_builder import Target, fetch_item, replacing, safe_name, write_package
 from .source_client import WingetSource
 
 _VERSIONS_SHOWN = 10
@@ -34,6 +42,13 @@ def _version_argument(value: str) -> str | None:
     return value
 
 
+def _build_argument(value: str) -> str:
+    """Accept a build number such as 22631."""
+    if not value.isascii() or not value.isdecimal():
+        raise argparse.ArgumentTypeError(f"not a build number such as 22631: {value!r}")
+    return value
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Build the command line argument parser."""
     parser = argparse.ArgumentParser(
@@ -41,11 +56,11 @@ def build_parser() -> argparse.ArgumentParser:
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
-  # Show the latest version of 7-Zip and its installers
-  %(prog)s 7zip.7zip
+  # Show the latest version of 7-Zip and its installers, and build nothing
+  %(prog)s 7zip.7zip --list-only
 
-  # Another version, with the installer for the user who is signed in
-  %(prog)s Git.Git --version 2.55.0.5 --scope user
+  # Build a package with another version, for the user who is signed in
+  %(prog)s Git.Git --version 2.55.0.5 --scope user --output ./packages
         """,
     )
     parser.add_argument("package", type=_package_argument, help="Package ID, such as 7zip.7zip")
@@ -72,6 +87,26 @@ Examples:
         choices=INSTALLER_TYPES,
         help="Only this type of installer (default: the first of these that fits)",
     )
+    parser.add_argument("--os-edition-id", help="Only this Windows edition, such as Enterprise")
+    parser.add_argument(
+        "--os-product-name",
+        help="Only this product name in the registry; Windows 11 still says Windows 10 there",
+    )
+    parser.add_argument(
+        "--os-build",
+        type=_build_argument,
+        help="Lowest Windows build, such as 22631 (default: what the manifest says)",
+    )
+    parser.add_argument(
+        "--output",
+        "-o",
+        type=Path,
+        default=Path.cwd(),
+        help="Folder in which to create the package (default: current directory)",
+    )
+    parser.add_argument(
+        "--list-only", action="store_true", help="Only show the package, and build nothing"
+    )
     return parser
 
 
@@ -95,27 +130,89 @@ def _print_package(package: Package, versions: list[str]) -> None:
     print(f"\nVersions: {', '.join(versions[:_VERSIONS_SHOWN])}{more}")
 
 
+def _show_progress(done: int, total: int) -> None:
+    """Show how much of a file is there, when the server gives its size."""
+    if total and sys.stdout.isatty():
+        end = "\n" if done >= total else ""
+        print(f"\r  {done / 1024**2:,.1f} of {total / 1024**2:,.1f} MB", end=end, flush=True)
+
+
+def _download_icon(
+    package: Package, folder: Path, download: Callable[[str, str, Path], None]
+) -> str | None:
+    """Download the icon for self-service. A package is good without one, but say why."""
+    name = f"icon{Path(package.icon_url).suffix.lower()}"
+    try:
+        if not package.icon_url:
+            raise ValueError("the manifest has none with an https address and a SHA-256")
+        if name not in ("icon.ico", "icon.png", "icon.jpeg"):
+            raise ValueError(f"not a known type of picture: {package.icon_url}")
+        download(package.icon_url, package.icon_sha256, folder / name)
+    except (OSError, ValueError) as error:
+        print(f"Warning: the package has no icon: {error}")
+        return None
+    return name
+
+
+def _build(package: Package, installer: Installer, args: argparse.Namespace) -> Path:
+    """Build a package and return its folder."""
+    target = Target(
+        architecture=args.arch,
+        user=args.scope == "user",
+        os_edition_id=args.os_edition_id,
+        os_product_name=args.os_product_name,
+        os_build=args.os_build,
+    )
+    name = f"{safe_name(package.id, package.version)}-{args.arch}" + "-user" * target.user
+    folder: Path = args.output / name
+    print(f"\nDownloading {package.name} {package.version}...")
+    download = functools.partial(download_checked, requests.Session())
+    with replacing(folder) as new:
+        with_progress = functools.partial(download, progress=_show_progress)
+        item = fetch_item(package, installer, target, new, with_progress)
+        print("The SHA-256 matches the manifest")
+        for text in item.warnings:
+            print(f"Warning: {text}")
+        write_package(new, item, target, _download_icon(package, new, download))
+    return folder
+
+
 def _run(args: argparse.Namespace) -> int:
-    """Show the package and the installer that fits; return the exit code."""
+    """Show the package and build it; return the exit code."""
     source = WingetSource()
     package = source.get_package(args.package, args.version)
     _print_package(package, source.get_versions(args.package))
     installer = select_installer(package, args.arch, args.scope, args.locale, args.installer_type)
     print(f"\nSelected: {_describe(installer)}\n  {installer.url}\n  SHA-256 {installer.sha256}")
-    for name, minimum in installer.dependencies:
-        print(f"  Needs {name} {minimum}".rstrip())
+    for name in [" ".join(item).strip() for item in installer.dependencies]:
+        print(f"Warning: it needs {name}, which is not in the package")
+    for name in installer.other_dependencies:
+        print(f"Warning: it needs {name}, which winget does not provide")
+    if args.list_only:
+        return 0
+
+    folder = _build(package, installer, args)
+    print(f"Package created: {folder}")
+    for item in sorted(folder.iterdir()):
+        print(f"  {item.stat().st_size:>13,}  {item.name}")
+    print("Next: read its README.md, then upload the files to Tanium Deploy")
     return 0
 
 
 def main() -> int:
     """Main CLI entry point."""
     args = build_parser().parse_args()
+    for stream in (sys.stdout, sys.stderr):
+        # On Windows a file or a pipe often has a code page without the letters of some names
+        if isinstance(stream, io.TextIOWrapper):
+            stream.reconfigure(errors="backslashreplace")
     try:
         return _run(args)
     except KeyboardInterrupt:
         print("\n\nOperation cancelled by user")
         return 130
-    except ValueError as e:
+    except (ValueError, OSError) as e:
+        # Also of the network, and of a folder that is in use
         print(f"\nError: {e}", file=sys.stderr)
         return 1
     except Exception as e:
