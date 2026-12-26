@@ -205,6 +205,7 @@ def test_an_msix_package(tmp_path: Path) -> None:
     # The well-known ID of this publisher
     assert package.full_name == "V.App_1.2.3.0_x64__8wekyb3d8bbwe"
     assert not package.is_framework
+    assert not package.is_bundle
 
 
 @pytest.mark.parametrize(
@@ -217,6 +218,7 @@ def test_a_bundle_has_two_versions(tmp_path: Path, windows: str, version: str) -
     assert isinstance(package, MsixPackage)
     assert (package.version, package.app_version) == ("3001.2.3.0", version)
     assert package.full_name == "V.App_3001.2.3.0_neutral_~_8wekyb3d8bbwe"
+    assert package.is_bundle
     if windows == "arm64":
         # Windows 11 on ARM runs x64 apps too, but its own come first
         path.write_bytes(make_bundle(x64="1.2.3.0", neutral="1.2.5.0", arm64="1.2.6.0"))

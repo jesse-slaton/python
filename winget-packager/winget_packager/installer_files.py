@@ -135,6 +135,11 @@ class MsixPackage:
     full_name: str
     is_framework: bool
 
+    @property
+    def is_bundle(self) -> bool:
+        """Whether the file has an app for each of several architectures."""
+        return self.full_name.startswith(f"{self.name}_{self.version}_neutral_~_")
+
 
 def _check_compression(member: zipfile.ZipInfo) -> None:
     if member.compress_type not in _COMPRESSIONS:
