@@ -100,6 +100,20 @@ function New-Object { param($TypeName, $ArgumentList, $Property, $ComObject)
             if ($Code -ne $Known) { throw 'unknown product' }
             @{ InstalledProductName = $Product; Publisher = $Publisher; VersionString = $Version }[$Name] } -PassThru
 }
+function Get-AppxPackage { param($Name, [switch]$AllUsers)
+    if ([bool]$AllUsers -eq $UserScope) { throw "AllUsers=$AllUsers" }
+    Get-State | Where-Object { $_.Root -eq 'user' -and $_.Name -eq $Name } }
+function Get-AppxProvisionedPackage { param([switch]$Online)
+    Get-State | Where-Object { $_.Root -eq 'all' } }
+function Add-AppxPackage { param($Path) Add-Call "add $(Split-Path -Leaf $Path)"; Set-NextState }
+function Remove-AppxPackage { param($Package, [switch]$AllUsers)
+    Add-Call "remove $Package AllUsers=$AllUsers"; Set-NextState }
+function Add-AppxProvisionedPackage {
+    param([switch]$Online, $PackagePath, [switch]$SkipLicense)
+    Add-Call "provision $(Split-Path -Leaf $PackagePath) SkipLicense=$SkipLicense"; Set-NextState }
+function Remove-AppxProvisionedPackage {
+    param([switch]$Online, [switch]$AllUsers, $PackageName)
+    Add-Call "deprovision $PackageName AllUsers=$AllUsers"; Set-NextState }
 """
 
 
@@ -123,6 +137,7 @@ def make_package(
 
 def make_software(
     kind: str = "msi",
+    identity: str = "",
     package: Package | None = None,
     version: str = "1.10",
     **values: Any,
@@ -138,7 +153,7 @@ def make_software(
         **{"arguments": "/quiet", **values},
     )
     file_name = "app.zip" if installer.is_zip else "app.exe"
-    return Software(package or make_package(), version, file_name, installer)
+    return Software(package or make_package(), version, file_name, installer, identity)
 
 
 class Computer:
@@ -181,7 +196,7 @@ class Computer:
         system: bool = False,
         **env: str,
     ) -> subprocess.CompletedProcess[str]:
-        """Run a script; each result is what is installed after a program."""
+        """Run a script; each result is what is installed after a program or MSIX command."""
         identity = "[Security.Principal.WindowsIdentity]::GetCurrent().IsSystem"
         assert identity in script
         script = script.replace(identity, f"${str(system).lower()}")
@@ -290,11 +305,6 @@ def test_only_the_installer_of_this_zip_is_run(computer: Computer) -> None:
     computer.add("the package/unpacked-7/app.zip/setup.exe")
     computer.fails("has no setup.exe", script.replace("unpacked-$PID", "unpacked-7"))
     assert computer.calls == []
-
-
-def test_an_msix_file_is_not_run_as_a_program() -> None:
-    with pytest.raises(ValueError, match="type msix is not supported yet"):
-        install(make_software("msix"))
 
 
 @needs_powershell
@@ -1407,6 +1417,93 @@ def test_one_removal_can_take_another_entry_with_it(computer: Computer) -> None:
     assert len(computer.work) == 1
 
 
+def provisioned(version: str, name: str = "Vendor.App") -> dict[str, Any]:
+    """An MSIX app for all users."""
+    package = f"app_{version}_all_id"
+    return {"Root": "all", "DisplayName": name, "PackageName": package, "Version": version}
+
+
+def for_a_user(version: str) -> dict[str, Any]:
+    """An MSIX app that a user has."""
+    package = f"app_{version}_user_id"
+    return {"Root": "user", "Name": "Vendor.App", "PackageFullName": package, "Version": version}
+
+
+APP = make_software("msix", identity="Vendor.App_id", arguments="")
+
+
+@needs_powershell
+def test_msix_for_all_users(computer: Computer) -> None:
+    old, new, user = provisioned("1.9.0.0"), provisioned("1.10.0.0"), for_a_user("1.9.0.0")
+    computer.set(provisioned("5.0.0.0", "Vendor.App.Other"))
+    found = "Installed: Vendor.App 1.9.0.0 for all users; Vendor.App 1.10.0.0 for all users"
+    computer.succeeds(found, install(APP), [old, new])
+    computer.succeeds("nothing to do", install(APP))
+    computer.set(old, new, user)
+    computer.succeeds("App is removed", remove(APP), [new, user], [user], [])
+    assert computer.calls == [
+        "provision app.exe SkipLicense=True",
+        "deprovision app_1.9.0.0_all_id AllUsers=True",
+        "deprovision app_1.10.0.0_all_id AllUsers=True",
+        "remove app_1.9.0.0_user_id AllUsers=True",
+    ]
+
+
+@needs_powershell
+def test_an_msix_app_that_only_some_users_have(computer: Computer) -> None:
+    """It is updated for all users, and removed from those who have it."""
+    user = for_a_user("5.0.0.0")
+    computer.set(user)
+    computer.succeeds(
+        "1.10.0.0 for all users", install(APP, update=True), [user, provisioned("1.10.0.0")]
+    )
+    computer.set(user)
+    computer.succeeds("App is removed", remove(APP), [])
+    assert computer.calls == [
+        "provision app.exe SkipLicense=True",
+        "remove app_5.0.0.0_user_id AllUsers=True",
+    ]
+
+
+@needs_powershell
+def test_an_msix_app_of_another_publisher_is_left_alone(computer: Computer) -> None:
+    everybody, one = provisioned("5.0.0.0"), for_a_user("5.0.0.0")
+    everybody["PackageName"] = "app_5.0.0.0_all_other"
+    one["PackageFullName"] = "app_5.0.0.0_user_other"
+    computer.set(everybody, one)
+    for user in (False, True):
+        computer.succeeds("App is not installed: nothing to do", remove(APP, user=user))
+    computer.fails("App is not installed", install(APP, update=True))
+    computer.succeeds("1.10.0.0 for all", install(APP), [everybody, one, provisioned("1.10.0.0")])
+    assert len(computer.calls) == 1
+
+
+@needs_powershell
+def test_an_msix_app_that_comes_back_is_not_gone(computer: Computer) -> None:
+    computer.set(provisioned("1.9.0.0"))
+    again = [provisioned("1.10.0.0")]
+    computer.fails("in Windows' list again: Vendor.App 1.10.0.0", remove(APP), again)
+
+
+@needs_powershell
+def test_entries_that_cannot_be_read_are_no_msix_apps(computer: Computer) -> None:
+    app = replace(APP, installer=replace(APP.installer, upgrade_behavior="uninstallPrevious"))
+    secret = entry(Key="secret", Broken="denied")
+    computer.set(provisioned("1.9.0.0"), secret)
+    message = "The older version of App has already been removed"
+    computer.fails(message, install(app), [secret], [secret])
+    computer.succeeds("Installed: Vendor.App", install(app), [secret, provisioned("1.10.0.0")])
+
+
+@needs_powershell
+def test_msix_for_one_user(computer: Computer) -> None:
+    app = for_a_user("1.10.0.0")
+    computer.succeeds("Installed: Vendor.App 1.10.0.0", install(APP, user=True), [app])
+    computer.succeeds("nothing to do", install(APP, user=True))
+    computer.succeeds("App is removed", remove(APP, user=True), [])
+    assert computer.calls == ["add app.exe", "remove app_1.10.0.0_user_id AllUsers=False"]
+
+
 @needs_powershell
 @pytest.mark.parametrize(
     ("left", "right", "result"),
@@ -1483,6 +1580,21 @@ def test_hostile_text_is_only_text(computer: Computer, quote: str) -> None:
     assert computer.calls[0] == f"{computer.setup} | {evil}"
 
 
+@pytest.mark.parametrize(("kind", "identity"), [("msix", ""), ("appx", ""), ("exe", "V.App_id")])
+def test_only_an_msix_file_has_an_identity(kind: str, identity: str) -> None:
+    """Without it, a script would run the file as a program."""
+    with pytest.raises(ValueError, match=f"type {kind} has '{identity}' as identity"):
+        make_software(kind, identity=identity)
+
+
+def test_an_msix_package_has_no_limits() -> None:
+    """Its identity is exact, and the ID's number says nothing about it."""
+    package = replace(CHANNEL, id="V.App.7")
+    assert make_software("msix", "V.App", package).limits == Limits()
+    with pytest.raises(ValueError, match="for the series 7"):
+        install(make_software(package=package))
+
+
 def test_a_code_is_the_same_without_its_braces() -> None:
     rival = replace(CHANNEL.rivals[0], shared_codes=(CODE.strip("{}").lower(),))
     package = replace(CHANNEL, rivals=(rival,))
@@ -1529,3 +1641,4 @@ def test_where_windows_lists_the_software() -> None:
     assert make_software("msi", architecture="neutral").types(user=False) == both
     assert make_software("inno").types(user=False) == ("64-bit HKLM", "32-bit HKLM")
     assert make_software("wix").types(user=True) == ("Active User",)
+    assert make_software("msix", identity="V.App").types(user=True) == ("MSIX/APPX",)
