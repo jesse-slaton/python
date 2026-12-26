@@ -1,5 +1,6 @@
 """Tests for the installer of a package, and for what Windows will show of it."""
 
+import re
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -61,8 +62,9 @@ def make_item(
 
 def test_the_file_is_named_after_the_package(tmp_path: Path) -> None:
     item = make_item(tmp_path, package=make_package(version="1.0 (R2), x"), kind="inno")
-    assert item.software.file_name == "V.App-1.0__R2___x-13f6c656.exe"
+    assert item.software.file_name.startswith("V.App-1.0__R2___x~")
     assert (tmp_path / item.software.file_name).exists()
+    assert make_item(tmp_path, kind="inno").software.file_name == "V.App-1.10.exe"
 
 
 @pytest.mark.parametrize(
@@ -132,7 +134,7 @@ def test_an_msi_file_knows_better_than_its_manifest(tmp_path: Path, details: moc
         # The package is App Enterprise, and winget has another one that is App
         (("App Pro", "Vendor"), (), ("other software named 'App Pro' (winget has another name",)),
         (("App", "Reseller"), (), ("other software named 'App' (winget has another name",)),
-        (("App Pro", "Vendor"), (Rival("Any", ()),), ("Any",)),
+        (("App Pro", "Vendor"), (Rival("Any", ()),), ("Any", "other software named 'App Pro' (")),
     ],
 )
 def test_the_rivals_are_those_of_the_name_in_the_msi_file(
@@ -209,8 +211,41 @@ def test_a_series_that_nothing_shows_is_refused(tmp_path: Path) -> None:
         make_item(tmp_path, package=replace(make_package(), id="V.App.7"))
 
 
+def test_an_unknown_name_leaves_only_the_code_of_the_file(
+    tmp_path: Path, details: mock.Mock
+) -> None:
+    """Another product with this name can have every other code, also one of the manifest."""
+    old, manifest = CODE.replace("1}", "2}"), CODE.replace("1}", "3}")
+    package = replace(
+        make_package("App Enterprise"),
+        known_names=("appenterprise",),
+        known_publishers=("vendor",),
+        known_codes=(old,),
+    )
+    for name, codes in (("App Enterprise", ()), ("App", (CODE,))):
+        details.return_value = MsiProduct(name, "1.10", "Vendor", CODE, "")
+        software = make_item(tmp_path, package=package, product_codes=(manifest,)).software
+        assert software.limits.exact == bool(codes)
+        if codes:
+            assert software.exact_codes == codes
+
+
 def test_safe_names() -> None:
-    assert safe_name("V.App-1.0+x_1") == "V.App-1.0+x_1"
-    assert safe_name(r"a/b\c:d é.1+x") == "a_b_c_d__.1+x-37c08c37"
-    # These would replace each other
-    assert len({safe_name(name) for name in ("\u7532.App", "\u4e59.App", "_.App", "&.App")}) == 4
+    assert safe_name("V.App", "1.0+x_1") == "V.App-1.0+x_1"
+    assert re.fullmatch(r"a_b_c_d__\.1\+x~[0-9a-f]{8}", safe_name(r"a/b\c:d é.1+x"))
+    for name in ("CON.App", "nul", "com1.x", "LPT9"):
+        assert re.fullmatch(rf"_{re.escape(name)}~[0-9a-f]{{8}}", safe_name(name))
+    assert safe_name("Console.App", "1") == "Console.App-1"
+
+
+def test_no_two_packages_have_one_name() -> None:
+    """One would replace the other."""
+    first = safe_name("V.App", "1.0 (R2)")
+    texts = [
+        *(("\u7532.App",), ("\u4e59.App",), ("_.App",), ("&.App",)),
+        *(("V.App", "1.0 (R2)"), ("V.App", "1.0_(R2)"), ("V.App", first.removeprefix("V.App-"))),
+        *(("V.App-1", "2"), ("V.App", "1-2"), ("V.App-1-2",), ("CON.App",), ("_CON.App",)),
+    ]
+    # Only this pair is one text, and a package and its version are always two
+    assert safe_name("V.App", "1-2") == safe_name("V.App-1-2")
+    assert len({safe_name(*parts) for parts in texts}) == len(texts) - 1

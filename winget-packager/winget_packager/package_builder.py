@@ -35,13 +35,24 @@ class Item:
     warnings: tuple[str, ...] = ()
 
 
-def safe_name(text: str) -> str:
-    """Return text that is good in the name of a file on every system.
+# Windows takes these for devices, also with an extension
+_DEVICE = re.compile(r"(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|$)", re.IGNORECASE)
 
-    Two different texts never get the same name: one package would replace the other.
+
+def safe_name(*parts: str) -> str:
+    """Return texts joined with hyphens as a name that is good for a file on every system.
+
+    Different texts never get the same name: one package would replace the other. So a name
+    that is not just the texts ends with a hash, after a character that no other name has.
     """
+    text = "-".join(parts)
     name = re.sub(r"[^A-Za-z0-9._+-]", "_", text)
-    return name if name == text else f"{name}-{hashlib.sha256(text.encode()).hexdigest()[:8]}"
+    if _DEVICE.match(name):
+        name = f"_{name}"
+    # V.App-1 and 2 look like V.App and 1-2
+    if name == text and not any("-" in part for part in parts[:-1]):
+        return name
+    return f"{name}~{hashlib.sha256(chr(0).join(parts).encode()).hexdigest()[:8]}"
 
 
 def fetch_item(
@@ -57,7 +68,8 @@ def fetch_item(
         package: The winget package
         installer: The installer to use
         target: The computers that the package is for
-        folder: Where to save the file
+        folder: Where to save the file: a folder of this build alone, because another
+            installer of the same version would get the same name
         download: Saves an address with a SHA-256 to a path, or raises ValueError
 
     Raises:
@@ -69,7 +81,7 @@ def fetch_item(
         raise ValueError(
             f"{package.id} needs Windows build {installer.minimum_build}, not {target.os_build}"
         )
-    name = safe_name(f"{package.id}-{package.version}") + file_extension(installer)
+    name = safe_name(package.id, package.version) + file_extension(installer)
     download(installer.url, installer.sha256, folder / name)
     details = inspect(folder / name, installer, target.architecture)
     msix = details if isinstance(details, MsixPackage) else None
@@ -83,10 +95,11 @@ def fetch_item(
             product_codes=tuple(dict.fromkeys((details.product_code, *installer.product_codes))),
             upgrade_codes=tuple(filter(None, (details.upgrade_code,))) or installer.upgrade_codes,
         )
-        is_searched = is_known(package, details.name, details.publisher)
-        if not is_searched and all(rival.versions for rival in package.rivals):
+        if not is_known(package, details.name, details.publisher):
+            # Its rivals are unknown, and so are their codes. Only the file proves its own code
             what = f"other software named {details.name!r} (winget has another name for this one)"
-            package = replace(package, rivals=(*package.rivals, Rival(what, ())))
+            package = replace(package, rivals=(*package.rivals, Rival(what, (), lists_codes=False)))
+            installer = replace(installer, product_codes=(details.product_code,))
     if msix and msix.is_framework:
         raise ValueError(f"{package.id} is a part of other apps, and not installed on its own")
 
