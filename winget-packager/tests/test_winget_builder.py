@@ -166,6 +166,7 @@ def test_an_msi_file_knows_better_than_its_manifest(tmp_path: Path, details: moc
         (("App Pro", "Vendor"), (), ("other software named 'App Pro' (winget has another name",)),
         (("App", "Reseller"), (), ("other software named 'App' (winget has another name",)),
         (("App Pro", "Vendor"), (Rival("Any", ()),), ("Any", "other software named 'App Pro' (")),
+        (("App Pro", "Vendor"), (Rival("Any", (), lists_codes=False),), ("Any",)),
     ],
 )
 def test_the_rivals_are_those_of_the_name_in_the_msi_file(
@@ -196,19 +197,30 @@ def test_the_rivals_are_those_of_the_name_in_the_msi_file(
         ({"rivals": (NEWER,), "id": "V.App.1", "display_name": "App 1.10"}, ""),
         ({"rivals": (NEWER,), "id": "V.App.1"}, "from version 1 to before 2 belongs to this"),
         ({"rivals": (OLDER,)}, "Only software from version 1 belongs to this package"),
-        ({"rivals": (BETA,)}, "V.App.Beta, and neither the name nor the version tells them apart"),
+        (
+            {"rivals": (BETA,)},
+            "mistaken for V.App.Beta. Neither the name nor the version tells them apart",
+        ),
         (
             {"rivals": (BETA,), "product_codes": ("A_is1",)},
             "scripts refuse to update or remove any",
         ),
         (
             {"rivals": (BETA,), "product_codes": (CODE,)},
-            "only versions whose product code winget lists for this package alone",
+            "only versions with a product code that is known to be of this package alone",
         ),
         ({"name": "App (LTS)", "display_name": "App"}, ""),
         ({"name": "App (x64)"}, ""),
         ({"name": "App (en-US)"}, ""),
         ({"scope": ""}, "works for the whole computer"),
+        (
+            {"arguments": "/q EULA_ACCEPT=YES"},
+            "seem to accept terms for you: EULA_ACCEPT=YES. Read",
+        ),
+        ({"arguments": "/IAcceptTheLicence"}, "accept terms for you: /IAcceptTheLicence."),
+        ({"upgrade_arguments": "/agree"}, "accept terms for you: /agree."),
+        ({"arguments": "/q -accept"}, "accept terms for you: -accept."),
+        ({"arguments": "/q /norestart"}, ""),
         ({"elevation": "elevatesSelf"}, ""),
         ({"elevation": "elevatesSelf", "target": USER}, "can ask for administrator rights"),
         ({"scope": "", "target": USER}, "does not say that this installer works for one user"),
@@ -325,12 +337,12 @@ def test_the_readme_says_what_belongs_to_the_package(tmp_path: Path) -> None:
     write_package(tmp_path, make_item(tmp_path, package=package), MACHINE)
     files = read(tmp_path)
     assert "belongs to this package. Other versions" not in files["README.md"]
-    assert "winget also has `V.App.Beta`.\nNeither the name" in files["README.md"]
+    assert "This can be mistaken for `V.App.Beta`.\nNeither the name" in files["README.md"]
     assert "`Rivals = @()` in every script of this package" in files["README.md"]
     assert "**Undo this before one of the other packages is\n  installed" in files["README.md"]
-    assert "update and remove nothing, because winget lists no product code" in files["README.md"]
+    assert "update and remove nothing, because no product code is known" in files["README.md"]
     write_package(tmp_path, make_item(tmp_path, package=package, product_codes=(CODE,)), MACHINE)
-    assert "update and remove only versions whose product code" in read(tmp_path)["README.md"]
+    assert "update and remove only versions with a product code" in read(tmp_path)["README.md"]
     assert "    Rivals = @('V.App.Beta')\n" in files["Remove-V.App.ps1"]
 
 
@@ -350,6 +362,20 @@ def test_a_name_with_the_series_needs_no_version_to_be_missing(tmp_path: Path) -
 def test_a_version_cannot_change_a_rule(tmp_path: Path, version: str) -> None:
     with pytest.raises(ValueError, match="unexpected version in Windows' list"):
         make_item(tmp_path, display_version=version)
+
+
+def test_an_unknown_version_is_refused_after_a_look_into_the_file(
+    tmp_path: Path, details: mock.Mock
+) -> None:
+    package = make_package(version="Unknown")
+    details.return_value = MsiProduct("App", "1.2.3", "Vendor", CODE, "")
+    assert make_item(tmp_path, package=package).software.version == "1.2.3"
+    details.return_value = MsiProduct("App", "unknown", "Vendor", CODE, "")
+    with pytest.raises(ValueError, match=r"version of V\.App is unknown, so no rule can"):
+        make_item(tmp_path, package=package)
+    details.return_value = None
+    with pytest.raises(ValueError, match=r"version of V\.App is unknown"):
+        make_item(tmp_path, kind="inno", display_version="Unknown")
 
 
 def test_a_series_that_nothing_shows_is_refused(tmp_path: Path) -> None:
@@ -453,9 +479,14 @@ def test_the_readme_says_when_an_update_removes_the_older_version(tmp_path: Path
 
 
 def test_the_readme_says_what_the_rules_cannot_do(tmp_path: Path, details: mock.Mock) -> None:
-    write_package(tmp_path, make_item(tmp_path, display_publisher="Other"), MACHINE)
+    package = replace(make_package(), agreements=("Terms: https://x",))
+    write_package(
+        tmp_path, make_item(tmp_path, display_publisher="Other", package=package), MACHINE
+    )
     readme = read(tmp_path)["README.md"]
     assert "also the publisher Other or Vendor, or a\nproduct code (a GUID)" in readme
+    assert "- **Agreement**: Terms: `https://x`\n- **Installer**" in readme
+
     details.return_value = MSIX
     write_package(tmp_path, make_item(tmp_path, kind="msix", scope=""), MACHINE)
     readme = read(tmp_path)["README.md"]
@@ -469,7 +500,7 @@ def test_the_name_in_an_msi_file_cannot_format_the_readme(
     details.return_value = MsiProduct("App` **x**", "1.10", "Vendor", CODE, "")
     write_package(tmp_path, make_item(tmp_path), MACHINE)
     name = "other software named 'App` **x**' (winget has another name for this one)"
-    assert f"winget also has `` {name} ``." in read(tmp_path)["README.md"]
+    assert f"This can be mistaken for `` {name} ``." in read(tmp_path)["README.md"]
 
 
 def test_text_cannot_format_the_readme(tmp_path: Path) -> None:
@@ -629,7 +660,9 @@ def test_a_junction_is_not_replaced(tmp_path: Path, monkeypatch: pytest.MonkeyPa
 
 
 def test_what_the_package_needs(tmp_path: Path) -> None:
-    runtime = replace(make_package("Run[time]"), license="Terms", id="V.Run")
+    runtime = replace(
+        make_package("Run[time]"), license="Terms", id="V.Run", agreements=("Read [this]",)
+    )
     needed = make_item(
         tmp_path, package=runtime, kind="burn", architecture="x64", minimum_build=22000
     )
@@ -661,6 +694,7 @@ def test_what_the_package_needs(tmp_path: Path) -> None:
     assert "- `1-V.One`\n- `2-V.Two`\n" in readme
     sha256 = "ab" * 32
     line = rf"- Run\[time\] 1.10 by Vendor, license Terms, SHA-256 `{sha256}`" + "\n"
+    line += "  - Agreement: Read \\[this\\]\n"
     assert line * 2 in readme
     assert f"- Frame 1.10 by Vendor, license MIT, SHA-256 `{sha256}`\n" in readme
 
@@ -700,7 +734,7 @@ def test_the_readme_explains_a_dependency_with_rivals(tmp_path: Path) -> None:
     write_package(tmp_path, item, MACHINE)
     files = read(tmp_path)
     assert (
-        "**Runtime can stop the installation.** winget also has\n`V.App.Beta`"
+        "**Runtime can stop the installation.** It can be mistaken for\n`V.App.Beta`"
         in (files["README.md"])
     )
     assert "in the\nblock with `Id = 'V.Run'`" in files["README.md"]

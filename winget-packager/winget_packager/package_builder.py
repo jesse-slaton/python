@@ -32,6 +32,8 @@ _ALL_USERS_APPS = (
 # Seconds. Manifests say nothing about time or memory, so these are starting points.
 _TIMEOUT = 60 * 60
 _MEMORY_MB = 512
+# A switch such as EULA_ACCEPT=YES, ACCEPT_LICENSE=1 or /IAcceptTheTerms
+_ACCEPTS = re.compile(r"\S*(?:accept|eula|licen[cs]e|agree|terms)\S*", re.IGNORECASE)
 _METADATA_FILE = "tanium-deploy-metadata.json"
 # Which computers can always run an installer, in Tanium's names
 _COMPUTERS = {
@@ -238,7 +240,10 @@ def fetch_item(
         if not is_known(package, details.name, details.publisher):
             # Its rivals are unknown, and so are their codes. Only the file proves its own code
             what = f"other software named {details.name!r} (winget has another name for this one)"
-            package = replace(package, rivals=(*package.rivals, Rival(what, (), lists_codes=False)))
+            # One that nothing is known about stands for all of them already
+            if all(rival.versions or rival.lists_codes for rival in package.rivals):
+                rival = Rival(what, (), lists_codes=False)
+                package = replace(package, rivals=(*package.rivals, rival))
             installer = replace(installer, product_codes=(details.product_code,))
 
     if installer.type in MSI_TYPES and not target.user and "ALLUSERS" not in installer.arguments:
@@ -249,6 +254,8 @@ def fetch_item(
         version = msix.app_version if target.user else msix.version
     if VERSION.fullmatch(version) is None:
         raise ValueError(f"{package.id} has an unexpected version in Windows' list: {version!r}")
+    if version.lower() == "unknown":
+        raise ValueError(f"The version of {package.id} is unknown, so no rule can detect it")
     identity = ""
     if msix:
         # It ends up in a rule, and has parts that nothing has checked, such as a resource ID
@@ -262,6 +269,12 @@ def fetch_item(
 def _find_warnings(software: Software, target: Target) -> Iterator[str]:
     """Tell what the operator must check, because the manifest leaves it open."""
     package, installer = software.package, software.installer
+    switches = _ACCEPTS.findall(f"{installer.arguments} {installer.upgrade_arguments}")
+    if switches:
+        yield (
+            "These switches of the installer seem to accept terms for you:"
+            f" {' '.join(dict.fromkeys(switches))}. Read the terms before you deploy the package"
+        )
     if has_unusual_remark(package.name) and not (installer.display_name or software.identity):
         yield (
             f"Windows may not show the remark in the name {package.name!r}. Then the scripts and"
@@ -270,11 +283,11 @@ def _find_warnings(software: Software, target: Target) -> Iterator[str]:
     limits = software.limits
     if limits.exact:
         yield (
-            f"winget also has {', '.join(limits.rivals)}, and neither the name nor the version"
+            f"This can be mistaken for {', '.join(limits.rivals)}. Neither the name nor the version"
             " tells them apart. "
             + (
-                "The scripts update and remove only versions whose product code winget lists for"
-                " this package alone"
+                "The scripts update and remove only versions with a product code that is known to"
+                " be of this package alone"
                 if software.exact_codes
                 else "The scripts refuse to update or remove anything"
             )
@@ -454,8 +467,9 @@ def _describe_part(software: Software) -> str:
     package = software.package
     return (
         f"- {_markdown(package.name)} {_markdown(package.version)} by"
-        f" {_markdown(package.publisher)}, license {_markdown(package.license)}, SHA-256"
+        f" {_markdown(package.publisher)}, license {_markdown(package.license) or 'not given'}, SHA-256"
         f" `{software.installer.sha256}`\n"
+        + "".join(f"  - Agreement: {_markdown(text)}\n" for text in package.agreements)
     )
 
 
@@ -467,8 +481,8 @@ def _explain_rivals(software: Software) -> str:
 The update script does so too, because nothing shows that the copy there is the one that this
 package has installed."""
     return f"""
-**{_markdown(software.package.name)} can stop the installation.** winget also has
-{", ".join(map(_code, software.limits.rivals))}, and nothing in Windows' list
+**{_markdown(software.package.name)} can stop the installation.** It can be mistaken for
+{", ".join(map(_code, software.limits.rivals))}, because nothing in Windows' list
 tells their software from this one. When such software is there, the install script stops
 instead of installing over it.{again} When you know that none of your computers has these other
 packages, change `Rivals = ...` to `Rivals = @()` in the install and update scripts, in the
@@ -543,12 +557,12 @@ Only software{belongs} belongs to this package. Other versions with this name ar
 product, and the scripts and rules leave them alone."""
     if software.limits.exact:
         rivals = ", ".join(map(_code, software.limits.rivals))
-        what = "only versions whose product code winget lists for this package alone"
+        what = "only versions with a product code that is known to be of this package alone"
         if not software.exact_codes:
-            what = "nothing, because winget lists no product code that only this package has"
+            what = "nothing, because no product code is known that only this package has"
         certain += f"""
 
-**The scripts can refuse to work.** winget also has {rivals}.
+**The scripts can refuse to work.** This can be mistaken for {rivals}.
 Neither the name nor the version in Windows' list tells their software from this one. So the
 scripts update and remove {what}.
 {_EXACT}"""
@@ -580,6 +594,7 @@ start the script then: its rules look only at the software itself, and say that 
     if frameworks := [part for i in (*item.first, item) for part in i.software.frameworks]:
         notes += "\nWindows adds these parts together with the apps that need them:\n\n"
         notes += "".join(dict.fromkeys(_describe_part(part) for part in frameworks))
+    agreements = "".join(f"- **Agreement**: {_markdown(a)}\n" for a in package.agreements)
     update = f"- **Update**: `{metadata.update_command}`\n"
     detection = f"- **Update detection**: {rule(metadata.update_detection)}\n"
     if not metadata.update_command:
@@ -588,10 +603,10 @@ start the script then: its rules look only at the software itself, and say that 
     return f"""# {_markdown(package.name)} {_markdown(package.version)}
 
 - **winget package**: `{package.id}` by {_markdown(package.publisher)}
-- **Homepage**: {_markdown(package.homepage)}
-- **License**: {_markdown(package.license)}. Nobody was asked to accept it, so read it before
+- **Homepage**: {_markdown(package.homepage) or "not given"}
+- **License**: {_markdown(package.license) or "not given"}. Nobody was asked to accept it, so read it before
   you deploy the package
-- **Installer**: {kind}, {installer.architecture}, for {scope}
+{agreements}- **Installer**: {kind}, {installer.architecture}, for {scope}
 - **SHA-256**: `{installer.sha256}`
 
 ## Set Up in Tanium

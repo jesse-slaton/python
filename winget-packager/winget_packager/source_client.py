@@ -295,8 +295,13 @@ class WingetSource:
         """
         if not package_id.lower().endswith((".msix", ".appx")):
             return False
-        return all(
-            installer.type in MSIX_TYPES
-            for version in self.get_versions(package_id)
-            for installer in self._read_package(package_id, version).installers
-        )
+        try:
+            return all(
+                installer.type in MSIX_TYPES
+                for version in self.get_versions(package_id)
+                for installer in self._read_package(package_id, version).installers
+            )
+        except ValueError:
+            # A manifest that is not as expected. Another package must not fail for it, and
+            # without an answer this one can have programs in the list
+            return False
