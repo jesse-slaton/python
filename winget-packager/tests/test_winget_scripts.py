@@ -385,6 +385,25 @@ def test_an_update_that_fails_after_the_removal_says_what_to_do(computer: Comput
     blind = update.replace("$Problem = $_", f"$Problem = $_; $Roots['64-bit HKLM'] = '{root}'")
     message = "code 5. It is not known whether App is still installed"
     computer.fails(message, blind, [], codes="0,5", UNREADABLE=root)
+    computer.set(old)
+    computer.fails(message, update, [], [entry(Broken="denied")], codes="0,5")
+
+
+@needs_powershell
+@pytest.mark.parametrize("key", ["App_is1", "another"])
+def test_only_the_version_that_was_checked_is_removed(computer: Computer, key: str) -> None:
+    """Somebody else installs a newer one right before the removal, in its place or another."""
+    script = install(make_software("inno", upgrade_behavior="uninstallPrevious"), update=True)
+    call = "        Remove-Installed $Software $Installed"
+    assert script.count(call) == 1
+    script = script.replace(call, f"        Set-NextState\n{call}")
+    computer.set(entry("1.9", UninstallString=computer.uninstaller))
+    newer = entry("2.0", Key=key, UninstallString=computer.uninstaller)
+    if key == "another":
+        computer.succeeds("Installed meanwhile: App 2.0", script, [newer])
+    else:
+        computer.fails("has changed while the script ran", script, [newer])
+    assert computer.work == []
 
 
 @needs_powershell

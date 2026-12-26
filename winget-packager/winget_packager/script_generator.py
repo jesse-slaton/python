@@ -379,9 +379,8 @@ function Test-Gone {
 }
 
 function Remove-Installed {
-    param($Software)
+    param($Software, $Installed)
 
-    $Installed = @(Get-Installed $Software)
     $Everywhere = Get-Everywhere $Software
     $Others = @(Get-Listed $Everywhere | Where-Object { $_.Path -notin $Installed.Path } |
             ForEach-Object { Get-EntryText $_ })
@@ -469,7 +468,11 @@ function Install-Software {
         if ($Similar -and -not $Installed) {
             throw "The older version must be removed first, and it is not certain that this is one: $(Format-Entry $Similar)"
         }
-        Remove-Installed $Software
+        Remove-Installed $Software $Installed
+        if (Test-UpToDate $Software) {
+            Write-Host "Installed meanwhile: $(Format-Entry @(Get-Installed $Software))"
+            return
+        }
         # Nothing is left to upgrade
         $Installed = @()
         # That can take a while, so check the file again right before it runs
@@ -510,6 +513,9 @@ __UPDATE_CHECK__        try { Install-Software $Main }
             try { $IsInstalled = @(Get-Installed $Main).Count -gt 0 }
             catch { throw "$Problem. It is not known whether $($Main.Name) is still installed: $_" }
             if ($IsInstalled) { throw $Problem }
+            if ($Unreadable.Count -gt 0) {
+                throw "$Problem. It is not known whether $($Main.Name) is still installed, because these entries cannot be read: $($Unreadable.Keys -join '; ')"
+            }
             throw "$Problem. The older version of $($Main.Name) has already been removed, so it is missing now. Run the INSTALL operation of this package: an update needs an installed version"
         }
     }
@@ -529,7 +535,7 @@ __USER_CHECK__    $Installed = @(Get-Installed $Main)
     $Similar = @(Get-Similar $Main)
     if ($Installed) {
         if ($Similar) { Write-Warning "This is not certain to be the same, so it is left alone: $(Format-Entry $Similar)" }
-        Remove-Installed $Main
+        Remove-Installed $Main $Installed
         if ($Other = @(Get-Elsewhere $Main)) {
             Write-Warning "$($Main.Name) is also installed as $(Format-Entry $Other), which this package is not for"
         }
