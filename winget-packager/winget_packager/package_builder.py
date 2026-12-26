@@ -266,6 +266,14 @@ def fetch_item(
     return Item(package, software, msix, tuple(_find_warnings(software, target)))
 
 
+def _certain_copies(software: Software) -> str:
+    """Say what the scripts can update and remove when nothing tells a package from another."""
+    copies = ["versions with a product code that is known to be of this package alone"] * bool(
+        software.exact_codes
+    ) + ["the copy that the install script has recorded"] * software.has_records
+    return f"only {' and '.join(copies)}" if copies else "nothing"
+
+
 def _find_warnings(software: Software, target: Target) -> Iterator[str]:
     """Tell what the operator must check, because the manifest leaves it open."""
     package, installer = software.package, software.installer
@@ -285,13 +293,7 @@ def _find_warnings(software: Software, target: Target) -> Iterator[str]:
         yield (
             f"This can be mistaken for {', '.join(limits.rivals)}. Neither the name nor the version"
             " tells them apart. "
-            + (
-                "The scripts update and remove only versions with a product code that is known to"
-                " be of this package alone"
-                if software.exact_codes
-                else "The scripts refuse to update or remove anything"
-            )
-            + ". Tanium's rules cannot tell them apart and count them too"
+            f"The scripts update and remove {_certain_copies(software)}. Tanium's rules cannot tell them apart and count them too"
         )
     elif (limits.lowest or limits.below) and not names_series(package, installer.display_name):
         yield (
@@ -418,7 +420,7 @@ def generate_metadata(
     script = safe_name(package.id)
     install_timeout = _TIMEOUT * (1 + len(item.first))
     # A rule for an update that always refuses would start it again and again
-    can_update = _has_update(item.software) and item.software.is_recognized
+    can_update = _has_update(item.software) and item.software.is_older_recognized
     return TaniumDeployMetadata(
         vendor=package.publisher,
         product_name=package.name,
@@ -483,7 +485,9 @@ def _explain_rivals(software: Software) -> str:
     """Explain what a dependency does when nothing tells it from another package."""
     if not software.limits.exact:
         return ""
-    again = """
+    again = ""
+    if not software.can_record:
+        again = """
 The update script does so too, and so does the install script when it runs again after a failure
 that came later, because nothing shows that the copy there is the one that this package has
 installed. Then remove it with its own uninstaller first."""
@@ -505,9 +509,12 @@ def _describe_update(software: Software, metadata: TaniumDeployMetadata) -> str:
         return f"- **Update**: `{metadata.update_command}`\n"
     if not _has_update(software):
         return "- **Update**: none, because this installer cannot replace an older version\n"
-    return """\
+    remove = "and so does the remove script"
+    if software.exact_codes:
+        remove = "and the remove script removes only the version in this package"
+    return f"""\
 - **Update**: none. The update script refuses to work as long as you do not change the scripts as
-  described below, and so does the remove script
+  described below, {remove}
 """
 
 
@@ -517,6 +524,23 @@ def _removed_versions(software: Software, user: bool) -> str:
         return "every version"
     return """every version of this architecture. When only one for another
 architecture is there, it fails and names that"""
+
+
+def _explain_record(software: Software) -> str:
+    """Explain what the record of the install script is good for."""
+    if not software.has_records:
+        return ""
+    text = """
+The record is below `SOFTWARE\\WingetPackager\\Installed` in the registry. It counts only as long
+as nothing changes the entry in Windows' list or the programs that it names, as an update that
+the software installs itself does. Another way to install the software makes no record. On a
+computer without a record that counts, the update fails each time that Tanium starts it, unless a
+product code shows that this is the software."""
+    if software.can_record:
+        return text
+    return f"""{text}
+**This version itself gets no record**, because another package can have the same one. After its
+installation the scripts refuse to update or remove it, unless a product code shows what it is."""
 
 
 def generate_readme(item: Item, metadata: TaniumDeployMetadata, target: Target) -> str:
@@ -576,14 +600,11 @@ Only software{belongs} belongs to this package. Other versions with this name ar
 product, and the scripts and rules leave them alone."""
     if software.limits.exact:
         rivals = ", ".join(map(_code, software.limits.rivals))
-        what = "only versions with a product code that is known to be of this package alone"
-        if not software.exact_codes:
-            what = "nothing, because no product code is known that only this package has"
         certain += f"""
 
 **The scripts can refuse to work.** This can be mistaken for {rivals}.
 Neither the name nor the version in Windows' list tells their software from this one. So the
-scripts update and remove {what}.
+scripts update and remove {_certain_copies(software)}.{_explain_record(software)}
 {_EXACT}"""
     if installer.type == "burn":
         certain += """

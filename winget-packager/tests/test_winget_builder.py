@@ -204,12 +204,13 @@ def test_the_rivals_are_those_of_the_name_in_the_msi_file(
         ),
         (
             {"rivals": (BETA,), "product_codes": ("A_is1",)},
-            "scripts refuse to update or remove any",
+            "scripts update and remove only the copy that the install script has",
         ),
         (
             {"rivals": (BETA,), "product_codes": (CODE,)},
-            "only versions with a product code that is known to be of this package alone",
+            "only versions with a product code that is known to be of this package alone and the copy that",
         ),
+        ({"rivals": (replace(BETA, versions=("1.10",)),)}, "The scripts update and remove nothing"),
         ({"name": "App (LTS)", "display_name": "App"}, ""),
         ({"name": "App (x64)"}, ""),
         ({"name": "App (en-US)"}, ""),
@@ -341,7 +342,12 @@ def test_the_readme_says_what_belongs_to_the_package(tmp_path: Path) -> None:
     assert "This can be mistaken for `V.App.Beta`.\nNeither the name" in files["README.md"]
     assert "`Rivals = @()` in every script of this package" in files["README.md"]
     assert "**Undo this before one of the other packages is\n  installed" in files["README.md"]
-    assert "update and remove nothing, because no product code is known" in files["README.md"]
+    assert "remove only the copy that the install script has recorded.\n" in files["README.md"]
+    assert r"below `SOFTWARE\WingetPackager\Installed` in the registry" in files["README.md"]
+    same = replace(package, rivals=(replace(BETA, versions=("1.10",)),))
+    write_package(tmp_path, make_item(tmp_path, package=same), MACHINE)
+    assert "scripts update and remove nothing.\n" in read(tmp_path)["README.md"]
+    assert "The record is" not in read(tmp_path)["README.md"]
     write_package(tmp_path, make_item(tmp_path, package=package, product_codes=(CODE,)), MACHINE)
     assert "update and remove only versions with a product code" in read(tmp_path)["README.md"]
     assert "    Rivals = @('V.App.Beta')\n" in files["Remove-V.App.ps1"]
@@ -741,7 +747,9 @@ def test_a_store_product_has_one_unknown_rival(tmp_path: Path, details: mock.Moc
     assert f"This can be mistaken for `{StoreSource.UNKNOWN.id}`.\n" in readme
     assert "winget also has" not in readme + "".join(item.warnings)
     assert "- **Homepage**: not given\n- **License**: not given. Nobody was asked" in readme
-    assert "updateOperation" in read(tmp_path)["tanium-deploy-metadata.json"]
+    # The code in the file is that of this version, so no older one can be recognized
+    assert "updateOperation" not in read(tmp_path)["tanium-deploy-metadata.json"]
+    assert "the remove script removes only the version in this package" in readme
 
 
 def test_no_update_is_suggested_that_would_always_refuse(tmp_path: Path) -> None:
@@ -757,6 +765,68 @@ def test_no_update_is_suggested_that_would_always_refuse(tmp_path: Path) -> None
     assert "**Update**: none. The update script refuses to work" in files["README.md"]
     # After the change that the README describes, it works
     assert "Update-V.App.ps1" in files
+    assert "The record is" not in files["README.md"]
+
+
+@pytest.mark.parametrize("version", ["1.11", "1.10"])
+def test_a_record_is_enough_for_an_update(tmp_path: Path, version: str) -> None:
+    """There is none when the other package has the same version."""
+    package = replace(make_package(), rivals=(replace(BETA, versions=(version,)),))
+    item = make_item(tmp_path, kind="inno", package=package)
+    write_package(tmp_path, item, MACHINE)
+    files, can_record = read(tmp_path), version == "1.11"
+    assert item.software.is_older_recognized is item.software.can_record is can_record
+    assert ("updateOperation" in json.loads(files["tanium-deploy-metadata.json"])) is can_record
+    assert ("**Update**: none. The update script refuses" in files["README.md"]) is not can_record
+    assert ("the update fails each time that Tanium starts it" in files["README.md"]) is can_record
+
+
+@pytest.mark.parametrize(
+    ("codes", "is_updated"), [((), False), ((CODE,), False), ((CODE.replace("1}", "2}"),), True)]
+)
+def test_the_code_of_an_older_version_is_enough_for_an_update(
+    tmp_path: Path, codes: tuple[str, ...], is_updated: bool
+) -> None:
+    same = replace(BETA, versions=("1.10",), lists_codes=True)
+    package = replace(make_package(), rivals=(same,), known_codes=codes)
+    item = make_item(tmp_path, package=package, product_codes=(CODE,))
+    assert not item.software.can_record
+    assert item.software.exact_codes
+    assert item.software.is_older_recognized is is_updated
+
+
+def test_the_record_of_an_older_version_is_enough_for_an_update(tmp_path: Path) -> None:
+    """This version has none, because the other package has the same one."""
+    package = replace(make_package(), rivals=(replace(BETA, versions=("1.10",)),))
+    for versions, is_enough in ((("1.10",), False), (("1.10", "1.11"), False), (("1.9",), True)):
+        item = make_item(tmp_path, kind="inno", package=replace(package, versions=versions))
+        assert not item.software.can_record
+        assert item.software.has_records is item.software.is_older_recognized is is_enough
+    write_package(tmp_path, item, MACHINE)
+    readme = read(tmp_path)["README.md"]
+    assert "The record is below" in readme
+    assert "**This version itself gets no record**" in readme
+    # An older version that is of another series does not count
+    series = replace(
+        make_package(version="3.5"),
+        id="V.App.3",
+        versions=("2.9", "3.1", "3.5"),
+        rivals=(replace(BETA, versions=("3.1", "3.5")),),
+    )
+    software = make_item(tmp_path, kind="inno", package=series).software
+    assert software.limits.exact
+    assert not software.limits.allow("2.9")
+    assert not software.is_older_recognized
+    # The other way round: only this version has one, so nothing knows the older one
+    other = replace(package, versions=("1.9", "1.10"), rivals=(replace(BETA, versions=("1.9",)),))
+    item = make_item(tmp_path, kind="inno", package=other)
+    assert item.software.can_record
+    assert not item.software.is_older_recognized
+    write_package(tmp_path, item, MACHINE)
+    assert "gets no record" not in read(tmp_path)["README.md"]
+    # The Store says nothing about the others
+    package = replace(package, versions=("1.9",), rivals=(StoreSource.UNKNOWN,))
+    assert not make_item(tmp_path, kind="inno", package=package).software.is_older_recognized
 
 
 def test_the_readme_explains_a_dependency_with_rivals(tmp_path: Path) -> None:
@@ -769,8 +839,14 @@ def test_the_readme_explains_a_dependency_with_rivals(tmp_path: Path) -> None:
         in (files["README.md"])
     )
     assert "in the\nblock with `Id = 'V.Run'`" in files["README.md"]
-    assert "The update script does so too" in files["README.md"]
     assert "for this one, and\ncould remove it to replace it" in files["README.md"]
+    # With a record it knows its own copy, and there is none for a version that both have
+    assert "The update script does so too" not in files["README.md"]
+    assert "a failure\nthat came later" not in files["README.md"]
+    same = replace(runtime, rivals=(Rival("V.App.Beta", ("1.10",)),))
+    write_package(tmp_path, replace(item, first=(make_item(tmp_path, package=same),)), MACHINE)
+    assert "The update script does so too" in read(tmp_path)["README.md"]
+    write_package(tmp_path, item, MACHINE)
     assert "scripts can refuse to work" not in files["README.md"]
     # As the README says, the block of each program begins with its ID and has its rivals
     block = files["Install-V.App.ps1"].split("    Id = 'V.Run'\n")[1].split("}")[0]

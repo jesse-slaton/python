@@ -10,7 +10,7 @@ from tanium_common.powershell import in_comment, literal, log_setup, script_end
 
 from .manifest import MSI_TYPES, MSIX_TYPES, Installer, Package
 from .matching import LEGAL_FORMS, is_guid, limit_versions, name_pattern
-from .versions import UNCLEAR, Limits, are_readable, bare_code, has_same_numbers
+from .versions import UNCLEAR, Limits, are_readable, bare_code, has_same_numbers, is_newer
 
 _HEADER = r"""<#
 .SYNOPSIS
@@ -128,28 +128,52 @@ function Get-Entry {
     }
 }
 
-# Where the install script records the entry that it added, for software that nothing else
+# Where the install script records the entries that it added, for software that nothing else
 # tells from another package. Only administrators can write to the part for the computer.
-# Any program can write to the user's part, so a script with more rights does not use it.
+# Any program can write to the user's part, so a script with more rights does not trust it.
 function Get-RecordPath {
-    param($Software)
+    param($Software, [bool]$Is32 = ($Software.Types -notcontains '64-bit HKLM'))
 
     # There can be a package for each architecture, and Windows lists their MSI files apart
     $Name = $Software.Id
-    if (-not $UserScope -and $Software.Types -notcontains '64-bit HKLM') { $Name += ' (32-bit)' }
+    if (-not $UserScope -and $Is32) { $Name += ' (32-bit)' }
     if (-not $UserScope) { return "HKLM:\SOFTWARE\WingetPackager\Installed\$Name" }
     $Me = New-Object Security.Principal.WindowsPrincipal ([Security.Principal.WindowsIdentity]::GetCurrent())
     if ($Me.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { return }
     return "HKCU:\SOFTWARE\WingetPackager\Installed\$Name"
 }
 
-# Replace a record
+function Get-Record {
+    param($Software)
+
+    $Paths = @(Get-RecordPath $Software)
+    # For a look at both parts of the list, also what the package for the other one has recorded
+    if ($Software.IsEverywhere) { $Paths = $false, $true | ForEach-Object { Get-RecordPath $Software $_ } }
+    $Entries = foreach ($Path in $Paths | Where-Object { $_ }) {
+        # A value of a wrong size is an error that SilentlyContinue does not catch
+        try { (Get-ItemProperty -LiteralPath $Path -ErrorAction SilentlyContinue).Entries }
+        catch { Write-Warning "The record cannot be read, so it says nothing: $_" }
+    }
+    [pscustomobject]@{ Entries = @($Entries) }
+}
+
+# Replace a record, or delete it when no entry is left
 function Set-Record {
     param([string]$Path, [string[]]$Entries)
 
+    if (-not $Entries) { Remove-Item -LiteralPath $Path -Force; return }
     # New-Item would empty a key that is there, and the script can end before it writes the rest
     if (-not (Test-Path -LiteralPath $Path)) { New-Item -Path $Path -Force | Out-Null }
     Set-ItemProperty -LiteralPath $Path -Name 'Entries' -Value $Entries -Type MultiString
+}
+
+# Whether a program is one of Windows, such as msiexec.exe. Only administrators can write right
+# into these folders. Others below them, such as Temp, are open to users.
+function Test-WindowsProgram {
+    param([string]$Path)
+
+    $Folders = $env:SystemRoot, (Join-Path $env:SystemRoot 'System32'), (Join-Path $env:SystemRoot 'SysWOW64')
+    return [IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($Path)) -in $Folders.TrimEnd('\/')
 }
 
 # The programs and icons that an entry names, when they are on this computer. Without quotes a
@@ -157,24 +181,29 @@ function Set-Record {
 function Get-ProgramFile {
     param($Entry)
 
-    $Windows = $env:SystemRoot.TrimEnd('\/') + [IO.Path]::DirectorySeparatorChar
-    foreach ($Text in $Entry.Command, $Entry.QuietCommand, $Entry.Icon) {
-        $Text = [Environment]::ExpandEnvironmentVariables($Text).Trim()
-        if ($Text -match '^"([^"]+\.(?:exe|dll|ico))"') { $Paths = @($Matches[1]) }
+    # In a command only what Split-Command takes for the program, so that both find the same file
+    foreach ($Name in 'Command', 'QuietCommand', 'Icon') {
+        $End = $(if ($Name -eq 'Icon') { '\.(?:exe|dll|ico)(?=[\s,]|$)' } else { '\.exe(?=\s|$)' })
+        $Text = [Environment]::ExpandEnvironmentVariables($Entry.$Name).Trim()
+        if ($Text -match '^"([^"]+)"') { $Paths = @($Matches[1]) }
         else {
-            $Paths = @([regex]::Matches($Text, '(?i)\.(?:exe|dll|ico)(?=[\s,]|$)') |
+            $Paths = @([regex]::Matches($Text, "(?i)$End") |
                     ForEach-Object { $Text.Substring(0, $_.Index + $_.Length) })
         }
         foreach ($Path in $Paths) {
-            # A look at a network path would sign in there. One of Windows, such as msiexec.exe,
-            # says nothing about the software
-            if ($Path -match '^[\\/]{2}' -or $Path.StartsWith($Windows, 'OrdinalIgnoreCase')) { continue }
+            # A look at a network path would sign in there
+            if ($Path -match '^[\\/]{2}') { break }
             try {
-                if (-not [IO.Path]::IsPathRooted($Path) -or ([IO.DriveInfo]$Path).DriveType -eq 'Network') { continue }
-                $File = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+                if (-not [IO.Path]::IsPathRooted($Path) -or ([IO.DriveInfo]$Path).DriveType -eq 'Network') { break }
+                # Without parts such as ..
+                $File = Get-Item -LiteralPath ([IO.Path]::GetFullPath($Path)) -Force -ErrorAction SilentlyContinue
             }
             catch { continue }
-            if ($File -and -not $File.PSIsContainer) { $File; break }
+            if ($File -and -not $File.PSIsContainer) {
+                # One of Windows says nothing about the software
+                if (-not (Test-WindowsProgram $File.FullName)) { $File }
+                break
+            }
         }
     }
 }
@@ -188,6 +217,14 @@ function Get-ProgramMark {
         Sort-Object -Unique
 }
 
+# The same for the programs that can remove the software. The removal of another copy can take an
+# icon with it that both use.
+function Get-UninstallerMark {
+    param($Entry)
+
+    @(Get-ProgramMark ([pscustomobject]@{ Command = $Entry.Command; QuietCommand = $Entry.QuietCommand; Icon = '' })) -join '|'
+}
+
 # What a record has of an entry: a hash of all this, and the entry's place
 function Get-RecordLine {
     param($Entry)
@@ -196,6 +233,35 @@ function Get-RecordLine {
     $Sha256 = [Security.Cryptography.SHA256]::Create()
     $Hash = [BitConverter]::ToString($Sha256.ComputeHash([Text.Encoding]::UTF8.GetBytes($Text)))
     return "$Hash $($Entry.Path)"
+}
+
+# What a record has about the place of an entry
+function Get-LineOf {
+    param($Record, $Entry)
+
+    $Record.Entries | Where-Object { "$_".EndsWith(" $($Entry.Path)", 'OrdinalIgnoreCase') }
+}
+
+# Whether a record has an entry as it is now. Other programs can be on a network, so this looks
+# only at those of the entries in the record.
+function Test-Recorded {
+    param($Record, $Entry)
+
+    $Lines = @(Get-LineOf $Record $Entry)
+    return $Lines.Count -gt 0 -and (Get-RecordLine $Entry) -in $Lines
+}
+
+# Delete lines from a record. Another script can have recorded something new in the same place.
+function Clear-Record {
+    param($Software, [string[]]$Lines)
+
+    if (-not $Lines) { return }
+    try {
+        $Entries = @((Get-Record $Software).Entries | Where-Object { $_ })
+        $Rest = @($Entries | Where-Object { $_ -notin $Lines })
+        if ($Rest.Count -lt $Entries.Count) { Set-Record (Get-RecordPath $Software) $Rest }
+    }
+    catch { Write-Warning "The record is not deleted: $_" }
 }
 
 $Unclear = __UNCLEAR__
@@ -223,12 +289,13 @@ function Test-Limit {
 # - It has the publisher, a product code that is a GUID, or the upgrade code.
 # - Its version belongs to this package, and not to another one with the same name.
 # - If versions cannot tell such packages apart, it has a product code of this package that no
-#   other one has.
+#   other one has, or it is an entry that the install script recorded, without any change.
 function Get-Listed {
     param($Software)
 
     $Publishers = @($Software.Publishers | ForEach-Object { Get-PublisherKey $_ })
     $Related = @(Get-RelatedProduct $Software)
+    $Record = $(if ($Software.Rivals) { Get-Record $Software })
     foreach ($Entry in Get-Entry $Software.Types | Where-Object { -not $_.IsHidden }) {
         $HasName = $Entry.Name -and $Entry.Name -match $Software.NamePattern
         $HasCode = $Entry.Id -in $Software.ProductCodes -or $Entry.Id -in $Related
@@ -238,7 +305,8 @@ function Get-Listed {
         if ($Fits -eq $false) { continue }
         $Publisher = Get-PublisherKey $Entry.Publisher
         $HasOrigin = $HasCode -or ($Publisher -and $Publisher -in $Publishers)
-        $IsKnown = -not $Software.Rivals -or $Entry.Id -in $Software.ExactCodes
+        $IsKnown = -not $Software.Rivals -or $Entry.Id -in $Software.ExactCodes -or
+            (Test-Recorded $Record $Entry)
         $Entry | Add-Member HasCode $HasCode
         $Entry | Add-Member HasOrigin ([bool]($HasName -and $HasOrigin))
         $Entry | Add-Member Certain ([bool]($HasName -and $HasOrigin -and $Fits -and $IsKnown))
@@ -280,6 +348,7 @@ function Get-Everywhere {
     $Everywhere = $Software.Clone()
     if (-not $UserScope -and -not $Software.Identity) {
         $Everywhere.Types = @($Roots.Keys | Where-Object { $_ -ne 'Active User' })
+        $Everywhere.IsEverywhere = $true
     }
     return $Everywhere
 }
@@ -547,10 +616,24 @@ function Remove-Installed {
         Get-Entry $Everywhere.Types | Where-Object { $_.Name -and $_.Id -in $Codes }
     }
     $Others = @($(if ($Software.Identity) { $Kept } else { & $Find }) | Where-Object { $_ } | ForEach-Object { Get-EntryText $_ })
+    $Record, $Lines = (Get-Record $Software), @{}
+    $Marks = @{}
+    foreach ($Entry in $Installed) {
+        $Lines[$Entry.Path] = @(Get-LineOf $Record $Entry)
+        $Marks[$Entry.Path] = Get-UninstallerMark $Entry
+    }
+    # The marks are of what was recognized only when it still is
+    $Known = @(Get-Installed $Software).Path
+    foreach ($Entry in $Installed | Where-Object { $_.Path -notin $Known -and -not (Test-Gone $Software $_) }) {
+        throw "This has changed while the script ran, so it is not removed: $(Format-Entry $Entry)"
+    }
     foreach ($Entry in $Installed) {
         $Gone = { Test-Gone $Software $Entry }
         # The removal of one entry can take others with it
-        if (& $Gone) { continue }
+        if (& $Gone) {
+            Clear-Record $Software $Lines[$Entry.Path]
+            continue
+        }
         Write-Host "Removing $(Format-Entry $Entry)"
         $Code, $Tries = 0, 60
         if ($Entry.Kind -eq 'for all users') {
@@ -562,9 +645,17 @@ function Remove-Installed {
         else {
             $Command = Get-RemoveCommand $Software $Entry
             # Removing the ones before it can take long, and meanwhile this one can have changed
+            # or its uninstaller, which would run with all rights
             $Now = Get-Entry $Software.Types | Where-Object { $_.Path -eq $Entry.Path }
-            if ((Get-EntryText $Now) -cne (Get-EntryText $Entry)) {
+            if ((Get-EntryText $Now) -cne (Get-EntryText $Entry) -or (Get-UninstallerMark $Entry) -cne $Marks[$Entry.Path]) {
                 throw "This has changed while the script ran, so it is not removed: $(Format-Entry $Entry)"
+            }
+            # A record covers only the programs that it has marks of. Those of Windows are safe
+            $Mark = Get-UninstallerMark ([pscustomobject]@{ Command = "`"$($Command.Path)`""; QuietCommand = '' })
+            $IsCovered = $Command.Path -notmatch '[\\/]' -or ($Mark -and $Mark -in @(Get-ProgramMark $Entry)) -or
+                (Test-WindowsProgram $Command.Path)
+            if (-not $IsCovered -and $Software.Rivals -and $Entry.Id -notin $Software.ExactCodes) {
+                throw "It is not certain that this is the uninstaller of $($Entry.Name), key $($Entry.Id): $($Command.Path)"
             }
             $Code = Invoke-Program $Command.Path $Command.Arguments
             if ($Code -ne 0 -and -not $RestartCodes[$Code]) {
@@ -581,6 +672,7 @@ function Remove-Installed {
             Assert-ExitCode $Code $RestartCodes @(1605) 'The uninstaller'
         }
         if (-not $IsGone) { throw "$($Entry.Name) is still installed" }
+        Clear-Record $Software $Lines[$Entry.Path]
     }
     # The removal of one entry can bring back another, and an uninstaller can move its entry,
     # also to the other part of the list or over another entry
@@ -659,12 +751,18 @@ function Save-Record {
             Write-Warning 'The new entry names no program of its own. Another edition could write the same, so it is not recorded'
             return
         }
+        # An older version can stay beside the new one. Its line counts no more when the new one has
+        # replaced its programs, because somebody else could have done that too
+        $Record = Get-Record $Software
+        $Lines = @(Get-Entry $Software.Types |
+                Where-Object { $_.Path -ne $Mine[0].Path -and (Test-Recorded $Record $_) } |
+                ForEach-Object { Get-LineOf $Record $_ })
         # After the list was read for the last time, which can have found another one
         if ($Unreadable.Count -gt 0) {
             Write-Warning 'Some entries cannot be read, so it is not certain which one is new, and nothing is recorded'
             return
         }
-        Set-Record $Path $Line
+        Set-Record $Path ($Lines + $Line)
         Write-Host "Recorded in $Path"
     }
     catch { Write-Warning "The entry is not recorded: $_" }
@@ -964,9 +1062,17 @@ class Software:
         return tuple(code for code in codes if bare_code(code) not in shared)
 
     @property
-    def is_recognized(self) -> bool:
-        """Whether the scripts can ever be certain that an entry is this software."""
-        return not self.limits.exact or bool(self.exact_codes)
+    def is_older_recognized(self) -> bool:
+        """Whether the scripts can ever be certain that an entry is an older version of this.
+
+        A product code of the version in the package shows only that this one is there.
+        """
+        own = {bare_code(code) for code in self.installer.product_codes}
+        return (
+            not self.limits.exact
+            or (any(map(self._can_record, self._older)) if self._older else self.can_record)
+            or any(bare_code(code) not in own for code in self.exact_codes)
+        )
 
     @property
     def can_record(self) -> bool:
@@ -975,15 +1081,27 @@ class Software:
         A rival with the same version could write the same entry. This only finds those that
         winget lists. The programs that an entry names have to show the others.
         """
+        return self._can_record(self.version)
+
+    @property
+    def has_records(self) -> bool:
+        """Whether there can be a record of this version or of an older one."""
+        return self.can_record or any(map(self._can_record, self._older))
+
+    @property
+    def _older(self) -> list[str]:
+        """The older versions that winget lists, and that belong to this package."""
+        versions = filter(self.limits.allow, self.package.versions)
+        return [text for text in versions if is_newer(self.version, text)]
+
+    def _can_record(self, own: str) -> bool:
         rivals = [rival for rival in self.package.rivals if rival.id in self.limits.rivals]
         return (
             bool(rivals)
-            and are_readable([self.version])
+            and are_readable([own])
             and all(are_readable(rival.versions) for rival in rivals)
             and not any(
-                has_same_numbers(self.version, version)
-                for rival in rivals
-                for version in rival.versions
+                has_same_numbers(own, version) for rival in rivals for version in rival.versions
             )
         )
 
