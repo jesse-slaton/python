@@ -540,7 +540,7 @@ product code shows that this is the software."""
         return text
     return f"""{text}
 **This version itself gets no record**, because another package can have the same one. After its
-installation the scripts refuse to update or remove it."""
+installation the scripts refuse to update or remove it, unless a product code shows what it is."""
 
 
 def generate_readme(item: Item, metadata: TaniumDeployMetadata, target: Target) -> str:
