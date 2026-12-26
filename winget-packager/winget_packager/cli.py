@@ -7,6 +7,7 @@ import sys
 import traceback
 from collections.abc import Callable
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import requests
 
@@ -85,7 +86,8 @@ Examples:
     parser.add_argument(
         "--installer-type",
         choices=INSTALLER_TYPES,
-        help="Only this type of installer (default: the first of these that fits)",
+        help="Only this type of installer (default: the first of these, among those that fit"
+        " equally well by language, declared scope and architecture)",
     )
     parser.add_argument("--os-edition-id", help="Only this Windows edition, such as Enterprise")
     parser.add_argument(
@@ -141,7 +143,8 @@ def _download_icon(
     package: Package, folder: Path, download: Callable[[str, str, Path], None]
 ) -> str | None:
     """Download the icon for self-service. A package is good without one, but say why."""
-    name = f"icon{Path(package.icon_url).suffix.lower()}"
+    # Without a query, as in a.png?v=1
+    name = f"icon{Path(urlsplit(package.icon_url).path).suffix.lower()}"
     try:
         if not package.icon_url:
             raise ValueError("the manifest has none with an https address and a SHA-256")
@@ -193,8 +196,12 @@ def _run(args: argparse.Namespace) -> int:
 
     folder = _build(package, installer, args)
     print(f"Package created: {folder}")
-    for item in sorted(folder.iterdir()):
-        print(f"  {item.stat().st_size:>13,}  {item.name}")
+    try:
+        for item in sorted(folder.iterdir()):
+            print(f"  {item.stat().st_size:>13,}  {item.name}")
+    except OSError as error:
+        # The package is complete all the same
+        print(f"Warning: its files cannot be listed: {error}")
     print("Next: read its README.md, then upload the files to Tanium Deploy")
     return 0
 

@@ -31,14 +31,19 @@ winget-packager Git.Git --version 2.55.0.5 --scope user --output ./packages
   --arch                Architecture of Windows: x64, x86 or arm64 (default: x64)
   --scope               machine (default), or user for the signed-in user
   --locale TAG          Only an installer for this locale, such as fr-FR
-  --installer-type      Only this type (default: the first of wix, msi, burn, inno,
-                        nullsoft, exe, msix and appx that fits)
+  --installer-type      Only this type (default: see below)
   --os-edition-id, --os-product-name, --os-build
                         Only computers with these values in the registry; the build is
                         the lowest one
   --output PATH, -o     Where to create the package (default: current directory)
   --list-only           Only show the package
 ```
+
+When several installers fit, the tool takes the one that winget would prefer: first by the
+language (none or American English, then other English, then the rest), then one that declares
+its scope, then by the architecture, and last by the type: `wix`, `msi`, `burn`, `inno`,
+`nullsoft`, `exe`, `msix`, `appx`. So a `nullsoft` installer that is declared for the whole
+computer wins over an `msi` that declares nothing.
 
 ## The Package
 
@@ -72,7 +77,7 @@ names, else in the machine's `TEMP`; with `--scope user`, in the user's `TEMP`.
 
 | Type | Install | Remove |
 | --- | --- | --- |
-| `msi`, `wix` | `msiexec`, for all users with `ALLUSERS=1` | `msiexec` with the product code |
+| `msi`, `wix` | `msiexec`; for the computer with `ALLUSERS=1`, unless the manifest sets it | `msiexec` with the product code |
 | `burn`, `inno`, `nullsoft` | The manifest's switches, else winget's own | The recorded command, see below |
 | `exe` | The manifest's switches | The recorded command, see below |
 | `msix`, `appx` | For all users, or for one | The same |
@@ -181,7 +186,9 @@ uses. It is built from the public repository [microsoft/winget-pkgs][pkgs].
 
 Anyone can propose a manifest, so the tool does not trust its text. It checks everything
 that goes into a path or a script, and downloads only from public `https` addresses, also
-after a redirect.
+after a redirect. Installers usually come from the publisher's server. When an environment
+variable such as `HTTPS_PROXY` sets a proxy, the proxy looks up the names, so only the proxy
+can keep downloads away from private addresses.
 
 ## Before You Deploy
 
@@ -199,7 +206,11 @@ after a redirect.
   ```
 
 - **Only administrators may write that program**, and the folder that it is in: `icacls` shows
-  who can. Anyone else who can replace it gets the rights of SYSTEM.
+  who can. Nor may others rename or delete a folder above it, because they could put their own
+  in its place. Anyone who can replace the program gets the rights of SYSTEM.
+- **Choose the computers for the remove operation yourself.** The limits of `--os-edition-id`,
+  `--os-product-name` and `--os-build` are in the rules to install and update. The remove script
+  removes the software on every computer that Tanium runs it on.
 - **A command without quotes can start another program** when its path has spaces. For
   `C:\Program Files\App\un.exe`, Windows itself tries `C:\Program.exe` first. The scripts take
   the first part that ends in `.exe` and is a file. Check that this is the right one.
@@ -209,7 +220,8 @@ after a redirect.
 - **Nobody accepts a license for you.** Read it before you deploy the package.
 - **Dependencies are only named.** The tool warns about them.
 - **A restart is never started by the scripts.** When an installer asks for one, the script
-  succeeds with a warning in the log.
+  succeeds with a warning in the log. When Windows does not list the new version before the
+  restart, the script fails, and the error says to restart and run it again.
 - **`ProductName` in the registry says Windows 10 on Windows 11 too.** Use `--os-build`.
 - **The remove script removes every version** of the software. For an MSI file, these are the
   ones for its architecture: another package can be for the others. When the software is there
@@ -217,7 +229,9 @@ after a redirect.
 - **Some updates first remove the older version**, when the manifest says so. When such an
   update then fails, the software can be missing. The error says whether it is. Then run the
   install operation: the update operation needs an installed version.
-- **A new build replaces the folder** of the old one when it is complete, and also deletes
+- **A new build replaces the folder** of the old one when it is complete. The folder's name has
+  only the ID, the version, the architecture and the scope, so use another `--output` for a
+  package with another installer or other limits for Windows. It also deletes
   the files that you have added there. A build that fails changes nothing. The tool replaces
   only a complete package, and no link, and nothing that changes during the build.
 - **`--arch arm64` can select an x64 installer** when there is no other. Windows on ARM runs

@@ -134,6 +134,34 @@ def test_a_package_for_one_user_has_its_own_folder(run: Callable[..., int], tmp_
     assert [path.name for path in tmp_path.iterdir()] == ["Vendor.App-1.10-x86-user"]
 
 
+def test_the_address_of_an_icon_can_have_a_query(
+    run: Callable[..., int], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    address = "https://example.com/a.PNG?v=1.ico"
+    monkeypatch.setitem(globals(), "PACKAGE", replace(PACKAGE, icon_url=address))
+    assert run("-o", str(tmp_path)) == 0
+    assert (tmp_path / "Vendor.App-1.10-x64" / "icon.png").is_file()
+
+
+def test_a_package_is_built_when_its_files_cannot_be_listed(
+    run: Callable[..., int],
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    build = cli._build
+
+    def build_and_lose(*args: Any) -> Path:
+        folder = build(*args)
+        return folder.rename(folder.with_name("moved")).with_name(folder.name)
+
+    monkeypatch.setattr(cli, "_build", build_and_lose)
+    assert run("-o", str(tmp_path)) == 0
+    output = capsys.readouterr().out
+    assert "Package created: " in output
+    assert "Warning: its files cannot be listed: " in output
+
+
 @pytest.mark.parametrize("icon", ["https://example.com/a.ico", "https://example.com/a.svg", ""])
 def test_the_icon_is_optional(
     run: Callable[..., int],

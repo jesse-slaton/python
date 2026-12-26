@@ -38,7 +38,8 @@ Python tool to build Tanium Deploy packages that install, update and remove Micr
 
 Python tool to build Tanium Deploy packages from winget packages.
 
-- Downloads the installer from winget's public source, without winget or Windows
+- Finds the installer in winget's public source and downloads it, usually from the publisher's
+  server. It needs neither winget nor Windows
 - Scripts to install, update and remove it, for the computer or for one user
 - Checks the installer's hash twice: when it is downloaded, and before it runs
 
