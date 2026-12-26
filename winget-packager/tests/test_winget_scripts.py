@@ -1011,7 +1011,9 @@ def test_dependencies_come_first_unless_they_are_there(computer: Computer) -> No
     )
     computer.set(two)
     script = install(make_software(), dependencies=dependencies)
-    computer.succeeds("Installed: App 1.10", script, [one, two], [one, two, three], [entry()])
+    computer.succeeds(
+        "Installed: App 1.10", script, [one, two], [one, two, three], [one, two, three, entry()]
+    )
     first = [call.split(" | ")[1].split()[0] for call in computer.calls]
     assert first == ["/quiet", "/quiet", "/i"]
 
@@ -1052,22 +1054,40 @@ def test_a_dependency_can_go_before_its_turn(computer: Computer) -> None:
     new = [entry("2.0", DisplayName=name, Key=name) for name in ("One", "Two")]
     script = install(make_software(), dependencies=[one, two])
     computer.set(old)
-    computer.succeeds("Installed: App 1.10", script, new[:1], new, [entry()])
+    computer.succeeds("Installed: App 1.10", script, new[:1], new, [*new, entry()])
     assert len(computer.work) == 3
 
 
 @needs_powershell
 def test_a_dependency_without_a_version(computer: Computer) -> None:
     """It is good enough when any version is, and never when a certain one is needed."""
-    there = entry(DisplayName="One", Key="One", DisplayVersion=None)
-    for needed, calls in (("", 1), ("2.0", 2)):
+    none = entry(DisplayName="One", Key="One", DisplayVersion=None)
+    unknown, new = {**none, "DisplayVersion": "Unknown"}, {**none, "DisplayVersion": "2.0"}
+    for there, needed, calls in ((none, "", 1), (unknown, "", 1), (none, "2.0", 2)):
         dependency = make_software("exe", package=make_package("One"), version="2.0")
         script = install(make_software(), dependencies=[replace(dependency, needed=needed)])
         computer.set(there)
-        steps = [[entry("2.0", DisplayName="One", Key="One")]] * (calls - 1)
+        steps = [[new]] * (calls - 1)
         before = len(computer.work)
-        computer.succeeds("Installed: App 1.10", script, *steps, [entry()])
+        last = [new if steps else there, entry()]
+        computer.succeeds("Installed: App 1.10", script, *steps, last)
         assert len(computer.work) - before == calls
+
+
+@needs_powershell
+def test_a_dependency_that_is_missing_at_the_end(computer: Computer) -> None:
+    """The installer of the software takes it away, and running the script again repairs it."""
+    dependency = make_software("exe", package=make_package("One"), version="2.0")
+    one = entry("2.0", DisplayName="One", Key="One")
+    for update in (False, True):
+        script = install(make_software(), dependencies=[dependency], update=update)
+        computer.set(one, entry("1.9"))
+        message = "App is installed, but this is not there any more, and it needs it: One"
+        computer.fails(message, script, [entry()])
+        before = len(computer.work)
+        computer.succeeds("Installed: One 2.0", script, [one, entry()])
+        computer.succeeds("nothing to do", script)
+        assert len(computer.work) == before + 1
 
 
 @needs_powershell

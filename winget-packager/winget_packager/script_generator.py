@@ -282,8 +282,10 @@ function Test-UpToDate {
     foreach ($Entry in $Entries) {
         # An app that only some users have does not make it one for all
         if (-not $UserScope -and $Entry.Kind -eq 'for some users') { continue }
-        # Without a version, nothing shows that it is this one. Some software is needed in any
-        if ($Software.Needed -and -not $Entry.Version.Trim()) { continue }
+        # Some software is needed in any version, also in one such as Unknown
+        if (-not $Software.Needed) { return $true }
+        # Without a version, nothing shows that it is this one
+        if (-not $Entry.Version.Trim()) { continue }
         if ((Compare-Version $Entry.Version $Software.Needed) -ge 0) { return $true }
     }
     return $false
@@ -666,7 +668,8 @@ function Install-Software {
 }
 
 try {
-__USER_CHECK__    if (Test-UpToDate $Main) {
+__USER_CHECK__    # Also what the software needs, so that running this again can repair it
+    if (-not ($Dependencies + $Main | Where-Object { -not (Test-UpToDate $_) })) {
         Write-Host "$($Main.Name) $($Main.Version) or newer is installed: nothing to do"
     }
     else {
@@ -675,6 +678,11 @@ __USER_CHECK__    if (Test-UpToDate $Main) {
 __UPDATE_CHECK__        try {
             foreach ($Software in $Dependencies + $Main) {
                 if (-not (Test-UpToDate $Software)) { Install-Software $Software }
+            }
+            # An installer can take away what another one has brought
+            $Lost = @($Dependencies | Where-Object { -not (Test-UpToDate $_ (Get-Current $_)) })
+            if ($Lost) {
+                throw "$($Main.Name) is installed, but this is not there any more, and it needs it: $($Lost.Name -join ', ')"
             }
         }
         catch {
