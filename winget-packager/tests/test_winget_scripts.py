@@ -1392,14 +1392,24 @@ def test_a_record_is_not_enough_for_an_uninstaller_on_a_network(computer: Comput
     Path(un).write_text("changed", encoding="utf-8")
     computer.fails(TELL, script, **env)
     Path(un).write_bytes(content)
-    # And the record can have another program than the one that would run
-    computer.add("place/a.dll")
-    computer.set()
-    computer.succeeds("Recorded in", install(make_uncertain()), [{**app, "UninstallString": un}])
-    computer.fails("not certain that this is the uninstaller of App", script)
     computer.set(app)
     # Without other packages nothing depends on the record
     computer.succeeds("App is removed", remove(make_software("inno")), [])
+
+
+@needs_powershell
+def test_the_program_that_is_checked_is_the_one_that_runs(computer: Computer) -> None:
+    """Its path begins like that of another file, and the icon is the same program."""
+    old, new = record_two(computer)
+    computer.add("place/a.dll")
+    program = computer.add("place/a.dll b/un.exe")
+    new = {**new, "UninstallString": f"{program} /x", "DisplayIcon": program}
+    computer.set(old)
+    script = install(make_uncertain(version="1.10.5"), update=True)
+    computer.succeeds("Recorded in", script, [old, new])
+    script, before = remove(make_uncertain(version="1.10.5")), len(computer.work)
+    computer.fails("so it is not removed: App 1.10.5", script, [new], CHANGE=program)
+    assert len(computer.work) == before + 1
 
 
 @needs_powershell

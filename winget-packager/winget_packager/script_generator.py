@@ -173,11 +173,13 @@ function Get-ProgramFile {
     param($Entry)
 
     $Windows = $env:SystemRoot.TrimEnd('\/') + [IO.Path]::DirectorySeparatorChar
-    foreach ($Text in $Entry.Command, $Entry.QuietCommand, $Entry.Icon) {
-        $Text = [Environment]::ExpandEnvironmentVariables($Text).Trim()
-        if ($Text -match '^"([^"]+\.(?:exe|dll|ico))"') { $Paths = @($Matches[1]) }
+    # In a command only what Split-Command takes for the program, so that both find the same file
+    foreach ($Name in 'Command', 'QuietCommand', 'Icon') {
+        $End = $(if ($Name -eq 'Icon') { '\.(?:exe|dll|ico)(?=[\s,]|$)' } else { '\.exe(?=\s|$)' })
+        $Text = [Environment]::ExpandEnvironmentVariables($Entry.$Name).Trim()
+        if ($Text -match '^"([^"]+)"') { $Paths = @($Matches[1]) }
         else {
-            $Paths = @([regex]::Matches($Text, '(?i)\.(?:exe|dll|ico)(?=[\s,]|$)') |
+            $Paths = @([regex]::Matches($Text, "(?i)$End") |
                     ForEach-Object { $Text.Substring(0, $_.Index + $_.Length) })
         }
         foreach ($Path in $Paths) {
