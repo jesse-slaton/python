@@ -11,12 +11,15 @@ from pathlib import Path
 
 import nox
 
+# nox does not put the folder of this file on the import path.
+sys.path.insert(0, str(Path(__file__).resolve().parent / "scripts"))
+import ci_shards
+
 LOCKS = Path(".github/ci-requirements")
 LOCK_TOOLS = Path(".github/ci-tools/lock-tools.lock")
 
-# The lint/security Python, and the CI test legs (floor and newest).
+# The lint/security Python. The ones of the tests are in scripts/ci_shards.py.
 PYTHON = "3.12"
-TEST_PYTHONS = ["3.12", "3.14"]
 
 # Every requirements file pip-audit resolves and audits.
 REQUIREMENTS = (
@@ -96,17 +99,20 @@ def typecheck(session: nox.Session) -> None:
     session.run("mypy", ".")
 
 
-@nox.session(python=TEST_PYTHONS)
+@nox.session(python=ci_shards.PYTHONS)
 def tests(session: nox.Session) -> None:
-    """Every pytest suite. Pytest exits 5 on zero collected tests, which fails."""
+    """Every pytest suite, or only the shards named after `--` (scripts/ci_shards.py)."""
+    if problems := ci_shards.problems():
+        session.error("fix SHARDS in scripts/ci_shards.py: " + "; ".join(problems))
+    try:
+        runs = ci_shards.runs(session.posargs)
+    except ValueError as error:
+        session.error(str(error))
     install(session, lock("test"))
-    # Every folder that is a project, whatever its tests are called: a suite that is
-    # renamed still runs, and one that is missing fails.
-    for project in sorted(Path().glob("*/pyproject.toml")):
-        with session.chdir(project.parent):
-            session.run("python", "-m", "pytest")
-    # Coverage is not meaningful for the repo-level tests, so clear the root addopts.
-    session.run("python", "-m", "pytest", "tests", "-o", "addopts=")
+    # Pytest exits 5 on zero collected tests, which fails.
+    for folder, arguments in runs:
+        with session.chdir(folder):
+            session.run("python", "-m", "pytest", *arguments)
 
 
 # virtualenv, not uv: pip-audit builds a venv from the session interpreter, and a
