@@ -806,6 +806,16 @@ def test_the_record_of_an_older_version_is_enough_for_an_update(tmp_path: Path) 
     readme = read(tmp_path)["README.md"]
     assert "The record is below" in readme
     assert "**This version itself gets no record**" in readme
+    # An older version that is of another series does not count
+    series = replace(
+        make_package(version="3.5"),
+        **{"id": "V.App.3", "versions": ("2.9", "3.1", "3.5")},
+        rivals=(replace(BETA, versions=("3.1", "3.5")),),
+    )
+    software = make_item(tmp_path, kind="inno", package=series).software
+    assert software.limits.exact
+    assert not software.limits.allow("2.9")
+    assert not software.is_older_recognized
     # The other way round: only this version has one, so nothing knows the older one
     other = replace(package, versions=("1.9", "1.10"), rivals=(replace(BETA, versions=("1.9",)),))
     item = make_item(tmp_path, kind="inno", package=other)

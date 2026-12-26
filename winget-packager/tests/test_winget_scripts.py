@@ -1361,6 +1361,31 @@ def test_a_program_that_changes_before_its_turn_is_not_run(computer: Computer) -
 
 
 @needs_powershell
+def test_a_program_that_changes_right_after_the_look_is_not_run(computer: Computer) -> None:
+    recorded(computer, make_uncertain())
+    script, look = remove(make_uncertain()), "    $Marks = @{}\n"
+    assert script.count(look) == 1
+    change = f"    Set-Content -LiteralPath '{computer.uninstaller}' 'changed'\n"
+    before = len(computer.work)
+    computer.fails("so it is not removed: App 1.10", script.replace(look, change + look))
+    assert len(computer.work) == before
+
+
+@needs_powershell
+def test_a_record_is_not_enough_for_an_uninstaller_on_a_network(computer: Computer) -> None:
+    """The icon is on this computer, so there is a record, but it says nothing about the other."""
+    away = f"/{computer.uninstaller}"
+    assert away.startswith("//")
+    app = entry(UninstallString=away, DisplayIcon=computer.add("Program Files/App/app.ico"))
+    computer.succeeds("Recorded in", install(make_uncertain()), [app])
+    before = len(computer.work)
+    computer.fails("not certain that this is the uninstaller of App", remove(make_uncertain()))
+    assert len(computer.work) == before
+    # Without other packages nothing depends on the record
+    computer.succeeds("App is removed", remove(make_software("inno")), [])
+
+
+@needs_powershell
 def test_an_icon_that_goes_with_another_copy_does_not_matter(computer: Computer) -> None:
     _, new = record_two(computer)
     script = remove(make_uncertain(version="1.10.5"))

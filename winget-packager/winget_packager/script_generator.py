@@ -608,6 +608,11 @@ function Remove-Installed {
         $Lines[$Entry.Path] = @(Get-LineOf $Record $Entry)
         $Marks[$Entry.Path] = Get-UninstallerMark $Entry
     }
+    # The marks are of what was recognized only when it still is
+    $Known = @(Get-Installed $Software).Path
+    foreach ($Entry in $Installed | Where-Object { $_.Path -notin $Known -and -not (Test-Gone $Software $_) }) {
+        throw "This has changed while the script ran, so it is not removed: $(Format-Entry $Entry)"
+    }
     foreach ($Entry in $Installed) {
         $Gone = { Test-Gone $Software $Entry }
         # The removal of one entry can take others with it
@@ -630,6 +635,13 @@ function Remove-Installed {
             $Now = Get-Entry $Software.Types | Where-Object { $_.Path -eq $Entry.Path }
             if ((Get-EntryText $Now) -cne (Get-EntryText $Entry) -or (Get-UninstallerMark $Entry) -cne $Marks[$Entry.Path]) {
                 throw "This has changed while the script ran, so it is not removed: $(Format-Entry $Entry)"
+            }
+            # A record says nothing about a program that is not on this computer
+            $Windows = "$($env:SystemRoot.TrimEnd('\/'))$([IO.Path]::DirectorySeparatorChar)"
+            $IsChecked = $Command.Path -notmatch '[\\/]' -or $Command.Path.StartsWith($Windows, 'OrdinalIgnoreCase') -or
+                (Get-UninstallerMark ([pscustomobject]@{ Command = "`"$($Command.Path)`""; QuietCommand = '' }))
+            if (-not $IsChecked -and $Software.Rivals -and $Entry.Id -notin $Software.ExactCodes) {
+                throw "It is not certain that this is the uninstaller of $($Entry.Name), key $($Entry.Id): $($Command.Path)"
             }
             $Code = Invoke-Program $Command.Path $Command.Arguments
             if ($Code -ne 0 -and -not $RestartCodes[$Code]) {
@@ -1064,8 +1076,9 @@ class Software:
 
     @property
     def _older(self) -> list[str]:
-        """The older versions that winget lists."""
-        return [text for text in self.package.versions if is_newer(self.version, text)]
+        """The older versions that winget lists, and that belong to this package."""
+        versions = filter(self.limits.allow, self.package.versions)
+        return [text for text in versions if is_newer(self.version, text)]
 
     def _can_record(self, own: str) -> bool:
         rivals = [rival for rival in self.package.rivals if rival.id in self.limits.rivals]
