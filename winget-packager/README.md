@@ -108,6 +108,7 @@ version, for the market US. It often does not say under which name Windows lists
 so compare the rules with care. It also does not say which other products have the same name, so
 the scripts trust only the product code of an MSI file or a bundle, and only that of this
 version. **With any other installer they install the product, but never update or remove it.**
+The metadata then has no update operation, because Tanium would start it again and again.
 Use the same software from winget's own source for that.
 
 All other products are MSIX packages that Microsoft gives only to a signed-in computer, or

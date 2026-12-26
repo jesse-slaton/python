@@ -837,6 +837,11 @@ class Software:
             codes = tuple(filter(is_guid, self.installer.product_codes)) if is_unique else ()
         return tuple(code for code in codes if bare_code(code) not in shared)
 
+    @property
+    def is_recognized(self) -> bool:
+        """Whether the scripts can ever be certain that an entry is this software."""
+        return not self.limits.exact or bool(self.exact_codes)
+
     def types(self, user: bool) -> tuple[str, ...]:
         """Where Windows lists the software, by the names of Tanium's Type field."""
         if self.identity:

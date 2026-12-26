@@ -741,6 +741,22 @@ def test_a_store_product_has_one_unknown_rival(tmp_path: Path, details: mock.Moc
     assert f"This can be mistaken for `{StoreSource.UNKNOWN.id}`.\n" in readme
     assert "winget also has" not in readme + "".join(item.warnings)
     assert "- **Homepage**: not given\n- **License**: not given. Nobody was asked" in readme
+    assert "updateOperation" in read(tmp_path)["tanium-deploy-metadata.json"]
+
+
+def test_no_update_is_suggested_that_would_always_refuse(tmp_path: Path) -> None:
+    """The Store says nothing that tells an installer of another type from other software."""
+    package = replace(make_package(), rivals=(StoreSource.UNKNOWN,))
+    item = make_item(tmp_path, kind="inno", package=package, product_codes=(CODE,))
+    assert item.software.exact_codes == ()
+    write_package(tmp_path, item, MACHINE)
+    files = read(tmp_path)
+    metadata = json.loads(files["tanium-deploy-metadata.json"])
+    assert "updateOperation" not in metadata
+    assert metadata["updateDetection"] is None
+    assert "**Update**: none. The update script refuses to work" in files["README.md"]
+    # After the change that the README describes, it works
+    assert "Update-V.App.ps1" in files
 
 
 def test_the_readme_explains_a_dependency_with_rivals(tmp_path: Path) -> None:

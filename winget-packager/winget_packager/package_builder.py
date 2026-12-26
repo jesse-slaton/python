@@ -398,6 +398,11 @@ def generate_rules(item: Item, target: Target) -> Rules:
     )
 
 
+def _has_update(software: Software) -> bool:
+    """Tell whether there is an update script: some installers cannot replace a version."""
+    return software.installer.upgrade_behavior != "deny"
+
+
 def generate_metadata(
     item: Item, target: Target, size: int, icon: str | None = None
 ) -> TaniumDeployMetadata:
@@ -409,10 +414,11 @@ def generate_metadata(
         size: Size of all files in the package, in bytes
         icon: Name of the icon file
     """
-    package, installer, rules = item.package, item.software.installer, generate_rules(item, target)
+    package, rules = item.package, generate_rules(item, target)
     script = safe_name(package.id)
     install_timeout = _TIMEOUT * (1 + len(item.first))
-    can_update = installer.upgrade_behavior != "deny"
+    # A rule for an update that always refuses would start it again and again
+    can_update = _has_update(item.software) and item.software.is_recognized
     return TaniumDeployMetadata(
         vendor=package.publisher,
         product_name=package.name,
@@ -478,8 +484,9 @@ def _explain_rivals(software: Software) -> str:
     if not software.limits.exact:
         return ""
     again = """
-The update script does so too, because nothing shows that the copy there is the one that this
-package has installed."""
+The update script does so too, and so does the install script when it runs again after a failure
+that came later, because nothing shows that the copy there is the one that this package has
+installed. Then remove it with its own uninstaller first."""
     return f"""
 **{_markdown(software.package.name)} can stop the installation.** It can be mistaken for
 {", ".join(map(_code, software.limits.rivals))}, because nothing in Windows' list
@@ -489,6 +496,18 @@ packages, change `Rivals = ...` to `Rivals = @()` in the install and update scri
 block with `Id = '{software.package.id}'`. **Undo this before one of them is installed anywhere**,
 also in the copy that Tanium has. The scripts would take the other software for this one, and
 could remove it to replace it.
+"""
+
+
+def _describe_update(software: Software, metadata: TaniumDeployMetadata) -> str:
+    """Say how to update, or why Tanium should not."""
+    if metadata.update_command:
+        return f"- **Update**: `{metadata.update_command}`\n"
+    if not _has_update(software):
+        return "- **Update**: none, because this installer cannot replace an older version\n"
+    return """\
+- **Update**: none. The update script refuses to work as long as you do not change the scripts as
+  described below, and so does the remove script
 """
 
 
@@ -595,11 +614,9 @@ start the script then: its rules look only at the software itself, and say that 
         notes += "\nWindows adds these parts together with the apps that need them:\n\n"
         notes += "".join(dict.fromkeys(_describe_part(part) for part in frameworks))
     agreements = "".join(f"- **Agreement**: {_markdown(a)}\n" for a in package.agreements)
-    update = f"- **Update**: `{metadata.update_command}`\n"
-    detection = f"- **Update detection**: {rule(metadata.update_detection)}\n"
-    if not metadata.update_command:
-        update = "- **Update**: none, because this installer cannot replace an older version\n"
-        detection = ""
+    detection = ""
+    if metadata.update_command:
+        detection = f"- **Update detection**: {rule(metadata.update_detection)}\n"
     return f"""# {_markdown(package.name)} {_markdown(package.version)}
 
 - **winget package**: `{package.id}` by {_markdown(package.publisher)}
@@ -616,7 +633,7 @@ Each may take up to {metadata.install_timeout // 60} minutes, and only exit code
 restart is a warning in the log.
 
 - **Install**: `{metadata.install_command}`
-{update}- **Remove**: `{metadata.remove_command}`
+{_describe_update(software, metadata)}- **Remove**: `{metadata.remove_command}`
 {notes}
 `tanium-deploy-metadata.json` has the architecture, disk space, memory and rules. winget
 does not say how much memory the software needs, so {_MEMORY_MB} MB is only a start. In the
@@ -658,7 +675,7 @@ def write_package(
     metadata = generate_metadata(item, target, size, icon)
     first = [part.software for part in item.first]
     scripts = {"Install": generate_install_script(f"Install-{name}", software, target.user, first)}
-    if metadata.update_command:
+    if _has_update(software):
         scripts["Update"] = generate_install_script(
             f"Update-{name}", software, target.user, first, update=True
         )
