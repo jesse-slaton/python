@@ -56,6 +56,7 @@ foreach ($Entry in $Entries) {
 }
 function Get-ChildItem { param($LiteralPath, $ErrorAction)
     $Entries | Where-Object { $_.Root -eq $LiteralPath } }
+function Get-ItemProperty {}
 function Test-Path { $true }
 function Get-Item { [pscustomobject]@{} | Add-Member ScriptMethod GetSubKeyNames {} -PassThru }
 function New-Object { param($ComObject)

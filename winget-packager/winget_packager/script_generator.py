@@ -128,25 +128,40 @@ function Get-Entry {
     }
 }
 
-# Where the install script records the entry that it added, for software that nothing else
+# Where the install script records the entries that it added, for software that nothing else
 # tells from another package. Only administrators can write to the part for the computer.
-# Any program can write to the user's part, so a script with more rights does not use it.
+# Any program can write to the user's part, so a script with more rights does not trust it.
 function Get-RecordPath {
-    param($Software)
+    param($Software, [bool]$Is32 = ($Software.Types -notcontains '64-bit HKLM'))
 
     # There can be a package for each architecture, and Windows lists their MSI files apart
     $Name = $Software.Id
-    if (-not $UserScope -and $Software.Types -notcontains '64-bit HKLM') { $Name += ' (32-bit)' }
+    if (-not $UserScope -and $Is32) { $Name += ' (32-bit)' }
     if (-not $UserScope) { return "HKLM:\SOFTWARE\WingetPackager\Installed\$Name" }
     $Me = New-Object Security.Principal.WindowsPrincipal ([Security.Principal.WindowsIdentity]::GetCurrent())
     if ($Me.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { return }
     return "HKCU:\SOFTWARE\WingetPackager\Installed\$Name"
 }
 
-# Replace a record
+function Get-Record {
+    param($Software)
+
+    $Paths = @(Get-RecordPath $Software)
+    # For a look at both parts of the list, also what the package for the other one has recorded
+    if ($Software.IsEverywhere) { $Paths = $false, $true | ForEach-Object { Get-RecordPath $Software $_ } }
+    $Entries = foreach ($Path in $Paths | Where-Object { $_ }) {
+        # A value of a wrong size is an error that SilentlyContinue does not catch
+        try { (Get-ItemProperty -LiteralPath $Path -ErrorAction SilentlyContinue).Entries }
+        catch { Write-Warning "The record cannot be read, so it says nothing: $_" }
+    }
+    [pscustomobject]@{ Entries = @($Entries) }
+}
+
+# Replace a record, or delete it when no entry is left
 function Set-Record {
     param([string]$Path, [string[]]$Entries)
 
+    if (-not $Entries) { Remove-Item -LiteralPath $Path -Force; return }
     # New-Item would empty a key that is there, and the script can end before it writes the rest
     if (-not (Test-Path -LiteralPath $Path)) { New-Item -Path $Path -Force | Out-Null }
     Set-ItemProperty -LiteralPath $Path -Name 'Entries' -Value $Entries -Type MultiString
@@ -198,6 +213,15 @@ function Get-RecordLine {
     return "$Hash $($Entry.Path)"
 }
 
+# Whether a record has an entry as it is now. Other programs can be on a network, so this looks
+# only at those of the entries in the record.
+function Test-Recorded {
+    param($Record, $Entry)
+
+    $Lines = @($Record.Entries | Where-Object { "$_".EndsWith(" $($Entry.Path)", 'OrdinalIgnoreCase') })
+    return $Lines.Count -gt 0 -and (Get-RecordLine $Entry) -in $Lines
+}
+
 $Unclear = __UNCLEAR__
 # A product code of Windows Installer
 $Guid = '\{[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}\}'
@@ -223,12 +247,13 @@ function Test-Limit {
 # - It has the publisher, a product code that is a GUID, or the upgrade code.
 # - Its version belongs to this package, and not to another one with the same name.
 # - If versions cannot tell such packages apart, it has a product code of this package that no
-#   other one has.
+#   other one has, or it is an entry that the install script recorded, without any change.
 function Get-Listed {
     param($Software)
 
     $Publishers = @($Software.Publishers | ForEach-Object { Get-PublisherKey $_ })
     $Related = @(Get-RelatedProduct $Software)
+    $Record = $(if ($Software.Rivals) { Get-Record $Software })
     foreach ($Entry in Get-Entry $Software.Types | Where-Object { -not $_.IsHidden }) {
         $HasName = $Entry.Name -and $Entry.Name -match $Software.NamePattern
         $HasCode = $Entry.Id -in $Software.ProductCodes -or $Entry.Id -in $Related
@@ -238,7 +263,8 @@ function Get-Listed {
         if ($Fits -eq $false) { continue }
         $Publisher = Get-PublisherKey $Entry.Publisher
         $HasOrigin = $HasCode -or ($Publisher -and $Publisher -in $Publishers)
-        $IsKnown = -not $Software.Rivals -or $Entry.Id -in $Software.ExactCodes
+        $IsKnown = -not $Software.Rivals -or $Entry.Id -in $Software.ExactCodes -or
+            (Test-Recorded $Record $Entry)
         $Entry | Add-Member HasCode $HasCode
         $Entry | Add-Member HasOrigin ([bool]($HasName -and $HasOrigin))
         $Entry | Add-Member Certain ([bool]($HasName -and $HasOrigin -and $Fits -and $IsKnown))
@@ -280,6 +306,7 @@ function Get-Everywhere {
     $Everywhere = $Software.Clone()
     if (-not $UserScope -and -not $Software.Identity) {
         $Everywhere.Types = @($Roots.Keys | Where-Object { $_ -ne 'Active User' })
+        $Everywhere.IsEverywhere = $true
     }
     return $Everywhere
 }
@@ -581,6 +608,12 @@ function Remove-Installed {
             Assert-ExitCode $Code $RestartCodes @(1605) 'The uninstaller'
         }
         if (-not $IsGone) { throw "$($Entry.Name) is still installed" }
+        $Record = $(if (-not $Software.Identity) { Get-Record $Software })
+        if ($Record -and ($Record.Entries | Where-Object { "$_".EndsWith(" $($Entry.Path)", 'OrdinalIgnoreCase') })) {
+            $Rest = @($Record.Entries | Where-Object { $_ -and -not $_.EndsWith(" $($Entry.Path)", 'OrdinalIgnoreCase') })
+            try { Set-Record (Get-RecordPath $Software) $Rest }
+            catch { Write-Warning "The record is not deleted: $_" }
+        }
     }
     # The removal of one entry can bring back another, and an uninstaller can move its entry,
     # also to the other part of the list or over another entry
@@ -629,8 +662,9 @@ function Get-NewEntry {
 
 # Record the entry that an installer added or changed. The record must not be wrong: there is
 # none when something else has changed too. Without it the scripts only refuse more often.
+# $Recorded are the entries that were in the record right before that.
 function Save-Record {
-    param($Software, [string[]]$Before)
+    param($Software, [string[]]$Before, [string[]]$Recorded)
 
     if (-not $Software.CanRecord -or -not $Software.Rivals) { return }
     try {
@@ -659,12 +693,16 @@ function Save-Record {
             Write-Warning 'The new entry names no program of its own. Another edition could write the same, so it is not recorded'
             return
         }
+        # An older version can stay beside the new one, and use the same program, which is new now
+        $Lines = @(Get-Entry $Software.Types |
+                Where-Object { $_.Path -ne $Mine[0].Path -and "$($_.Path)`n$($_.Content)" -in $Recorded } |
+                ForEach-Object { Get-RecordLine $_ })
         # After the list was read for the last time, which can have found another one
         if ($Unreadable.Count -gt 0) {
             Write-Warning 'Some entries cannot be read, so it is not certain which one is new, and nothing is recorded'
             return
         }
-        Set-Record $Path $Line
+        Set-Record $Path ($Lines + $Line)
         Write-Host "Recorded in $Path"
     }
     catch { Write-Warning "The entry is not recorded: $_" }
@@ -762,6 +800,12 @@ function Install-Software {
     # An MSIX package has nothing to do with these entries, so they must not stop it
     $Types = @(if (-not $Software.Identity) { $Roots.Keys })
     $Before = @(Get-Entry $Types | ForEach-Object { "$($_.Path)`n$($_.Content)" })
+    $Recorded = @()
+    if ($Software.CanRecord) {
+        $Record = Get-Record $Software
+        $Recorded = @(Get-Entry $Software.Types | Where-Object { Test-Recorded $Record $_ } |
+                ForEach-Object { "$($_.Path)`n$($_.Content)" })
+    }
 
     # The last look, right before the installer runs
     if (Test-UpToDate $Software) {
@@ -790,7 +834,7 @@ function Install-Software {
         throw "The installer reported success, but $($Software.Name) $($Software.Needed) is not installed. Found: $Found. Not certain: $(Format-Similar $Software). New in Windows' list: $(Format-Entry @($New))$(if ($RestartNeeded) { '. The installer asks for a restart: restart the computer, and then run this again' })"
     }
     Write-Host "Installed: $Found"
-    Save-Record $Software $Before
+    Save-Record $Software $Before $Recorded
 }
 
 # Whether something that the software needs is there. When nothing tells it from another package,
@@ -966,7 +1010,7 @@ class Software:
     @property
     def is_recognized(self) -> bool:
         """Whether the scripts can ever be certain that an entry is this software."""
-        return not self.limits.exact or bool(self.exact_codes)
+        return not self.limits.exact or bool(self.exact_codes) or self.can_record
 
     @property
     def can_record(self) -> bool:

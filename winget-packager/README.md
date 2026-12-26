@@ -186,9 +186,31 @@ or file type is no problem. For others there are two cases:
 - **Nothing tells them apart**, as for `VideoLAN.VLC` and `VideoLAN.VLC.Nightly`, and most
   packages with a beta or another edition. A gap between their versions is no boundary:
   winget does not list every version, and there will be more. Then only a product code (a
-  GUID) counts that winget lists for this package and no other. Without it the scripts
-  install nothing over such software, and they update and remove nothing. The tool warns,
-  and the package's README says what you can do.
+  GUID) counts that winget lists for this package and no other, or the script's own record
+  (see below). Without them the scripts install nothing over such software, and they update
+  and remove nothing. The tool warns, and the package's README says what you can do.
+
+**The install script records what it installs** when nothing else tells it apart. It writes the
+entry's place in Windows' list to `HKLM\SOFTWARE\WingetPackager\Installed\<package ID>`, or to
+`HKCU` for one user, with a hash of everything in the entry and of the size and time of the
+programs that it names: the uninstaller and the icon. An MSI file for x86 has a record of its
+own, `<package ID> (32-bit)`. Update and remove accept the entry as long as none of this
+has changed. So they refuse when the software has updated itself, and Tanium starts such an
+update again and again.
+
+- **What it cannot tell apart:** another edition that has replaced the software, has written the
+  same entry with the same version, and has programs with the same names, sizes and times. Many
+  installers write a new uninstaller each time, but not all do. When another edition is installed
+  at the same moment as this package, the script can record the entry of that one.
+- **Only programs on this computer count**, and not those of Windows. The scripts look at none on
+  a network. An entry without such a program is recorded only when its key is a product code.
+- **Nothing is recorded** when several entries are new, when an entry names no such program, when
+  winget lists the same version for another package with this name, or when it lists no
+  readable version of one. For the last two, the metadata has no update operation, unless a
+  product code tells the packages apart.
+- **An older version beside the new one** stays in the record, and is removed with it.
+- **A script with administrator rights** does not trust a record in `HKCU`, because any program
+  of that user can write there.
 
 An entry without a version, or with an unclear one such as `2 Update 6`, is certain only when
 the package has no limits. When the name or the publisher in an MSI file is not one that

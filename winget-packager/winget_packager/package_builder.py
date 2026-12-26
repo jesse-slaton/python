@@ -266,6 +266,14 @@ def fetch_item(
     return Item(package, software, msix, tuple(_find_warnings(software, target)))
 
 
+def _certain_copies(software: Software) -> str:
+    """Say what the scripts can update and remove when nothing tells a package from another."""
+    copies = ["versions with a product code that is known to be of this package alone"] * bool(
+        software.exact_codes
+    ) + ["the copy that the install script has recorded"] * software.can_record
+    return f"only {' and '.join(copies)}" if copies else "nothing"
+
+
 def _find_warnings(software: Software, target: Target) -> Iterator[str]:
     """Tell what the operator must check, because the manifest leaves it open."""
     package, installer = software.package, software.installer
@@ -285,13 +293,7 @@ def _find_warnings(software: Software, target: Target) -> Iterator[str]:
         yield (
             f"This can be mistaken for {', '.join(limits.rivals)}. Neither the name nor the version"
             " tells them apart. "
-            + (
-                "The scripts update and remove only versions with a product code that is known to"
-                " be of this package alone"
-                if software.exact_codes
-                else "The scripts refuse to update or remove anything"
-            )
-            + ". Tanium's rules cannot tell them apart and count them too"
+            f"The scripts update and remove {_certain_copies(software)}. Tanium's rules cannot tell them apart and count them too"
         )
     elif (limits.lowest or limits.below) and not names_series(package, installer.display_name):
         yield (
@@ -483,7 +485,9 @@ def _explain_rivals(software: Software) -> str:
     """Explain what a dependency does when nothing tells it from another package."""
     if not software.limits.exact:
         return ""
-    again = """
+    again = ""
+    if not software.can_record:
+        again = """
 The update script does so too, and so does the install script when it runs again after a failure
 that came later, because nothing shows that the copy there is the one that this package has
 installed. Then remove it with its own uninstaller first."""
@@ -576,14 +580,19 @@ Only software{belongs} belongs to this package. Other versions with this name ar
 product, and the scripts and rules leave them alone."""
     if software.limits.exact:
         rivals = ", ".join(map(_code, software.limits.rivals))
-        what = "only versions with a product code that is known to be of this package alone"
-        if not software.exact_codes:
-            what = "nothing, because no product code is known that only this package has"
+        record = ""
+        if software.can_record:
+            record = """
+The record is below `SOFTWARE\\WingetPackager\\Installed` in the registry. It counts only as long
+as nothing changes the entry in Windows' list or the programs that it names, as an update that
+the software installs itself does. Another way to install the software makes no record. On a
+computer without a record that counts, the update fails each time that Tanium starts it, unless a
+product code shows that this is the software."""
         certain += f"""
 
 **The scripts can refuse to work.** This can be mistaken for {rivals}.
 Neither the name nor the version in Windows' list tells their software from this one. So the
-scripts update and remove {what}.
+scripts update and remove {_certain_copies(software)}.{record}
 {_EXACT}"""
     if installer.type == "burn":
         certain += """
