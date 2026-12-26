@@ -177,7 +177,11 @@ def _show_warnings(package: Package, installer: Installer, skipped: bool) -> Non
 
 
 def _build(
-    main: Choice, folder: Path, dependencies: Sequence[Choice] = (), separate: bool = False
+    main: Choice,
+    folder: Path,
+    dependencies: Sequence[Choice] = (),
+    separate: bool = False,
+    is_needed: bool = False,
 ) -> None:
     """Build a package in an empty folder, and those that it needs in folders in it."""
     download = functools.partial(download_checked, requests.Session())
@@ -201,6 +205,12 @@ def _build(
             raise ValueError(f"The package would need two installers of {package.id}")
         return item.with_frameworks(tuple(map(fetch, choice.frameworks)))
 
+    def as_dependency(item: Item, minimum: str | None = None) -> Item:
+        needed = item.as_dependency(minimum)
+        for text in needed.warnings[len(item.warnings) :]:
+            print(f"Warning: {item.package.id}: {text}")
+        return needed
+
     first: list[Item] = []
     names: list[str] = []
     for needed in dependencies:
@@ -208,13 +218,13 @@ def _build(
             names.append(f"{len(names) + 1}-{_folder_name(needed)}")
             new = folder / "dependencies" / names[-1]
             new.mkdir(parents=True)
-            _build(needed, new)
+            _build(needed, new, is_needed=True)
         else:
-            item = fetch(needed)
-            first.append(item.as_dependency(needed.minimum_version))
-            for text in first[-1].warnings[len(item.warnings) :]:
-                print(f"Warning: {needed.package.id}: {text}")
-    item = replace(fetch(main), first=tuple(first), separate=tuple(names))
+            first.append(as_dependency(fetch(needed), needed.minimum_version))
+    item = fetch(main)
+    if is_needed:
+        item = as_dependency(item)
+    item = replace(item, first=tuple(first), separate=tuple(names))
     write_package(folder, item, main.target, _download_icon(main.package, folder, download))
 
 

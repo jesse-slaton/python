@@ -679,6 +679,21 @@ def test_a_bundle_anywhere_limits_the_computers(tmp_path: Path, details: mock.Mo
             assert generate_metadata(item, machine, 1).architecture == computer
 
 
+@pytest.mark.parametrize(
+    ("shown", "minimum", "needed"),
+    [
+        *(("1.10", "1.5", "1.5"), ("1.10.0", "1.5", "1.5"), ("1.10", "", "")),
+        # Windows counts in another way, so 1.5 says nothing about what it shows
+        *(("0.3", "1.5", None), ("2025.1", "1.5", None), ("0.3", "", "")),
+    ],
+)
+def test_a_minimum_counts_only_when_windows_shows_the_same_versions(
+    tmp_path: Path, shown: str, minimum: str, needed: str | None
+) -> None:
+    item = make_item(tmp_path, display_version=shown)
+    assert item.as_dependency(minimum).software.needed == needed
+
+
 def test_the_readme_explains_a_dependency_with_rivals(tmp_path: Path) -> None:
     runtime = replace(make_package("Runtime"), id="V.Run", rivals=(BETA,))
     item = replace(make_item(tmp_path), first=(make_item(tmp_path, package=runtime),))
@@ -690,6 +705,7 @@ def test_the_readme_explains_a_dependency_with_rivals(tmp_path: Path) -> None:
     )
     assert "in the\nblock with `Id = 'V.Run'`" in files["README.md"]
     assert "The update script does so too" in files["README.md"]
+    assert "for this one, and\ncould remove it to replace it" in files["README.md"]
     assert "scripts can refuse to work" not in files["README.md"]
     # As the README says, the block of each program begins with its ID and has its rivals
     block = files["Install-V.App.ps1"].split("    Id = 'V.Run'\n")[1].split("}")[0]

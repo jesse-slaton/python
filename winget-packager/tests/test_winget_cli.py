@@ -232,22 +232,33 @@ def test_a_package_can_be_a_framework_and_stand_on_its_own(
     assert read_script(folder).count("'Vendor.Runtime-15.0.msix'") == 2
 
 
-@pytest.mark.parametrize("behavior", ["install", "uninstallPrevious"])
+@pytest.mark.parametrize(
+    "case",
+    [
+        *(("separate", "install"), ("integrated", "install")),
+        *(("separate", "uninstallPrevious"), ("integrated", "uninstallPrevious")),
+    ],
+)
 def test_a_dependency_whose_older_version_goes_first(
     run: Callable[..., int],
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     tmp_path: Path,
-    behavior: str,
+    case: tuple[str, str],
 ) -> None:
+    mode, behavior = case
     installer = replace(RUNTIME.installers[0], upgrade_behavior=behavior)
     monkeypatch.setitem(globals(), "RUNTIME", replace(RUNTIME, installers=(installer,)))
-    assert run("-o", str(tmp_path), "--dependencies", "integrated") == 0
+    assert run("-o", str(tmp_path), "--dependencies", mode) == 0
     warned = behavior == "uninstallPrevious"
-    text = "When an older version of Runtime is there and too old, it is removed first"
+    text = "To replace an older version of Runtime, it is removed first"
     assert (f"Warning: Vendor.Runtime: {text}" in capsys.readouterr().out) is warned
-    readme = (tmp_path / "Vendor.App-1.10-x64" / "README.md").read_text(encoding="utf-8")
-    assert (f"**Check this for Runtime:** {text}" in readme) is warned
+    folder = tmp_path / "Vendor.App-1.10-x64"
+    where = "Check this for Runtime"
+    if mode == "separate":
+        folder, where = folder / "dependencies" / "1-Vendor.Runtime-15.0-x64", "Check this"
+    readme = (folder / "README.md").read_text(encoding="utf-8")
+    assert (f"**{where}:** {text}" in readme) is warned
 
 
 def test_separate_packages_are_numbered_and_keep_their_scope(
@@ -262,6 +273,7 @@ def test_separate_packages_are_numbered_and_keep_their_scope(
     assert sorted(path.name for path in (folder / "dependencies").iterdir()) == parts
     readme = (folder / "README.md").read_text(encoding="utf-8")
     assert f"- `{parts[0]}`\n- `{parts[1]}`\n" in readme
+    assert "Its update operation replaces every older version" in readme
     assert "$UserScope = $true" in read_script(folder)
     assert "ALLUSERS=1" not in read_script(folder)
     script = folder / "dependencies" / parts[0] / "Install-Vendor.Runtime.ps1"
@@ -330,8 +342,8 @@ def test_a_package_is_built_when_its_files_cannot_be_listed(
     def fail(*_: Any) -> Any:
         raise PermissionError("no access")
 
-    def build_and_lock(*args: Any) -> None:
-        build(*args)
+    def build_and_lock(*args: Any, **options: Any) -> None:
+        build(*args, **options)
         monkeypatch.setattr(Path, "rglob", fail)
 
     monkeypatch.setattr(cli, "_build", build_and_lock)

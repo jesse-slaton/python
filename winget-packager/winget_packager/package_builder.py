@@ -23,7 +23,7 @@ from .script_generator import (
     generate_install_script,
     generate_remove_script,
 )
-from .versions import Rival
+from .versions import Rival, is_newer
 
 _WINDOWS = r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion"
 _ALL_USERS_APPS = (
@@ -85,14 +85,21 @@ class Item:
         software = replace(self.software, frameworks=tuple(part.software for part in parts))
         return replace(self, software=software, frameworks=parts)
 
-    def as_dependency(self, needed: str) -> "Item":
-        """Let a script install this first, when no version from ``needed`` on is there."""
-        warnings = self.warnings
+    def as_dependency(self, needed: str | None = None) -> "Item":
+        """Prepare a package that another one needs.
+
+        A script installs it when no version from ``needed`` on is there, or with an empty
+        text, when none is there at all.
+        """
+        warnings, version = self.warnings, self.package.version
+        shown = self.software.version
+        if needed and (is_newer(shown, version) or is_newer(version, shown)):
+            # Windows shows other versions than winget, so only the one in the package is sure
+            needed = None
         if self.software.installer.upgrade_behavior == "uninstallPrevious":
             warnings += (
-                f"When an older version of {self.package.name} is there and too old, it is removed"
-                " first, because the new installer needs that. Other programs on the computer may"
-                " need it",
+                f"To replace an older version of {self.package.name}, it is removed first, because"
+                " the new installer needs that. Other programs on the computer may need it",
             )
         return replace(self, software=replace(self.software, needed=needed), warnings=warnings)
 
@@ -466,7 +473,8 @@ tells their software from this one. When such software is there, the install scr
 instead of installing over it.{again} When you know that none of your computers has these other
 packages, change `Rivals = ...` to `Rivals = @()` in the install and update scripts, in the
 block with `Id = '{software.package.id}'`. **Undo this before one of them is installed anywhere**,
-also in the copy that Tanium has.
+also in the copy that Tanium has. The scripts would take the other software for this one, and
+could remove it to replace it.
 """
 
 
@@ -556,6 +564,10 @@ installed although an older one is."""
         notes += "\nIt needs these packages, which are in the folder `dependencies`. Deploy them "
         notes += "first, in this\norder, for example in a Tanium bundle:\n\n"
         notes += "".join(f"- `{name}`\n" for name in item.separate)
+        notes += """
+Each has its own README with what to check. Its update operation replaces every older version,
+also one that would be good enough for this software.
+"""
     if item.first:
         notes += "\nThe install script first installs what is missing of these. The remove "
         notes += "script leaves them:\n\n"

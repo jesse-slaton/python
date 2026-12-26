@@ -667,20 +667,32 @@ function Install-Software {
     Write-Host "Installed: $Found"
 }
 
+# Whether something that the software needs is there. When nothing tells it from another package,
+# it is good enough for software that is there already, but not before a first installation.
+function Test-Dependency {
+    param($Software)
+
+    if (-not $IsThere) { return Test-UpToDate $Software }
+    return Test-UpToDate $Software (Get-Current $Software)
+}
+
 try {
-__USER_CHECK__    # Also what the software needs, so that running this again can repair it. What nothing tells
-    # from another package is good enough here, because the software is there and works with it
-    $Missing = @($Dependencies | Where-Object { -not (Test-UpToDate $_ (Get-Current $_)) })
-    if (-not $Missing -and (Test-UpToDate $Main)) {
+__USER_CHECK__    $IsThere = Test-UpToDate $Main
+    # Also what the software needs, so that running this again can repair it
+    if ($IsThere -and -not ($Dependencies | Where-Object { -not (Test-Dependency $_) })) {
+        foreach ($Software in $Dependencies | Where-Object { -not (Test-UpToDate $_) }) {
+            Write-Warning "$($Main.Name) needs $($Software.Name), and it is not certain that this is it: $(Format-Similar $Software)"
+        }
         Write-Host "$($Main.Name) $($Main.Version) or newer is installed: nothing to do"
     }
     else {
         # A failure can leave these missing
         foreach ($Software in $Dependencies + $Main) { $Software.Old = @(Get-Installed $Software) }
 __UPDATE_CHECK__        try {
-            foreach ($Software in $Dependencies + $Main) {
-                if (-not (Test-UpToDate $Software)) { Install-Software $Software }
+            foreach ($Software in $Dependencies) {
+                if (-not (Test-Dependency $Software)) { Install-Software $Software }
             }
+            if (-not (Test-UpToDate $Main)) { Install-Software $Main }
             # An installer can take away what another one has brought
             $Lost = @($Dependencies | Where-Object { -not (Test-UpToDate $_ (Get-Current $_)) })
             if ($Lost) {

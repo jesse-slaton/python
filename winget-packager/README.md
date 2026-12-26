@@ -101,18 +101,24 @@ A manifest can name other packages that must be there first, such as the Visual 
 - `separate` builds a package for each, with its own rules, in the folder `dependencies` of
   the main package. The numbers give the order. Deploy them first, for example in a bundle.
 - `integrated` puts their installers into the main package. Its script first installs each
-  one that is missing or older than the manifest asks for. The remove script leaves them.
-- `skip` only warns.
+  one that is missing or older than the manifest asks for. When Windows shows other versions of
+  it than winget, each one older than that in the package is replaced. The remove script leaves
+  them.
+- `skip` only warns, also about the framework packages of an MSIX app. Then the app can be
+  installed only where these are there already.
 
 With `integrated`, install and update do nothing only when the software and all of these are
 there, and at the end they check all of them again. So running the install script again repairs
 what is missing. But Tanium does not start it for that: its rules look only at the software
-itself, and say that it is installed. When an older version of a dependency must be removed
-first, the tool warns, because other programs on the computer may need it.
+itself, and say that it is installed.
+
+When the installer of a dependency needs an older version to be removed first, the tool warns,
+because other programs on the computer may need it. A separate package also replaces an older
+version that would be good enough.
 
 What a dependency needs is included too. When several packages need the same one, the
-highest version that they ask for counts. The framework packages of an MSIX app always go
-into its own package, because Windows adds them together with the app. An integrated
+highest version that they ask for counts. Without `skip`, the framework packages of an MSIX app
+go into its own package, because Windows adds them together with the app. An integrated
 package is only for computers that can run all of its parts. The tool cannot
 provide Windows features and software that winget does not have, so it warns about them.
 
