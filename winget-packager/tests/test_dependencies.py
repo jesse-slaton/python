@@ -120,3 +120,76 @@ def test_frameworks_belong_to_the_msix_package_that_needs_them() -> None:
 def test_a_circle_ends() -> None:
     one, two = make_package("One", ("V.Two", "")), make_package("Two", ("V.One", ""))
     assert names(find(make_package("App", ("V.One", "")), one, two)) == ["Two", "One"]
+
+
+def test_a_circle_does_not_hide_a_version_that_is_too_old() -> None:
+    one = make_package("One", ("V.Two", ""))
+    with pytest.raises(ValueError, match=r"V\.Two needs V\.One 3\.0, and winget has only 2\.0"):
+        find(make_package("App", ("V.One", "1.0")), one, make_package("Two", ("V.One", "3.0")))
+    with pytest.raises(ValueError, match=r"V\.Two needs V\.App 3\.0, and this is 2\.0"):
+        find(make_package("App", ("V.One", "")), one, make_package("Two", ("v.app", "3.0")))
+    two = make_package("Two", ("V.One", "1.5"), ("V.App", "2.0"))
+    found = find(make_package("App", ("V.One", "1.0")), one, two)
+    assert [(c.package.name, c.minimum_version) for c in found] == [("Two", ""), ("One", "1.5")]
+
+
+@pytest.mark.parametrize("is_first", [False, True])
+def test_the_order_in_a_manifest_does_not_change_the_frameworks(is_first: bool) -> None:
+    needs = [("V.Tool", ""), ("V.Core", "1.0")]
+    if is_first:
+        needs.reverse()
+    core = make_package("Core", kind="appx")
+    tool = make_package("Tool", ("V.Core", "1.9"), kind="msix")
+    # A program needs Core too, so it is also installed on its own
+    main, found = find_all(make_package("App", *needs), core, tool)
+    assert main.frameworks == ()
+    assert sorted(names(found)) == ["Core", "Tool"]
+    [parent] = (choice for choice in found if choice.package.name == "Tool")
+    assert names(parent.frameworks) == ["Core"]
+    assert {c.minimum_version for c in (*found, *parent.frameworks)} == {"", "1.9"}
+    # For an MSIX package they are only frameworks
+    main, found = find_all(make_package("App", *needs, kind="msix"), core, tool)
+    assert (names(main.frameworks), found) == (["Core", "Tool"], [])
+    assert main.frameworks[0].minimum_version == "1.9"
+
+
+def test_a_framework_in_a_circle_with_a_program() -> None:
+    one = make_package("One", ("V.Lib", ""), kind="msix")
+    lib = make_package("Lib", ("V.One", ""))
+    main, found = find_all(make_package("App", ("V.One", ""), kind="msix"), one, lib)
+    assert names(main.frameworks) == ["One"]
+    assert sorted(names(found)) == ["Lib", "One"]
+
+
+def test_each_package_is_read_once() -> None:
+    layers = 12
+    packages = [
+        make_package(
+            f"{side}{layer}",
+            *((f"V.{other}{layer + 1}", "") for other in "AB" if layer < layers),
+            kind="msix",
+        )
+        for layer in range(1, layers + 1)
+        for side in "AB"
+    ]
+    by_id = {package.id: package for package in packages}
+    source = mock.Mock(get_package=mock.Mock(side_effect=lambda package_id: by_id[package_id]))
+    app = make_package("App", ("V.A1", ""), ("V.B1", ""), kind="msix")
+    main, found = find_dependencies(source, Choice(app, app.installers[0], Target()), "separate")
+    assert source.get_package.call_count == len(main.frameworks) == 2 * layers
+    assert found == []
+
+
+def test_an_endless_chain_is_an_error() -> None:
+    def get_package(package_id: str) -> Package:
+        return make_package(package_id[2:], (f"{package_id}x", ""))
+
+    app = make_package("App", ("V.x", ""))
+    source = mock.Mock(get_package=get_package)
+    with pytest.raises(ValueError, match=r"V\.App needs more than 100 packages"):
+        find_dependencies(source, Choice(app, app.installers[0], Target()), "separate")
+
+
+def test_nothing_is_looked_for_when_dependencies_are_skipped() -> None:
+    main, found = find_all(make_package("App", ("V.Missing", "")), mode="skip")
+    assert (main.package.name, main.frameworks, found) == ("App", (), [])
