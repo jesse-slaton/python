@@ -472,8 +472,8 @@ function Remove-Installed {
         Write-Host "Removing $(Format-Entry $Entry)"
         $Code, $Tries = 0, 60
         if ($Entry.Kind -eq 'for all users') {
-            # Also for the users who have it already
-            Remove-AppxProvisionedPackage -Online -AllUsers -PackageName $Entry.Path | Out-Null
+            # Also for the users who have it already, unless they keep theirs
+            Remove-AppxProvisionedPackage -Online -AllUsers:(@($Kept).Count -eq 0) -PackageName $Entry.Path | Out-Null
         }
         elseif ($Entry.Kind -and $UserScope) { Remove-AppxPackage -Package $Entry.Path }
         elseif ($Entry.Kind) { Remove-AppxPackage -Package $Entry.Path -AllUsers }

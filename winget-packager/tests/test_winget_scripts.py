@@ -1521,7 +1521,11 @@ def test_a_user_keeps_a_newer_msix_app(computer: Computer) -> None:
     newer, new = for_a_user("5.0.0.0"), provisioned("1.10.0.0")
     computer.set(provisioned("1.9.0.0"), newer)
     computer.succeeds("Installed: Vendor.App", install(app, update=True), [newer], [new, newer])
-    assert [call.split()[0] for call in computer.calls] == ["deprovision", "provision"]
+    # Without AllUsers, which would take it from the user too
+    assert computer.calls == [
+        "deprovision app_1.9.0.0_all_id AllUsers=False",
+        "provision app.exe SkipLicense=True",
+    ]
     # Its own version is that of the app, and that of the package can be of a bundle
     bundle = replace(app, version="3001.1.0.0")
     computer.set(provisioned("3000.1.0.0"), newer)
