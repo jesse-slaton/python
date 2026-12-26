@@ -809,7 +809,8 @@ def test_the_record_of_an_older_version_is_enough_for_an_update(tmp_path: Path) 
     # An older version that is of another series does not count
     series = replace(
         make_package(version="3.5"),
-        **{"id": "V.App.3", "versions": ("2.9", "3.1", "3.5")},
+        id="V.App.3",
+        versions=("2.9", "3.1", "3.5"),
         rivals=(replace(BETA, versions=("3.1", "3.5")),),
     )
     software = make_item(tmp_path, kind="inno", package=series).software
