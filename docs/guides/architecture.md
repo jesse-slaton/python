@@ -16,6 +16,7 @@ flowchart TB
     tui["packagemanager-tui/"]
     fetcher["update-catalog-fetcher/"]
     m365["m365-apps-packager/"]
+    winget["winget-packager/"]
     common["tanium-common/"]
     rest["scripts/, tests/, docs/"]
   end
@@ -111,4 +112,37 @@ goes into a script, the metadata or the README. Other catalog text, such as the 
 not checked. In the scripts it stands only in a comment that it cannot close.
 
 See the [API reference](https://jesse-slaton.github.io/python/reference/update-catalog-fetcher/)
+for each class.
+
+## Winget Packager
+
+One command goes from a package ID to a folder that is ready for Tanium Deploy.
+
+```mermaid
+flowchart TB
+  args(["Package ID, --version, --arch, --scope"]) --> source["WingetSource<br>find the version, check each file's hash"]
+  source <--> cdn[("winget's public source")]
+  source --> manifest["parse_package<br>read the manifest, check its text"]
+  manifest --> select["select_installer<br>the best one that fits"]
+  select -->|--list-only| done([Exit 0])
+  select --> fetch["fetch_item<br>download, compare the SHA-256, look into MSIX files"]
+  fetch <--> vendor[("The publisher's server")]
+  fetch --> write["write_package"]
+  subgraph package [Package folder]
+    file["Installer and icon"]
+    scripts["Install, update and remove scripts"]
+    json["Tanium Deploy metadata"]
+    readme["README"]
+  end
+  fetch --> file
+  write --> scripts & json & readme
+```
+
+A manifest is untrusted text, so `parse_package` refuses IDs, versions and paths of an
+unexpected form, and control characters everywhere. In the scripts every value is a quoted
+PowerShell string. Two properties of `Software` recognize the software in both the scripts
+and Tanium's rules: `name_pattern`, and `limits` for the versions. The limits come from the
+number in the package's ID and from the other packages in winget's index with the same name.
+
+See the [API reference](https://jesse-slaton.github.io/python/reference/winget-packager/)
 for each class.
