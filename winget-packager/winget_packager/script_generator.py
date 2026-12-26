@@ -448,8 +448,10 @@ function Test-Gone {
     return @(Get-Entry $Software.Types | Where-Object { $_.Path -eq $Entry.Path -and -not $_.Name }).Count -gt 0
 }
 
+# Remove these entries of a program, and stop when anything of it is left except what was
+# there before, or in $Kept for an MSIX package, whose copies all belong to it
 function Remove-Installed {
-    param($Software, $Installed)
+    param($Software, $Installed, $Kept = @())
 
     $Everywhere = Get-Everywhere $Software
     $Codes = @(@($Installed.Id) -match '^\{[0-9A-Fa-f-]{36}\}$')
@@ -459,7 +461,7 @@ function Remove-Installed {
         Get-Listed $Everywhere | Where-Object { $_.HasOrigin -or $_.HasCode }
         Get-Entry $Everywhere.Types | Where-Object { $_.Name -and $_.Id -in $Codes }
     }
-    $Others = @(& $Find | ForEach-Object { Get-EntryText $_ })
+    $Others = $(if ($Software.Identity) { $Kept } else { & $Find }) | ForEach-Object { Get-EntryText $_ }
     foreach ($Entry in $Installed) {
         $Gone = { Test-Gone $Software $Entry }
         # The removal of one entry can take others with it
@@ -552,10 +554,11 @@ function Test-Missing {
 function Assert-NoRival {
     param($Software)
 
-    $Unknown = Format-Unreadable $Software
     if (@(Get-Similar $Software).HasOrigin -contains $true) {
         throw "Nothing is installed, because it is not certain what this is: $(Format-Similar $Software)"
     }
+    # After the list was read just now, which can have found another one
+    $Unknown = Format-Unreadable $Software
     if ($Software.Rivals -and $Unknown) {
         throw "Nothing is installed, because one of these entries can be $($Software.Rivals -join ' or '), and they cannot be read: $Unknown"
     }
@@ -587,7 +590,10 @@ function Install-Software {
         if ($Similar -and -not $Installed) {
             throw "The older version must be removed first, and it is not certain that this is one: $(Format-Similar $Software)"
         }
-        Remove-Installed $Software $Installed
+        # A user can have an MSIX package in a newer version than this one, and keeps it
+        $Newer = @($Installed | Where-Object { $_.Kind -and (Compare-Version $_.Version $Software.Version) -ge 0 })
+        $Older = @($Installed | Where-Object { $_.Path -notin $Newer.Path })
+        Remove-Installed $Software $Older $Newer
         # Nothing is left to upgrade
         $Installed = @()
         # That can take a while, so check the file again right before it runs
@@ -602,7 +608,9 @@ function Install-Software {
         $Path = 'msiexec.exe'
     }
 
-    $Before = @(Get-Entry @($Roots.Keys) | ForEach-Object { "$($_.Path)|$($_.Name)|$($_.Version)" })
+    # An MSIX package has nothing to do with these entries, so they must not stop it
+    $Types = @(if (-not $Software.Identity) { $Roots.Keys })
+    $Before = @(Get-Entry $Types | ForEach-Object { "$($_.Path)|$($_.Name)|$($_.Version)" })
 
     # The last look, right before the installer runs
     if (Test-UpToDate $Software) {
@@ -623,7 +631,7 @@ function Install-Software {
     $Done = Wait-For { Test-UpToDate $Software (Get-Current $Software) }
     $Found = Format-Entry @(Get-Current $Software)
     if (-not $Done) {
-        $New = Get-Entry @($Roots.Keys) | Where-Object { "$($_.Path)|$($_.Name)|$($_.Version)" -notin $Before }
+        $New = Get-Entry $Types | Where-Object { "$($_.Path)|$($_.Name)|$($_.Version)" -notin $Before }
         throw "The installer reported success, but $($Software.Name) $($Software.Version) is not installed. Found: $Found. Not certain: $(Format-Similar $Software). New in Windows' list: $(Format-Entry @($New))$(if ($RestartNeeded) { '. The installer asks for a restart: restart the computer, and then run this again' })"
     }
     Write-Host "Installed: $Found"
@@ -717,7 +725,9 @@ class Software:
         Raises:
             ValueError: If only one of the installer and the identity is of an MSIX package
         """
-        if bool(self.identity) != (self.installer.type in MSIX_TYPES):
+        # Get-AppxPackage would take other characters for a pattern
+        is_msix = re.fullmatch(r"[A-Za-z0-9.-]+_[a-z0-9]+", self.identity) is not None
+        if is_msix != (self.installer.type in MSIX_TYPES) or (self.identity and not is_msix):
             raise ValueError(
                 f"The installer type {self.installer.type} has {self.identity!r} as identity"
             )

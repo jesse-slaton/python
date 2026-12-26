@@ -406,7 +406,7 @@ def test_an_update_that_fails_after_the_removal_says_what_to_do(computer: Comput
 def test_only_the_version_that_was_checked_is_removed(computer: Computer, key: str) -> None:
     """Somebody else installs a newer one right before the removal, in its place or another."""
     script = install(make_software("inno", upgrade_behavior="uninstallPrevious"), update=True)
-    call = "        Remove-Installed $Software $Installed"
+    call = "        Remove-Installed $Software $Older $Newer"
     assert script.count(call) == 1
     script = script.replace(call, f"        Set-NextState\n{call}")
     computer.set(entry("1.9", UninstallString=computer.uninstaller))
@@ -1496,6 +1496,50 @@ def test_entries_that_cannot_be_read_are_no_msix_apps(computer: Computer) -> Non
 
 
 @needs_powershell
+def test_the_list_of_programs_does_not_stop_an_msix_app(computer: Computer) -> None:
+    app = replace(APP, installer=replace(APP.installer, upgrade_behavior="uninstallPrevious"))
+    computer.set(provisioned("1.9.0.0"))
+    new = [provisioned("1.10.0.0")]
+    computer.succeeds("Installed: Vendor.App", install(app), [], new, UNREADABLE=MACHINE)
+
+
+@needs_powershell
+def test_a_user_keeps_a_newer_msix_app(computer: Computer) -> None:
+    app = replace(APP, installer=replace(APP.installer, upgrade_behavior="uninstallPrevious"))
+    newer, new = for_a_user("5.0.0.0"), provisioned("1.10.0.0")
+    computer.set(provisioned("1.9.0.0"), newer)
+    computer.succeeds("Installed: Vendor.App", install(app, update=True), [newer], [new, newer])
+    assert [call.split()[0] for call in computer.calls] == ["deprovision", "provision"]
+
+
+@needs_powershell
+def test_an_msix_app_that_appears_meanwhile_is_not_gone(computer: Computer) -> None:
+    """Between the list of what to remove and the removal."""
+    call = "        Remove-Installed $Main $Installed"
+    script = remove(APP)
+    assert script.count(call) == 1
+    late = for_a_user("1.10.0.0")
+    computer.set(provisioned("1.9.0.0"))
+    script = script.replace(call, f"        Set-NextState\n{call}")
+    computer.fails(
+        "list again: Vendor.App 1.10.0.0", script, [provisioned("1.9.0.0"), late], [late]
+    )
+
+
+@needs_powershell
+def test_an_entry_that_becomes_unreadable_stops_the_installation(computer: Computer) -> None:
+    script = install(make_software("exe", package=CHANNEL))
+    last = "    Assert-NoRival $Software\n    if ($Software.Identity"
+    assert script.count(last) == 1
+    computer.set()
+    secret = entry(Key="secret", Broken="denied")
+    computer.fails(
+        "they cannot be read", script.replace(last, f"    Set-NextState\n{last}"), [secret]
+    )
+    assert computer.work == []
+
+
+@needs_powershell
 def test_msix_for_one_user(computer: Computer) -> None:
     app = for_a_user("1.10.0.0")
     computer.succeeds("Installed: Vendor.App 1.10.0.0", install(APP, user=True), [app])
@@ -1580,17 +1624,20 @@ def test_hostile_text_is_only_text(computer: Computer, quote: str) -> None:
     assert computer.calls[0] == f"{computer.setup} | {evil}"
 
 
-@pytest.mark.parametrize(("kind", "identity"), [("msix", ""), ("appx", ""), ("exe", "V.App_id")])
+@pytest.mark.parametrize(
+    ("kind", "identity"),
+    [("msix", ""), ("appx", ""), ("exe", "V.App_id"), ("msix", "V.*_id"), ("msix", "V.App")],
+)
 def test_only_an_msix_file_has_an_identity(kind: str, identity: str) -> None:
     """Without it, a script would run the file as a program."""
-    with pytest.raises(ValueError, match=f"type {kind} has '{identity}' as identity"):
+    with pytest.raises(ValueError, match=re.escape(f"type {kind} has '{identity}' as identity")):
         make_software(kind, identity=identity)
 
 
 def test_an_msix_package_has_no_limits() -> None:
     """Its identity is exact, and the ID's number says nothing about it."""
     package = replace(CHANNEL, id="V.App.7")
-    assert make_software("msix", "V.App", package).limits == Limits()
+    assert make_software("msix", "V.App_id", package).limits == Limits()
     with pytest.raises(ValueError, match="for the series 7"):
         install(make_software(package=package))
 
@@ -1641,4 +1688,4 @@ def test_where_windows_lists_the_software() -> None:
     assert make_software("msi", architecture="neutral").types(user=False) == both
     assert make_software("inno").types(user=False) == ("64-bit HKLM", "32-bit HKLM")
     assert make_software("wix").types(user=True) == ("Active User",)
-    assert make_software("msix", identity="V.App").types(user=True) == ("MSIX/APPX",)
+    assert make_software("msix", identity="V.App_id").types(user=True) == ("MSIX/APPX",)
