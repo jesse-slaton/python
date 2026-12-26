@@ -1,0 +1,251 @@
+"""Tests for the installer of a package, and for what Windows will show of it."""
+
+import re
+from dataclasses import replace
+from pathlib import Path
+from typing import Any
+from unittest import mock
+
+import pytest
+
+from winget_packager import package_builder
+from winget_packager.installer_files import MsixPackage
+from winget_packager.manifest import Installer, Package
+from winget_packager.msi import MsiProduct
+from winget_packager.package_builder import (
+    Item,
+    Target,
+    fetch_item,
+    safe_name,
+)
+from winget_packager.versions import Rival
+
+MACHINE, USER = Target(), Target(user=True)
+MSIX = MsixPackage("V.App", "3001.1.0.0", "1.1.0.0", "V.App_3001.1.0.0_neutral_~_id", False)
+CODE = "{AAAAAAAA-0000-0000-0000-000000000001}"
+# Other packages whose software has the same name
+OLDER, NEWER = Rival("V.App.0", ("0.9",)), Rival("V.App.3", ("3.0", "3.4"))
+BETA = Rival("V.App.Beta", ("1.11",))
+
+
+def make_package(name: str = "App", version: str = "1.10") -> Package:
+    return Package("V.App", version, name, "Vendor", "MIT", "https://example.com", ())
+
+
+@pytest.fixture(autouse=True)
+def details(monkeypatch: pytest.MonkeyPatch) -> mock.Mock:
+    """What the downloaded files say about themselves; set return_value to change it."""
+    inspect = mock.Mock(return_value=None)
+    monkeypatch.setattr(package_builder, "inspect", inspect)
+    return inspect
+
+
+def make_item(
+    folder: Path,
+    target: Target = MACHINE,
+    kind: str = "wix",
+    package: Package | None = None,
+    **values: Any,
+) -> Item:
+    """Fetch an installer of a type, whose download is 1 MB."""
+    values = {"arguments": "/quiet", "architecture": "x64", "scope": "machine", **values}
+    installer = Installer(
+        type=kind, locale="", url="https://example.com/a", sha256="ab" * 32, **values
+    )
+
+    def download(url: str, sha256: str, path: Path) -> None:
+        assert (url, sha256) == (installer.url, installer.sha256)
+        path.write_bytes(bytes(1024**2))
+
+    return fetch_item(package or make_package(), installer, target, folder, download)
+
+
+def test_the_file_is_named_after_the_package(tmp_path: Path) -> None:
+    item = make_item(tmp_path, package=make_package(version="1.0 (R2), x"), kind="inno")
+    assert item.software.file_name.startswith("V.App-1.0__R2___x~")
+    assert (tmp_path / item.software.file_name).exists()
+    assert make_item(tmp_path, kind="inno").software.file_name == "V.App-1.10.exe"
+
+
+@pytest.mark.parametrize(
+    ("target", "kind", "arguments", "expected"),
+    [
+        (MACHINE, "wix", "/quiet", "/quiet ALLUSERS=1"),
+        (MACHINE, "msi", "/quiet ALLUSERS=2", "/quiet ALLUSERS=2"),
+        (MACHINE, "burn", "/quiet", "/quiet"),
+        (USER, "wix", "/quiet", "/quiet"),
+    ],
+)
+def test_an_msi_is_for_all_users(
+    tmp_path: Path, target: Target, kind: str, arguments: str, expected: str
+) -> None:
+    item = make_item(tmp_path, target, kind, arguments=arguments)
+    assert item.software.installer.arguments == expected
+
+
+def test_the_version_is_the_one_that_windows_shows(tmp_path: Path, details: mock.Mock) -> None:
+    assert make_item(tmp_path).software.version == "1.10"
+    assert make_item(tmp_path, display_version="1.10.7").software.version == "1.10.7"
+    details.return_value = MSIX
+    for target, version in ((MACHINE, "3001.1.0.0"), (USER, "1.1.0.0")):
+        software = make_item(tmp_path, target, "msix").software
+        assert (software.version, software.identity) == (version, "V.App_id")
+
+
+def test_the_full_name_of_an_msix_package_is_checked(tmp_path: Path, details: mock.Mock) -> None:
+    """It is in a rule for Tanium, and the file can have any text as its resource ID."""
+    details.return_value = replace(MSIX, full_name='V.App_1.0.0.0_x64_" exists OR "_id')
+    with pytest.raises(ValueError, match="The MSIX package has an unexpected name"):
+        make_item(tmp_path, kind="msix")
+
+
+def test_a_framework_is_refused(tmp_path: Path, details: mock.Mock) -> None:
+    framework = MsixPackage("V.F", "1.0.0.0", "1.0.0.0", "V.F_1", True)
+    details.return_value = framework
+    with pytest.raises(ValueError, match=r"V\.App is a part of other apps"):
+        make_item(tmp_path, kind="msix")
+
+
+def test_an_msi_file_knows_better_than_its_manifest(tmp_path: Path, details: mock.Mock) -> None:
+    details.return_value = MsiProduct("Node.js", "26.15.1", "Node.js Foundation", "{A}", "{U}")
+    package = replace(
+        make_package("Node.js (LTS)", "26.15"),
+        known_names=("nodejs",),
+        known_publishers=("nodejsfoundation",),
+    )
+    item = make_item(tmp_path, package=package, product_codes=("{a}", "{B}"), display_name="Node")
+    software, installer = item.software, item.software.installer
+    assert (software.version, software.name_pattern) == ("26.15.1", r"^Node\.js *$")
+    assert installer.product_codes == ("{A}", "{a}", "{B}")
+    assert (installer.display_publisher, installer.upgrade_codes) == (
+        "Node.js Foundation",
+        ("{U}",),
+    )
+    assert item.warnings == ()
+    details.return_value = replace(details.return_value, upgrade_code="")
+    item = make_item(tmp_path, package=package, upgrade_codes=("{V}",))
+    assert item.software.installer.upgrade_codes == ("{V}",)
+
+
+@pytest.mark.parametrize(
+    ("shown", "rivals", "expected"),
+    [
+        (("App", "Vendor Inc."), (), ()),
+        # The package is App Enterprise, and winget has another one that is App
+        (("App Pro", "Vendor"), (), ("other software named 'App Pro' (winget has another name",)),
+        (("App", "Reseller"), (), ("other software named 'App' (winget has another name",)),
+        (("App Pro", "Vendor"), (Rival("Any", ()),), ("Any", "other software named 'App Pro' (")),
+    ],
+)
+def test_the_rivals_are_those_of_the_name_in_the_msi_file(
+    tmp_path: Path,
+    details: mock.Mock,
+    shown: tuple[str, str],
+    rivals: tuple[Rival, ...],
+    expected: tuple[str, ...],
+) -> None:
+    details.return_value = MsiProduct(shown[0], "1.10", shown[1], CODE, "")
+    package = replace(
+        make_package("App Enterprise"),
+        known_names=("app(X64)",),
+        known_publishers=("vendor",),
+        rivals=rivals,
+    )
+    limits = make_item(tmp_path, package=package).software.limits
+    assert limits.exact is bool(expected)
+    found = [rival.startswith(text) for rival, text in zip(limits.rivals, expected, strict=True)]
+    assert all(found)
+
+
+@pytest.mark.parametrize(
+    ("values", "warning"),
+    [
+        ({"name": "App (LTS)"}, "scripts and rules do not find the software"),
+        ({"rivals": (NEWER,)}, "Only software before version 3 belongs to this package, and an"),
+        ({"rivals": (NEWER,), "id": "V.App.1", "display_name": "App 1.10"}, ""),
+        ({"rivals": (NEWER,), "id": "V.App.1"}, "from version 1 to before 2 belongs to this"),
+        ({"rivals": (OLDER,)}, "Only software from version 1 belongs to this package"),
+        ({"rivals": (BETA,)}, "V.App.Beta, and neither the name nor the version tells them apart"),
+        (
+            {"rivals": (BETA,), "product_codes": ("A_is1",)},
+            "scripts refuse to update or remove any",
+        ),
+        (
+            {"rivals": (BETA,), "product_codes": (CODE,)},
+            "only versions whose product code winget lists for this package alone",
+        ),
+        ({"name": "App (LTS)", "display_name": "App"}, ""),
+        ({"name": "App (x64)"}, ""),
+        ({"name": "App (en-US)"}, ""),
+        ({"scope": ""}, "works for the whole computer"),
+        ({"elevation": "elevatesSelf"}, ""),
+        ({"elevation": "elevatesSelf", "target": USER}, "can ask for administrator rights"),
+        ({"scope": "", "target": USER}, "does not say that this installer works for one user"),
+        ({"scope": "user", "target": USER}, ""),
+    ],
+)
+def test_warnings(tmp_path: Path, values: dict[str, Any], warning: str) -> None:
+    values = dict(values)
+    package, target = make_package(values.pop("name", "App")), values.pop("target", MACHINE)
+    package = replace(package, id=values.pop("id", "V.App"), rivals=values.pop("rivals", ()))
+    item = make_item(tmp_path, target, "inno", package, **values)
+    assert len(item.warnings) == bool(warning)
+    assert warning in "".join(item.warnings)
+
+
+def test_a_target_that_is_too_old_is_refused(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match=r"V\.App needs Windows build 19041, not 17763"):
+        make_item(tmp_path, Target(os_build="17763"), minimum_build=19041)
+    assert list(tmp_path.iterdir()) == []
+    make_item(tmp_path, Target(os_build="19041"), minimum_build=19041)
+
+
+@pytest.mark.parametrize("version", ['1.0" OR "', "\u0661"])
+def test_a_version_cannot_change_a_rule(tmp_path: Path, version: str) -> None:
+    with pytest.raises(ValueError, match="unexpected version in Windows' list"):
+        make_item(tmp_path, display_version=version)
+
+
+def test_a_series_that_nothing_shows_is_refused(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match=r"V\.App\.7 is for the series 7, but Windows lists it"):
+        make_item(tmp_path, package=replace(make_package(), id="V.App.7"))
+
+
+def test_an_unknown_name_leaves_only_the_code_of_the_file(
+    tmp_path: Path, details: mock.Mock
+) -> None:
+    """Another product with this name can have every other code, also one of the manifest."""
+    old, manifest = CODE.replace("1}", "2}"), CODE.replace("1}", "3}")
+    package = replace(
+        make_package("App Enterprise"),
+        known_names=("appenterprise",),
+        known_publishers=("vendor",),
+        known_codes=(old,),
+    )
+    for name, codes in (("App Enterprise", ()), ("App", (CODE,))):
+        details.return_value = MsiProduct(name, "1.10", "Vendor", CODE, "")
+        software = make_item(tmp_path, package=package, product_codes=(manifest,)).software
+        assert software.limits.exact == bool(codes)
+        if codes:
+            assert software.exact_codes == codes
+
+
+def test_safe_names() -> None:
+    assert safe_name("V.App", "1.0+x_1") == "V.App-1.0+x_1"
+    assert re.fullmatch(r"a_b_c_d__\.1\+x~[0-9a-f]{8}", safe_name(r"a/b\c:d é.1+x"))
+    for name in ("CON.App", "nul", "com1.x", "LPT9"):
+        assert re.fullmatch(rf"_{re.escape(name)}~[0-9a-f]{{8}}", safe_name(name))
+    assert safe_name("Console.App", "1") == "Console.App-1"
+
+
+def test_no_two_packages_have_one_name() -> None:
+    """One would replace the other."""
+    first = safe_name("V.App", "1.0 (R2)")
+    texts = [
+        *(("\u7532.App",), ("\u4e59.App",), ("_.App",), ("&.App",)),
+        *(("V.App", "1.0 (R2)"), ("V.App", "1.0_(R2)"), ("V.App", first.removeprefix("V.App-"))),
+        *(("V.App-1", "2"), ("V.App", "1-2"), ("V.App-1-2",), ("CON.App",), ("_CON.App",)),
+    ]
+    # Only this pair is one text, and a package and its version are always two
+    assert safe_name("V.App", "1-2") == safe_name("V.App-1-2")
+    assert len({safe_name(*parts) for parts in texts}) == len(texts) - 1
