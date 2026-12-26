@@ -229,6 +229,11 @@ def _compare(version: str, other: str) -> int:
     return is_newer(version, other) - is_newer(other, version)
 
 
+def has_same_numbers(version: str, other: str) -> bool:
+    """Tell whether Windows can show two versions alike, as 1.10 and 1.10-beta.1."""
+    return _compare(_numbers(version), _numbers(other)) == 0
+
+
 _KEY = functools.cmp_to_key(_compare)
 
 
@@ -280,6 +285,11 @@ def _is_dotnet_preview(package_id: str, rival: Rival) -> bool:
     return package_id.startswith("Microsoft.DotNet.") and words - _PACKAGING == {"preview"}
 
 
+def are_readable(versions: Sequence[str]) -> bool:
+    """Tell whether a package has versions, and none such as "latest", which can be any."""
+    return bool(versions) and all(map(_numbers, versions))
+
+
 def _exclude(own: Limits, version: str, series: Iterable[Limits]) -> Limits | None:
     """Limit a package to the versions around its own one that are in none of the series."""
     lowest, below = own.lowest, own.below
@@ -308,16 +318,14 @@ def find_limits(
     versions = _sort({version, *versions})
     rivals = [replace(rival, versions=tuple(_sort(rival.versions))) for rival in rivals]
 
-    def is_known(versions: Sequence[str]) -> bool:
-        # Without versions, or with one such as "latest", it can have any
-        return bool(versions) and all(map(_numbers, versions))
-
     others = [r for r in rivals if not _is_same_product(package_id, version, versions, r)]
-    inside = [r for r in others if not is_known(r.versions) or not _is_outside(package_id, r, own)]
+    inside = [
+        r for r in others if not are_readable(r.versions) or not _is_outside(package_id, r, own)
+    ]
     if not inside:
         return own
     limits = None
-    if is_known(versions) and all(is_known(rival.versions) for rival in inside):
+    if are_readable(versions) and all(are_readable(rival.versions) for rival in inside):
         series = [found for rival in inside if (found := _find_series(package_id, rival))]
         if len(series) == len(inside):
             limits = _exclude(own, version, series)

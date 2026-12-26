@@ -10,7 +10,7 @@ from tanium_common.powershell import in_comment, literal, log_setup, script_end
 
 from .manifest import MSI_TYPES, MSIX_TYPES, Installer, Package
 from .matching import LEGAL_FORMS, is_guid, limit_versions, name_pattern
-from .versions import UNCLEAR, Limits, bare_code
+from .versions import UNCLEAR, Limits, are_readable, bare_code, has_same_numbers
 
 _HEADER = r"""<#
 .SYNOPSIS
@@ -111,6 +111,10 @@ function Get-Entry {
                     IsBurn = [bool]$Key.GetValue('BundleCachePath')
                     Command = [string]$Key.GetValue('UninstallString')
                     QuietCommand = [string]$Key.GetValue('QuietUninstallString')
+                    Icon = [string]$Key.GetValue('DisplayIcon')
+                    # Everything in the entry: a new version changes it
+                    Content = @($Key.GetValueNames() | Sort-Object |
+                            ForEach-Object { "$_=$($Key.GetValue($_))" }) -join "`n"
                 }
             }
             catch {
@@ -122,6 +126,54 @@ function Get-Entry {
         $Problems | Where-Object { $_.CategoryInfo.Category -ne 'ObjectNotFound' } |
             ForEach-Object { $Unreadable["$($Roots[$Type]): $_"] = $true }
     }
+}
+
+# Where the install script records the entry that it added, for software that nothing else
+# tells from another package. Only administrators can write to the part for the computer.
+# Any program can write to the user's part, so a script with more rights does not use it.
+function Get-RecordPath {
+    param($Software)
+
+    if (-not $UserScope) { return "HKLM:\SOFTWARE\WingetPackager\Installed\$($Software.Id)" }
+    $Me = New-Object Security.Principal.WindowsPrincipal ([Security.Principal.WindowsIdentity]::GetCurrent())
+    if ($Me.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { return }
+    return "HKCU:\SOFTWARE\WingetPackager\Installed\$($Software.Id)"
+}
+
+# Replace a record
+function Set-Record {
+    param([string]$Path, [string[]]$Entries)
+
+    # New-Item would empty a key that is there, and the script can end before it writes the rest
+    if (-not (Test-Path -LiteralPath $Path)) { New-Item -Path $Path -Force | Out-Null }
+    Set-ItemProperty -LiteralPath $Path -Name 'Entries' -Value $Entries -Type MultiString
+}
+
+# The size and time of the programs that an entry names. Another edition can write the same
+# entry, but it brings its own programs.
+function Get-ProgramMark {
+    param($Entry)
+
+    $Paths = foreach ($Text in $Entry.Command, $Entry.QuietCommand, $Entry.Icon) {
+        if ([Environment]::ExpandEnvironmentVariables($Text) -match '^\s*"?([^"]+?\.(?:exe|dll|ico))(?=["\s,]|$)') { $Matches[1] }
+    }
+    # Those of Windows, such as msiexec.exe, say nothing about the software
+    foreach ($Path in $Paths | Sort-Object -Unique) {
+        if ($Path -match '[\\/]' -and -not $Path.StartsWith("$env:SystemRoot", 'OrdinalIgnoreCase')) {
+            $File = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+            if ($File) { "$Path $($File.Length) $($File.LastWriteTimeUtc.Ticks)" }
+        }
+    }
+}
+
+# What a record has of an entry: a hash of all this, and the entry's place
+function Get-RecordLine {
+    param($Entry)
+
+    $Text = (@($Entry.Content) + @(Get-ProgramMark $Entry)) -join "`n"
+    $Sha256 = [Security.Cryptography.SHA256]::Create()
+    $Hash = [BitConverter]::ToString($Sha256.ComputeHash([Text.Encoding]::UTF8.GetBytes($Text)))
+    return "$Hash $($Entry.Path)"
 }
 
 $Unclear = __UNCLEAR__
@@ -545,6 +597,53 @@ function Get-Installer {
     return $Nested
 }
 
+# Everything in Windows' list that was not there before, or has changed since then
+function Get-NewEntry {
+    param([string[]]$Before, [string[]]$Types = @($Roots.Keys))
+
+    Get-Entry $Types | Where-Object { "$($_.Path)`n$($_.Content)" -notin $Before }
+}
+
+# Record the entry that an installer added or changed. The record must not be wrong: there is
+# none when something else has changed too. Without it the scripts only refuse more often.
+function Save-Record {
+    param($Software, [string[]]$Before)
+
+    if (-not $Software.CanRecord -or -not $Software.Rivals) { return }
+    try {
+        $Path = Get-RecordPath $Software
+        if (-not $Path) { return }
+        # An installer can go on writing after its version is there
+        $Last, $IsStable = $null, $false
+        for ($Try = 0; $Try -lt 12; $Try++) {
+            $New = @(Get-NewEntry $Before | Where-Object { -not $_.IsHidden })
+            $Now = @($New | ForEach-Object { "$($_.Path)`n$($_.Content)" })
+            if ($New.Count -eq 1) { $Now += Get-ProgramMark $New[0] }
+            $Now = $Now -join "`n"
+            if ($Now -eq $Last) { $IsStable = $true; break }
+            $Last = $Now
+            Start-Sleep -Seconds 5
+        }
+        $Mine = @(Get-Listed $Software | Where-Object { $_.HasOrigin -and $_.Path -eq $New[0].Path })
+        if (-not $IsStable -or $New.Count -ne 1 -or $Mine.Count -ne 1) {
+            Write-Warning "It is not certain which entry is new, so it is not recorded: $(Format-Entry $New)"
+            return
+        }
+        if (-not $New[0].IsMsi -and -not (Get-ProgramMark $New[0])) {
+            Write-Warning 'The new entry names no program of its own. Another edition could write the same, so it is not recorded'
+            return
+        }
+        # After the list was read for the last time, which can have found another one
+        if ($Unreadable.Count -gt 0) {
+            Write-Warning 'Some entries cannot be read, so it is not certain which one is new, and nothing is recorded'
+            return
+        }
+        Set-Record $Path (Get-RecordLine $New[0])
+        Write-Host "Recorded in $Path"
+    }
+    catch { Write-Warning "The entry is not recorded: $_" }
+}
+
 # What is installed after an installer has run. Nothing that can be another package was there
 # before, so what has the origin now is this one.
 function Get-Current {
@@ -636,7 +735,7 @@ function Install-Software {
 
     # An MSIX package has nothing to do with these entries, so they must not stop it
     $Types = @(if (-not $Software.Identity) { $Roots.Keys })
-    $Before = @(Get-Entry $Types | ForEach-Object { "$($_.Path)|$($_.Name)|$($_.Version)" })
+    $Before = @(Get-Entry $Types | ForEach-Object { "$($_.Path)`n$($_.Content)" })
 
     # The last look, right before the installer runs
     if (Test-UpToDate $Software) {
@@ -661,10 +760,11 @@ function Install-Software {
     $Done = Wait-For { Test-UpToDate $Software (Get-Current $Software) }
     $Found = Format-Entry @(Get-Current $Software)
     if (-not $Done) {
-        $New = Get-Entry $Types | Where-Object { "$($_.Path)|$($_.Name)|$($_.Version)" -notin $Before }
+        $New = Get-NewEntry $Before $Types
         throw "The installer reported success, but $($Software.Name) $($Software.Needed) is not installed. Found: $Found. Not certain: $(Format-Similar $Software). New in Windows' list: $(Format-Entry @($New))$(if ($RestartNeeded) { '. The installer asks for a restart: restart the computer, and then run this again' })"
     }
     Write-Host "Installed: $Found"
+    Save-Record $Software $Before
 }
 
 # Whether something that the software needs is there. When nothing tells it from another package,
@@ -842,6 +942,25 @@ class Software:
         """Whether the scripts can ever be certain that an entry is this software."""
         return not self.limits.exact or bool(self.exact_codes)
 
+    @property
+    def can_record(self) -> bool:
+        """Whether the install script records what it installed.
+
+        A rival with the same version could write the same entry. This only finds those that
+        winget lists. The programs that an entry names have to show the others.
+        """
+        rivals = [rival for rival in self.package.rivals if rival.id in self.limits.rivals]
+        return (
+            bool(rivals)
+            and are_readable([self.version])
+            and all(are_readable(rival.versions) for rival in rivals)
+            and not any(
+                has_same_numbers(self.version, version)
+                for rival in rivals
+                for version in rival.versions
+            )
+        )
+
     def types(self, user: bool) -> tuple[str, ...]:
         """Where Windows lists the software, by the names of Tanium's Type field."""
         if self.identity:
@@ -893,6 +1012,7 @@ def _describe(software: Software, user: bool) -> str:
         "Below": limits.below,
         "Range": describe_limits(limits),
         "Rivals": limits.rivals,
+        "CanRecord": software.can_record,
         "ProductCodes": software.product_codes,
         "ExactCodes": software.exact_codes if limits.exact else (),
         "UpgradeCodes": tuple(filter(is_guid, installer.upgrade_codes))

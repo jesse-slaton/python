@@ -57,6 +57,9 @@ function Get-ChildItem { [CmdletBinding()] param($LiteralPath)
         if ($Entry.Broken -eq 'deleted') { Write-Error 'no such key' -Category ObjectNotFound; continue }
         $Entry | Add-Member PSChildName $Entry.Key
         $Entry | Add-Member PSPath "$LiteralPath\$($Entry.Key)"
+        $Entry | Add-Member ScriptMethod GetValueNames {
+            $this.PSObject.Properties.Name |
+                Where-Object { $_ -notin 'Key', 'Root', 'PSChildName', 'PSPath', 'UpgradeCode' } }
         $Entry | Add-Member ScriptMethod GetValue { param($Name)
             # As .NET does when somebody deletes the key meanwhile
             if ($this.Broken) { throw [IO.IOException]'Illegal operation on a registry key' }
@@ -66,16 +69,34 @@ function Get-ChildItem { [CmdletBinding()] param($LiteralPath)
 function Test-Path {
     $Path = $args | Where-Object { $_ -like 'HK*' }
     if (-not $Path) { return Microsoft.PowerShell.Management\Test-Path @args }
+    if ($Path -like '*\WingetPackager\*') { return Microsoft.PowerShell.Management\Test-Path (Get-RecordFile $Path) }
     if ($Path -eq $env:MISSING) { return [bool](Get-State | Where-Object { $_.Root -eq $Path }) }
     if ($Path -like '*\Uninstall') { return $true }
     [bool](Get-State | Where-Object { "$($_.Root)\$($_.Key)" -eq $Path -and $_.Broken -notin 'deleted', 'gone' }) }
-function Get-Item { param($LiteralPath)
+# The registry keys of the records are files, with the name in a line of its own
+function Get-RecordFile { param($Path) Join-Path $env:STATE "record-$($Path -replace '[:\\]', '_').json" }
+function New-Item { param($Path, $ItemType, [switch]$Force)
+    if ($Path -notlike 'HK*') { return Microsoft.PowerShell.Management\New-Item @PSBoundParameters }
+    if ($env:NO_RECORD) { throw 'no access' }
+    Set-Content -LiteralPath (Get-RecordFile $Path) '{}' }
+function Set-ItemProperty { param($LiteralPath, $Name, $Value, $Type)
+    if ($Type -ne 'MultiString') { throw "type $Type" }
+    if ($env:NO_WRITE) { throw 'the computer goes down' }
+    $File = Get-RecordFile $LiteralPath
+    $Record = @{}
+    try { $Record = Get-Content -LiteralPath $File -Raw | ConvertFrom-Json -AsHashtable } catch { $null = $_ }
+    $Record[$Name] = $Value
+    $Record | ConvertTo-Json | Set-Content -LiteralPath $File }
+function Get-Item { param($LiteralPath, [switch]$Force, $ErrorAction)
     if ($LiteralPath -eq $env:MISSING -and -not (Test-Path $LiteralPath)) { throw 'Cannot find path' }
     if ($LiteralPath -eq $env:UNREADABLE) { throw 'Requested registry access is not allowed.' }
+    if ($LiteralPath -like '*FORBIDDEN*') { throw 'Illegal characters in path.' }
+    if ($LiteralPath -notlike 'HK*') { return Microsoft.PowerShell.Management\Get-Item @PSBoundParameters }
     $Key = [pscustomobject]@{ Path = $LiteralPath }
     $Key | Add-Member ScriptMethod GetSubKeyNames {
         if ($this.Path -eq $env:UNLISTED) { throw 'The list of keys is not allowed.' } } -PassThru }
 function Start-Sleep { param($Seconds) Add-Call "sleep $Seconds"
+    if ($env:WRITE_LATER) { Set-Content -LiteralPath $env:WRITE_LATER 'the rest'; $env:WRITE_LATER = $null }
     if ($env:AFTER_SLEEP) { Set-NextState } }
 function Start-Process { param($FilePath, $ArgumentList, [switch]$PassThru)
     Add-Call "$FilePath | $ArgumentList"
@@ -202,6 +223,12 @@ class Computer:
         identity = "[Security.Principal.WindowsIdentity]::GetCurrent().IsSystem"
         assert identity in script
         script = script.replace(identity, f"${str(system).lower()}")
+        script = re.sub(
+            r"\$Me = New-Object .*",
+            "$Me = [pscustomobject]@{} | Add-Member ScriptMethod IsInRole"
+            " { $env:ELEVATED -eq '1' } -PassThru",
+            script,
+        )
         path = save_script(script, self.package / "script.ps1")
         assert PWSH is not None
         return subprocess.run(  # noqa: S603  fixed command; every Windows command is a stub
@@ -875,6 +902,11 @@ def test_an_operator_can_say_that_there_are_no_rivals(computer: Computer) -> Non
     assert script.count("    Rivals = @('Vendor.App.Beta')\n") == 1
     changed = script.replace("Rivals = @('Vendor.App.Beta')", "Rivals = @()")
     computer.succeeds("App is removed", changed, [])
+    # Such a script needs no record
+    app = entry(UninstallString=computer.uninstaller)
+    install_it = install(make_uncertain()).replace("Rivals = @('Vendor.App.Beta')", "Rivals = @()")
+    computer.succeeds("Installed", install_it, [app])
+    assert record(computer) == []
     # The publisher still counts
     computer.set(SIMILAR)
     computer.fails("not certain", changed)
@@ -890,6 +922,266 @@ CHANGES: list[dict[str, Any]] = [
     {"SystemComponent": 1},
     {"EstimatedSize": 1, "Resume": 3},
 ]
+
+
+def record(computer: Computer) -> list[dict[str, list[str]]]:
+    """The records on the computer."""
+    files = sorted(computer.root.glob("record-*.json"))
+    return [json.loads(file.read_text(encoding="utf-8")) for file in files]
+
+
+def make_uncertain(**values: Any) -> Software:
+    """App 1.10, which nothing tells from its beta."""
+    return make_software("inno", package=CHANNEL, **values)
+
+
+@needs_powershell
+def test_what_somebody_else_installs_is_not_recorded(computer: Computer) -> None:
+    """The script can stop before it runs an installer, and its record says who did."""
+    package = replace(CHANNEL, known_codes=(CODE.lower(),))
+    software = make_software("inno", package=package, upgrade_behavior="uninstallPrevious")
+    old, newer = (entry(version, Key=CODE, WindowsInstaller=1) for version in ("1.9", "1.11"))
+    script = install(software)
+    look = "    $Installed = @(Get-Installed $Software)\n"
+    last = "    $Before = @("
+    for line, work in ((look, []), (last, [GUID_CALL])):
+        assert script.count(line) == 1
+        changed = script.replace(line, f"        Set-NextState\n{line}")
+        computer.set(old)
+        computer.succeeds("Installed meanwhile: App 1.11", changed, *[[]] * len(work), [newer])
+        assert computer.work == work
+        assert not list(computer.root.glob("record-*"))
+
+
+@needs_powershell
+def test_nothing_is_recorded_when_an_entry_cannot_be_read(computer: Computer) -> None:
+    """It could have been there before, and be the one that seems new."""
+    app = entry(UninstallString=computer.uninstaller)
+    results = [app, entry(DisplayName="?", Key="secret", Broken="denied")]
+    computer.succeeds("nothing is recorded", install(make_uncertain()), results)
+    assert not list(computer.root.glob("record-*"))
+    # Also when that shows only while the script looks for the new entry
+    late = install(make_uncertain())
+    look = "        $Mine = @("
+    assert late.count(look) == 1
+    late = late.replace(look, f"        Set-NextState\n{look}")
+    computer.set()
+    computer.succeeds("nothing is recorded", late, [app], results)
+    assert not list(computer.root.glob("record-*"))
+
+
+@needs_powershell
+@pytest.mark.parametrize(
+    "after",
+    [
+        # Two are new, one is new and another has changed, or it has another publisher
+        [entry(), entry("7", DisplayName="Suite", Key="suite")],
+        [entry(), {**SIMILAR, "DisplayVersion": "1.1"}],
+    ],
+)
+def test_nothing_is_recorded_when_more_has_changed(
+    computer: Computer, after: list[dict[str, Any]]
+) -> None:
+    computer.set(SIMILAR)
+    computer.succeeds("not certain which entry is new", install(make_uncertain()), after)
+    assert record(computer) == []
+
+
+@needs_powershell
+def test_another_entry_is_never_recorded(computer: Computer) -> None:
+    """The software goes again, and something else comes, while the script waits."""
+    suite = [entry("7", DisplayName="Suite", Key="suite")]
+    script = install(make_uncertain())
+    computer.succeeds("not certain which entry", script, [entry()], suite, suite, AFTER_SLEEP="1")
+    # Or something with the same name by somebody else
+    computer.set()
+    other = [entry(Publisher="Other", UninstallString=computer.uninstaller)]
+    computer.succeeds("not certain which entry", script, [entry()], other, other, AFTER_SLEEP="1")
+    assert record(computer) == []
+
+
+@needs_powershell
+def test_another_edition_can_write_the_same_entry(computer: Computer) -> None:
+    """Its programs show it: the uninstaller is always new, and the program is another."""
+    program = computer.add("Program Files/App/app.exe")
+    app = entry(UninstallString=f'"{computer.uninstaller}" /x', DisplayIcon=f"{program},0")
+
+    def install_it() -> list[dict[str, list[str]]]:
+        computer.set()
+        computer.succeeds("Recorded in", install(make_uncertain()), [app])
+        return record(computer)
+
+    before = install_it()
+    assert install_it() == before
+    for file in (computer.uninstaller, program):
+        for change in ("size", "time"):
+            size, time = Path(file).stat().st_size, Path(file).stat().st_mtime_ns
+            Path(file).write_text("x" * (size + (change == "size")))
+            os.utime(file, ns=(time, time + 10**9 * (change == "time")))
+            assert install_it() != before
+            before = record(computer)
+
+
+@needs_powershell
+@pytest.mark.parametrize(
+    ("value", "text", "file", "counts"),
+    [
+        ("UninstallString", '"{0}/un.exe" /x', "un.exe", True),
+        ("QuietUninstallString", "{0}/un.exe /x", "un.exe", True),
+        ("QuietUninstallString", '"%PLACE%/un.exe"', "un.exe", True),
+        ("DisplayIcon", "{0}/app.EXE", "app.EXE", True),
+        ("DisplayIcon", "{0}/app.exe,-3", "app.exe", True),
+        ("DisplayIcon", '"{0}/app.dll",0', "app.dll", True),
+        ("DisplayIcon", "{0}/app.ico", "app.ico", True),
+        # The path ends at the first name of a program
+        ("DisplayIcon", "{0}/app.exe.old/b.ico", "app.exe.old/b.ico", True),
+        ("UninstallString", "{0}/app.txt", "app.txt", False),
+        # Of Windows, in any case
+        ("UninstallString", "{1}/System32/tool.exe", "../Windows/System32/tool.exe", False),
+    ],
+)
+def test_the_programs_that_count(
+    computer: Computer, value: str, text: str, file: str, counts: bool
+) -> None:
+    place = computer.root / "place"
+    computer.add(f"place/{file}")
+    windows = str(computer.root / "Windows")
+    text = text.replace("{0}", str(place)).replace("{1}", windows)
+    app = {**entry(UninstallString=None), value: text}
+    # The variable is in the environment of Windows, and has another case in some entries
+    env = {"PLACE": str(place), "SystemRoot": windows}
+    computer.set()
+    message = "Recorded in" if counts else "names no program of its own"
+    computer.succeeds(message, install(make_uncertain()), [app], **env)
+
+
+@needs_powershell
+def test_the_windows_folder_in_another_case(computer: Computer) -> None:
+    tool = computer.add("Windows/tool.exe")
+    script = install(make_uncertain())
+    app = entry(UninstallString=tool)
+    message = "names no program of its own"
+    computer.succeeds(message, script, [app], SystemRoot=str(computer.root / "WINDOWS"))
+
+
+@needs_powershell
+def test_a_record_holds_in_another_time_zone(computer: Computer) -> None:
+    """A laptop travels, and summer ends."""
+    app = entry(UninstallString=computer.uninstaller)
+    records = []
+    for zone in ("America/Los_Angeles", "Asia/Tokyo"):
+        computer.set()
+        computer.succeeds("Recorded in", install(make_uncertain()), [app], TZ=zone)
+        records.append(record(computer))
+    assert records[0] == records[1]
+
+
+@needs_powershell
+def test_a_program_that_is_written_late_is_waited_for(computer: Computer) -> None:
+    app = entry(UninstallString=computer.uninstaller)
+    script = install(make_uncertain())
+    computer.succeeds("Recorded in", script, [app], WRITE_LATER=computer.uninstaller)
+    assert computer.calls.count("sleep 5") == 2
+
+
+@needs_powershell
+def test_other_programs_are_not_looked_at(computer: Computer) -> None:
+    """They can be on a network, and an odd path can be an error."""
+    odd = entry("3", DisplayName="Other", Key="o", UninstallString="//server/share/FORBIDDEN.exe")
+    computer.set(odd)
+    app = entry(UninstallString=computer.uninstaller)
+    computer.succeeds("Recorded in", install(make_uncertain()), [odd, app])
+    computer.set()
+    computer.succeeds("not certain which entry", install(make_uncertain()), [odd, app])
+
+
+@needs_powershell
+def test_an_entry_without_a_program_is_not_recorded(computer: Computer) -> None:
+    """Nothing would show that another edition has written it."""
+    windows = computer.add("Windows/System32/tool.exe")
+    gone = str(computer.root / "gone.exe")
+    for command in (None, "tool.exe /x", windows, gone):
+        computer.set()
+        script = install(make_uncertain())
+        computer.succeeds("names no program of its own", script, [entry(UninstallString=command)])
+    assert record(computer) == []
+    # The key of an MSI file's entry is of this very file
+    product = entry(Key=CODE, WindowsInstaller=1, UninstallString=f"MsiExec.exe /X{CODE}")
+    computer.set()
+    computer.succeeds("Recorded in", install(make_uncertain()), [product])
+
+
+@needs_powershell
+def test_what_a_record_has(computer: Computer) -> None:
+    app = entry(UninstallString=computer.uninstaller, EstimatedSize=1234)
+    records = []
+    for values in (app, dict(reversed(app.items())), {**app, "EstimatedSize": 1235}):
+        computer.set(SIMILAR)
+        computer.succeeds("Recorded in HKLM:", install(make_uncertain()), [values, SIMILAR])
+        records += record(computer)
+    [name] = [file.name for file in computer.root.glob("record-*")]
+    assert name == "record-HKLM__SOFTWARE_WingetPackager_Installed_Vendor.App.json"
+    [line] = records[0]["Entries"]
+    assert line.endswith(rf" {MACHINE}\App_is1")
+    # The order of the values does not matter, and each of them does
+    assert records[1] == records[0] != records[2]
+
+
+@needs_powershell
+def test_parts_that_windows_hides_do_not_count(computer: Computer) -> None:
+    part = entry("64.1", Key="part", SystemComponent=1)
+    app = entry(UninstallString=computer.uninstaller)
+    computer.succeeds("Recorded in", install(make_uncertain()), [app, part])
+
+
+@needs_powershell
+def test_the_record_waits_for_the_installer(computer: Computer) -> None:
+    """Some installers write the size of the program last."""
+    early, late = entry(), entry(EstimatedSize=5, UninstallString=computer.uninstaller)
+    script = install(make_uncertain())
+    computer.succeeds("Recorded in", script, [early], [late], [late], AFTER_SLEEP="1")
+    changing = [[entry(EstimatedSize=size)] for size in range(20)]
+    computer.set()
+    computer.succeeds("not certain which entry", script, *changing, AFTER_SLEEP="1")
+
+
+@needs_powershell
+def test_only_what_needs_a_record_has_one(computer: Computer) -> None:
+    computer.succeeds("Installed", install(make_software("inno")), [entry()])
+    # The beta had this version too, and could write the same entry
+    same = replace(CHANNEL, rivals=(Rival("Vendor.App.Beta", ("1.8", "1.10.0")),))
+    beta = replace(CHANNEL, rivals=(Rival("Vendor.App.Beta", ("1.8", "1.10-beta.1")),))
+    assert not make_software("inno", package=beta).can_record
+    # And of these it is not known which versions they had
+    for version in ("latest", "1,10", "1 Update 10"):
+        rival = Rival("Vendor.App.Beta", ("1.8", "1.10"))
+        package = replace(CHANNEL, version=version, versions=(version,), rivals=(rival,))
+        assert not make_software("inno", package=package, version=version).can_record
+    for versions in ((), ("latest",), ("1.8", "1,10")):
+        unknown = replace(CHANNEL, rivals=(Rival("Vendor.App.Beta", versions),))
+        assert not make_software("inno", package=unknown).can_record
+    computer.set()
+    computer.succeeds("Installed", install(make_software("inno", package=same)), [entry()])
+    assert record(computer) == []
+    # But the same product under another ID is no rival
+    twin = Rival("Vendor.App.arm64", CHANNEL.versions)
+    assert make_uncertain().can_record
+    assert make_software(package=replace(CHANNEL, rivals=(*CHANNEL.rivals, twin))).can_record
+    # A record that cannot be written changes nothing else
+    computer.set()
+    script = install(make_uncertain())
+    app = entry(UninstallString=computer.uninstaller)
+    computer.succeeds("The entry is not recorded: no access", script, [app], NO_RECORD="1")
+
+
+@needs_powershell
+def test_a_script_with_more_rights_leaves_the_users_part_alone(computer: Computer) -> None:
+    app = entry(root=USER, UninstallString=computer.uninstaller)
+    install_it = install(make_uncertain(), user=True)
+    computer.succeeds("Installed", install_it, [app], ELEVATED="1")
+    assert record(computer) == []
+    computer.set()
+    computer.succeeds("Recorded in HKCU:", install_it, [app])
 
 
 @needs_powershell
@@ -1659,6 +1951,9 @@ def test_the_list_of_programs_does_not_stop_an_msix_app(computer: Computer) -> N
     computer.set(provisioned("1.9.0.0"))
     new = [provisioned("1.10.0.0")]
     computer.succeeds("Installed: Vendor.App", install(app), [], new, UNREADABLE=MACHINE)
+    # Neither does it hide why the installation failed
+    computer.set()
+    computer.fails("App 1.10 is not installed", install(APP), [], UNREADABLE=MACHINE)
 
 
 @needs_powershell

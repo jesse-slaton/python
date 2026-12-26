@@ -51,6 +51,7 @@ UNCERTAIN = {
 SCRIPT = r"""
 $Entries = Get-Content -Raw -LiteralPath $env:ENTRIES | ConvertFrom-Json
 foreach ($Entry in $Entries) {
+    $Entry | Add-Member ScriptMethod GetValueNames { 'DisplayName' }
     $Entry | Add-Member ScriptMethod GetValue { param($Name) $this.$Name }
 }
 function Get-ChildItem { param($LiteralPath, $ErrorAction)
