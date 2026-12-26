@@ -443,7 +443,10 @@ function Get-EntryText {
 function Test-Gone {
     param($Software, $Entry)
 
-    if ($Software.Identity) { return $Entry.Path -notin @(Get-Installed $Software).Path }
+    if ($Software.Identity) {
+        # Without a bundle, the app for all users and that of one user have the same full name
+        return @(Get-Installed $Software | Where-Object { $_.Path -eq $Entry.Path -and $_.Kind -eq $Entry.Kind }).Count -eq 0
+    }
     if (-not (Test-Path -LiteralPath $Entry.Path)) { return $true }
     return @(Get-Entry $Software.Types | Where-Object { $_.Path -eq $Entry.Path -and -not $_.Name }).Count -gt 0
 }

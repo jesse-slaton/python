@@ -1450,6 +1450,18 @@ def test_msix_for_all_users(computer: Computer) -> None:
 
 
 @needs_powershell
+def test_both_kinds_of_an_msix_app_can_have_one_name(computer: Computer) -> None:
+    everybody, user = provisioned("1.9.0.0"), for_a_user("1.9.0.0")
+    everybody["PackageName"] = user["PackageFullName"]
+    computer.set(everybody, user)
+    computer.succeeds("App is removed", remove(APP), [user], [])
+    assert [call.split()[0] for call in computer.calls] == ["deprovision", "remove"]
+    # One that stays is not hidden by the other
+    computer.set(everybody, user)
+    computer.fails("Vendor.App is still installed", remove(APP), [user], [user])
+
+
+@needs_powershell
 def test_an_msix_app_that_only_some_users_have(computer: Computer) -> None:
     """It is updated for all users, and removed from those who have it."""
     user = for_a_user("5.0.0.0")
