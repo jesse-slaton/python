@@ -1119,6 +1119,9 @@ def test_another_edition_can_write_the_same_entry(computer: Computer) -> None:
         ("UninstallString", "{0}/app.txt", "app.txt", False),
         # Of Windows, in any case
         ("UninstallString", "{1}/System32/tool.exe", "../Windows/System32/tool.exe", False),
+        ("UninstallString", "{1}/tool.exe /x", "../Windows/tool.exe", False),
+        # Users can write there
+        ("UninstallString", "{1}/Temp/tool.exe", "../Windows/Temp/tool.exe", True),
         ("UninstallString", "{1}Tools/tool.exe", "../WindowsTools/tool.exe", True),
         # Only the quotes, or the files that are there, show where it ends
         ("UninstallString", '"{0}/a.exe b/un.exe" /x', "a.exe b/un.exe", True),
@@ -1187,7 +1190,7 @@ def test_other_programs_are_not_looked_at(computer: Computer) -> None:
     computer.set()
     for file in computer.root.glob("record-*"):
         file.unlink()
-    first = "    $Windows = $env:SystemRoot"
+    first = "    # In a command only what Split-Command takes"
     script = install(make_uncertain())
     assert script.count(first) == 1
     script = script.replace(first, f"    throw 'looked at'\n{first}")

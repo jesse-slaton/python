@@ -167,12 +167,20 @@ function Set-Record {
     Set-ItemProperty -LiteralPath $Path -Name 'Entries' -Value $Entries -Type MultiString
 }
 
+# Whether a program is one of Windows, such as msiexec.exe. Only administrators can write right
+# into these folders. Others below them, such as Temp, are open to users.
+function Test-WindowsProgram {
+    param([string]$Path)
+
+    $Folders = $env:SystemRoot, (Join-Path $env:SystemRoot 'System32'), (Join-Path $env:SystemRoot 'SysWOW64')
+    return [IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($Path)) -in $Folders.TrimEnd('\/')
+}
+
 # The programs and icons that an entry names, when they are on this computer. Without quotes a
 # path can end at several places, and the first one that is a file counts.
 function Get-ProgramFile {
     param($Entry)
 
-    $Windows = $env:SystemRoot.TrimEnd('\/') + [IO.Path]::DirectorySeparatorChar
     # In a command only what Split-Command takes for the program, so that both find the same file
     foreach ($Name in 'Command', 'QuietCommand', 'Icon') {
         $End = $(if ($Name -eq 'Icon') { '\.(?:exe|dll|ico)(?=[\s,]|$)' } else { '\.exe(?=\s|$)' })
@@ -183,18 +191,19 @@ function Get-ProgramFile {
                     ForEach-Object { $Text.Substring(0, $_.Index + $_.Length) })
         }
         foreach ($Path in $Paths) {
-            # A look at a network path would sign in there. One of Windows, such as msiexec.exe,
-            # says nothing about the software
-            if ($Path -match '^[\\/]{2}') { continue }
+            # A look at a network path would sign in there
+            if ($Path -match '^[\\/]{2}') { break }
             try {
-                if (-not [IO.Path]::IsPathRooted($Path) -or ([IO.DriveInfo]$Path).DriveType -eq 'Network') { continue }
+                if (-not [IO.Path]::IsPathRooted($Path) -or ([IO.DriveInfo]$Path).DriveType -eq 'Network') { break }
                 # Without parts such as ..
-                $Path = [IO.Path]::GetFullPath($Path)
-                if ($Path.StartsWith($Windows, 'OrdinalIgnoreCase')) { continue }
-                $File = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+                $File = Get-Item -LiteralPath ([IO.Path]::GetFullPath($Path)) -Force -ErrorAction SilentlyContinue
             }
             catch { continue }
-            if ($File -and -not $File.PSIsContainer) { $File; break }
+            if ($File -and -not $File.PSIsContainer) {
+                # One of Windows says nothing about the software
+                if (-not (Test-WindowsProgram $File.FullName)) { $File }
+                break
+            }
         }
     }
 }
@@ -642,10 +651,9 @@ function Remove-Installed {
                 throw "This has changed while the script ran, so it is not removed: $(Format-Entry $Entry)"
             }
             # A record covers only the programs that it has marks of. Those of Windows are safe
-            $Windows = "$($env:SystemRoot.TrimEnd('\/'))$([IO.Path]::DirectorySeparatorChar)"
             $Mark = Get-UninstallerMark ([pscustomobject]@{ Command = "`"$($Command.Path)`""; QuietCommand = '' })
             $IsCovered = $Command.Path -notmatch '[\\/]' -or ($Mark -and $Mark -in @(Get-ProgramMark $Entry)) -or
-                [IO.Path]::GetFullPath($Command.Path).StartsWith($Windows, 'OrdinalIgnoreCase')
+                (Test-WindowsProgram $Command.Path)
             if (-not $IsCovered -and $Software.Rivals -and $Entry.Id -notin $Software.ExactCodes) {
                 throw "It is not certain that this is the uninstaller of $($Entry.Name), key $($Entry.Id): $($Command.Path)"
             }
