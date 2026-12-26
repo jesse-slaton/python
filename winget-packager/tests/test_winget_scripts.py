@@ -1388,10 +1388,10 @@ def test_a_record_is_not_enough_for_an_uninstaller_on_a_network(computer: Comput
     script, env = remove(make_uncertain()), {"SystemRoot": str(windows)}
     computer.set()
     computer.succeeds("Recorded in", install(make_uncertain()), [odd], **env)
-    before = Path(un).read_bytes()
+    content = Path(un).read_bytes()
     Path(un).write_text("changed", encoding="utf-8")
     computer.fails(TELL, script, **env)
-    Path(un).write_bytes(before)
+    Path(un).write_bytes(content)
     # And the record can have another program than the one that would run
     computer.add("place/a.dll")
     computer.set()
