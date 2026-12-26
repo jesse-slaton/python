@@ -1,20 +1,28 @@
-"""Builds the package: its installer, and what Tanium Deploy must know about it."""
+"""Builds the package: the files, the metadata and the README."""
 
 import hashlib
 import math
 import re
+import shutil
 from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
+from uuid import uuid4
 
-from tanium_common.metadata import TaniumDeployMetadata
-from tanium_common.powershell import script_command
+from tanium_common.metadata import TaniumDeployMetadata, save_metadata
+from tanium_common.powershell import save_script, script_command
 
 from .installer_files import MsixPackage, file_extension, inspect
 from .manifest import MSI_TYPES, VERSION, Installer, Package
 from .matching import has_unusual_remark, is_known, names_series
 from .msi import MsiProduct
-from .script_generator import Software, describe_limits
+from .script_generator import (
+    Software,
+    describe_limits,
+    generate_install_script,
+    generate_remove_script,
+)
 from .versions import Rival
 
 _WINDOWS = r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion"
@@ -24,6 +32,7 @@ _ALL_USERS_APPS = (
 # Seconds. Manifests say nothing about time or memory, so these are starting points.
 _TIMEOUT = 60 * 60
 _MEMORY_MB = 512
+_METADATA_FILE = "tanium-deploy-metadata.json"
 # Which computers can always run an installer, in Tanium's names
 _COMPUTERS = {
     "x86": ("x86", "x64", "ARM64"),
@@ -62,6 +71,78 @@ class Item:
     software: Software
     msix: MsixPackage | None = None
     warnings: tuple[str, ...] = ()
+
+
+_EXACT = """\
+When something else has the name, the scripts stop and list what they found. The install
+script stops too, because its installer could replace that. You can then:
+
+- Remove that software with its own uninstaller, and install this package afterwards.
+- Or, when you know that none of your computers has these other packages, change the line
+  `Rivals = ...` to `Rivals = @()` in every script of this package. Then the name, the
+  publisher and the version are enough. **Undo this before one of the other packages is
+  installed anywhere**, also in the copy that Tanium has: a new build here does not change
+  that one. The scripts would take the other software for this one, and could remove it."""
+
+
+def _is_package(folder: Path) -> bool:
+    """Tell whether a folder has what every package has, and not only a copy of one file."""
+    names = [path.name for path in folder.iterdir() if path.is_file()]
+    scripts = [name for name in names if name.startswith("Remove-") and name.endswith(".ps1")]
+    return bool(scripts) and {_METADATA_FILE, "README.md"} <= set(names)
+
+
+def _list_files(folder: Path) -> dict[Path, tuple[int, int]]:
+    """Return everything in a folder with its size and time, to see whether it has changed."""
+    return {
+        path.relative_to(folder): (path.lstat().st_size, path.lstat().st_mtime_ns)
+        for path in folder.rglob("*")
+    }
+
+
+@contextmanager
+def replacing(folder: Path) -> Iterator[Path]:
+    """Give a new folder to build in, which takes the place of another one at the end.
+
+    So no file of an earlier build stays, nor one that somebody has added to it, and a build
+    that fails changes nothing.
+
+    Raises:
+        ValueError: If there is something else in the folder's place, if it changes during
+            the build, or if the older package cannot be put back
+    """
+    if folder.is_symlink() or folder.is_junction() or (folder.exists() and not folder.is_dir()):
+        raise ValueError(f"This is a link or a file, so it is not replaced: {folder}")
+    before = _list_files(folder) if folder.exists() else {}
+    if before and not _is_package(folder):
+        raise ValueError(f"This is not a package, so it is not replaced: {folder}")
+    folder.parent.mkdir(parents=True, exist_ok=True)
+    new, old = (folder.with_name(f".{folder.name}.{uuid4().hex}") for _ in range(2))
+    new.mkdir()
+    try:
+        yield new
+        if folder.exists():
+            folder.rename(old)
+            # Only now can nobody put something into it by its name
+            if _list_files(old) != before:
+                raise ValueError(
+                    f"This has changed during the build, so it is not replaced: {folder}"
+                )
+        new.rename(folder)
+    except BaseException as error:
+        if old.exists():
+            try:
+                if folder.exists():
+                    raise FileExistsError(f"{folder} is there again")
+                old.rename(folder)
+            except OSError as problem:
+                raise ValueError(
+                    f"{error}. What was in {folder} is now in {old}: {problem}"
+                ) from error
+        raise
+    finally:
+        shutil.rmtree(new, ignore_errors=True)
+    shutil.rmtree(old, ignore_errors=True)
 
 
 # Windows takes these for devices, also with an extension
@@ -299,3 +380,168 @@ def generate_metadata(
         update_detection=rules.update_detection if can_update else None,
         install_verification=rules.verification,
     )
+
+
+def _markdown(text: str) -> str:
+    """Escape text from a manifest that would format the README or add a link to it.
+
+    An address is shown as code, because a viewer can make a link of it without any markup.
+    A bare domain stays text, because names such as Node.js look the same.
+    """
+    parts = re.split(r"(\S*(?:://|www\.|@)\S*)", text, flags=re.IGNORECASE)
+    return "".join(
+        _code(part) if index % 2 else re.sub(r"[\\`*_\[\]<>&|~#!]", r"\\\g<0>", part)
+        for index, part in enumerate(parts)
+    )
+
+
+def _code(text: str) -> str:
+    """Show text from a manifest as code, also when it has backticks itself."""
+    longest = max(map(len, re.findall("`+", text)), default=0)
+    fence, space = "`" * (longest + 1), " " * bool(longest)
+    return f"{fence}{space}{text}{space}{fence}"
+
+
+def _removed_versions(software: Software, user: bool) -> str:
+    """Say what the remove script removes: a file of Windows Installer is for one architecture."""
+    if software.installer.type not in MSI_TYPES or len(software.types(user)) > 1 or user:
+        return "every version"
+    return """every version of this architecture. When only one for another
+architecture is there, it fails and names that"""
+
+
+def generate_readme(item: Item, metadata: TaniumDeployMetadata, target: Target) -> str:
+    """Generate the README of the package."""
+    package, software, installer = item.package, item.software, item.software.installer
+    pattern = generate_rules(item, target).name_pattern
+
+    def rule(text: str | None) -> str:
+        # The pattern is long, so the README has it only once
+        return _code((text or "").replace(pattern, "NAME"))
+
+    scope = "the active user" if target.user else "all users of the computer"
+    kind = installer.type + (" in a ZIP file" if installer.is_zip else "")
+    account = "They run as SYSTEM."
+    notes = ""
+    if target.user:
+        account = "They must\nrun as the **active user**: choose that for each of them."
+        notes += """
+This package installs into the profile of one user. The scripts refuse to run as SYSTEM.
+Tanium can install, update, remove and detect it only for a user who is signed in, and
+every user of a shared computer needs it separately. The rules look at the software of every
+user who is signed in, and the scripts only at that of the active one.
+"""
+    elif software.identity:
+        notes += """
+Windows adds this app for all users. Each user gets it at the next sign-in, and those who
+are signed in now do not have it yet. When only some users have the app, the rules count it
+as installed, but the scripts do not. So Tanium can leave out the installation on such a
+computer, and it offers the update only when a user has an older version. To have the app for
+all users there, run the install script as an administrator. The removal takes it from everybody.
+"""
+    notes += "".join(f"\n**Check this:** {_markdown(text)}.\n" for text in item.warnings)
+    if installer.upgrade_behavior == "uninstallPrevious":
+        notes += """
+An update first removes the older version, because the new installer needs that. **When it fails
+after that, the software is missing.** Then run the install operation: the update operation
+needs an installed version.
+"""
+    publishers = " or ".join(
+        dict.fromkeys(filter(None, (installer.display_publisher, package.publisher)))
+    )
+    certain = f"""Tanium's rules can compare only the name and the version. The scripts want more, because the
+wrong software must never be removed: also the publisher {_markdown(publishers)}, or a
+product code (a GUID) or the upgrade code of the installer. They leave other software with
+this name alone, say so in the log, and the remove script fails when there is nothing else.
+The install script stops when that has this publisher and it is still not certain what it is.
+Then the rules say that the software is installed, and it is not."""
+    if belongs := describe_limits(software.limits):
+        certain += f"""
+
+Only software{belongs} belongs to this package. Other versions with this name are another
+product, and the scripts and rules leave them alone."""
+    if software.limits.exact:
+        rivals = ", ".join(map(_code, software.limits.rivals))
+        what = "only versions whose product code winget lists for this package alone"
+        if not software.exact_codes:
+            what = "nothing, because winget lists no product code that only this package has"
+        certain += f"""
+
+**The scripts can refuse to work.** winget also has {rivals}.
+Neither the name nor the version in Windows' list tells their software from this one. So the
+scripts update and remove {what}.
+{_EXACT}"""
+    if installer.type == "burn":
+        certain += """
+
+Windows also lists hidden parts of this installer, some with the same name and a higher
+version. The scripts ignore them. If Tanium does not, its rules can say that this version is
+installed although an older one is."""
+    if software.identity:
+        certain = "The scripts look for the MSIX package " + _code(software.identity) + "."
+    update = f"- **Update**: `{metadata.update_command}`\n"
+    detection = f"- **Update detection**: {rule(metadata.update_detection)}\n"
+    if not metadata.update_command:
+        update = "- **Update**: none, because this installer cannot replace an older version\n"
+        detection = ""
+    return f"""# {_markdown(package.name)} {_markdown(package.version)}
+
+- **winget package**: `{package.id}` by {_markdown(package.publisher)}
+- **Homepage**: {_markdown(package.homepage)}
+- **License**: {_markdown(package.license)}. Nobody was asked to accept it, so read it before
+  you deploy the package
+- **Installer**: {kind}, {installer.architecture}, for {scope}
+- **SHA-256**: `{installer.sha256}`
+
+## Set Up in Tanium
+
+Add every file in this folder to the software package, then set these operations. {account}
+Each may take up to {_TIMEOUT // 60} minutes, and only exit code 0 is a success: a needed
+restart is a warning in the log.
+
+- **Install**: `{metadata.install_command}`
+{update}- **Remove**: `{metadata.remove_command}`
+{notes}
+`tanium-deploy-metadata.json` has the architecture, disk space, memory and rules. winget
+does not say how much memory the software needs, so {_MEMORY_MB} MB is only a start. In the
+rules below, NAME stands for {_code(pattern)}.
+
+- **Installation requirements**: {rule(metadata.install_requirements)}
+{detection}- **Install verification**: {rule(metadata.install_verification)}
+
+**Test on one computer first.** The rules and scripts look for that name in Windows' list
+of installed software. Manifests can be wrong about the name and the version. Compare them
+with the line `Installed:` in the log, and change the rules when they differ.
+
+{certain}
+
+## What Happens on the Computer
+
+1. The install script stops when this version or a newer one is installed.
+2. It compares the installer with the SHA-256 above, and runs it without questions.
+3. It succeeds only when Windows lists the new version within five minutes.
+
+The remove script removes {_removed_versions(software, target.user)}. The logs are in
+{"the user's" if target.user else "the folder that `SUPPORT_LOGS_PATH` names, else in the machine's"} `TEMP` folder.
+"""
+
+
+def write_package(
+    folder: Path, item: Item, target: Target, icon: str | None = None
+) -> TaniumDeployMetadata:
+    """Write the scripts, the metadata and the README next to the downloaded files."""
+    software, name = item.software, safe_name(item.package.id)
+    size = sum(path.stat().st_size for path in folder.iterdir())
+    metadata = generate_metadata(item, target, size, icon)
+    scripts = {"Install": generate_install_script(f"Install-{name}", software, target.user)}
+    if metadata.update_command:
+        scripts["Update"] = generate_install_script(
+            f"Update-{name}", software, target.user, update=True
+        )
+    scripts["Remove"] = generate_remove_script(f"Remove-{name}", software, target.user)
+    for action, script in scripts.items():
+        save_script(script, folder / f"{action}-{name}.ps1")
+    save_metadata(metadata, folder / _METADATA_FILE)
+    readme = generate_readme(item, metadata, target)
+    (folder / "README.md").write_text(readme, encoding="utf-8")
+    return metadata

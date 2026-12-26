@@ -1,5 +1,6 @@
-"""Tests for the installer, the rules and the metadata of a package."""
+"""Tests for the rules, the metadata and the files of a package."""
 
+import json
 import re
 from dataclasses import replace
 from pathlib import Path
@@ -17,7 +18,9 @@ from winget_packager.package_builder import (
     Target,
     fetch_item,
     generate_metadata,
+    replacing,
     safe_name,
+    write_package,
 )
 from winget_packager.versions import Rival
 
@@ -61,6 +64,15 @@ def make_item(
         path.write_bytes(bytes(1024**2))
 
     return fetch_item(package or make_package(), installer, target, folder, download)
+
+
+def read(folder: Path) -> dict[str, str]:
+    """Return every text file of a package."""
+    return {
+        path.name: path.read_text(encoding="utf-8-sig")
+        for path in folder.iterdir()
+        if path.suffix in (".ps1", ".json", ".md")
+    }
 
 
 def test_the_file_is_named_after_the_package(tmp_path: Path) -> None:
@@ -207,6 +219,8 @@ def test_warnings(tmp_path: Path, values: dict[str, Any], warning: str) -> None:
     item = make_item(tmp_path, target, "inno", package, **values)
     assert len(item.warnings) == bool(warning)
     assert warning in "".join(item.warnings)
+    write_package(tmp_path, item, target)
+    assert ("**Check this:**" in read(tmp_path)["README.md"]) is bool(warning)
 
 
 def test_a_target_that_is_too_old_is_refused(tmp_path: Path) -> None:
@@ -298,6 +312,25 @@ def test_the_rules_have_the_limits_of_the_versions(tmp_path: Path) -> None:
     )
 
 
+def test_the_readme_says_what_belongs_to_the_package(tmp_path: Path) -> None:
+    package = replace(make_package(), versions=("1.10",), rivals=(OLDER, NEWER))
+    write_package(tmp_path, make_item(tmp_path, package=package), MACHINE)
+    readme = read(tmp_path)["README.md"]
+    assert "Only software from version 1 to before 3 belongs to this package." in readme
+    assert "can refuse" not in readme
+    package = replace(package, rivals=(BETA,))
+    write_package(tmp_path, make_item(tmp_path, package=package), MACHINE)
+    files = read(tmp_path)
+    assert "belongs to this package. Other versions" not in files["README.md"]
+    assert "winget also has `V.App.Beta`.\nNeither the name" in files["README.md"]
+    assert "`Rivals = @()` in every script of this package" in files["README.md"]
+    assert "**Undo this before one of the other packages is\n  installed" in files["README.md"]
+    assert "update and remove nothing, because winget lists no product code" in files["README.md"]
+    write_package(tmp_path, make_item(tmp_path, package=package, product_codes=(CODE,)), MACHINE)
+    assert "update and remove only versions whose product code" in read(tmp_path)["README.md"]
+    assert "    Rivals = @('V.App.Beta')\n" in files["Remove-V.App.ps1"]
+
+
 def test_a_name_with_the_series_needs_no_version_to_be_missing(tmp_path: Path) -> None:
     """Hidden parts of .NET have the name of the runtime and versions such as 64.136."""
     package = replace(make_package(version="8.0.34"), id="V.App.8")
@@ -306,6 +339,8 @@ def test_a_name_with_the_series_needs_no_version_to_be_missing(tmp_path: Path) -
     assert "Version" not in str(metadata.install_requirements)
     assert 'Version is less than "9"' in str(metadata.install_verification)
     assert 'Version is greater than or equal to "8"' in str(metadata.update_detection)
+    write_package(tmp_path, item, MACHINE)
+    assert "Windows also lists hidden parts of this installer" in read(tmp_path)["README.md"]
 
 
 @pytest.mark.parametrize("version", ['1.0" OR "', "\u0661"])
@@ -317,12 +352,6 @@ def test_a_version_cannot_change_a_rule(tmp_path: Path, version: str) -> None:
 def test_a_series_that_nothing_shows_is_refused(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match=r"V\.App\.7 is for the series 7, but Windows lists it"):
         make_item(tmp_path, package=replace(make_package(), id="V.App.7"))
-
-
-def test_an_installer_that_cannot_update(tmp_path: Path) -> None:
-    metadata = generate_metadata(make_item(tmp_path, upgrade_behavior="deny"), MACHINE, 1).to_dict()
-    assert "updateOperation" not in metadata
-    assert metadata["updateDetection"] is None
 
 
 def test_windows_requirements(tmp_path: Path) -> None:
@@ -365,6 +394,235 @@ def test_rules_for_an_msix_package(tmp_path: Path, details: mock.Mock) -> None:
     )
     metadata = generate_metadata(make_item(tmp_path, USER, "msix"), USER, 1)
     assert "Registry Path" not in str(metadata.install_verification)
+
+
+def test_the_package_is_complete(tmp_path: Path) -> None:
+    write_package(tmp_path, make_item(tmp_path), MACHINE)
+    files = read(tmp_path)
+    assert set(files) == {
+        "Install-V.App.ps1",
+        "Update-V.App.ps1",
+        "Remove-V.App.ps1",
+        "tanium-deploy-metadata.json",
+        "README.md",
+    }
+    only_update = 'throw "$($Main.Name)$($Main.Range) is not installed. '
+    assert only_update not in files["Install-V.App.ps1"]
+    assert only_update in files["Update-V.App.ps1"]
+    for name in ("Install", "Update", "Remove"):
+        assert f'"{name}-V.App.log"' in files[f"{name}-V.App.ps1"]
+        assert "$UserScope = $false" in files[f"{name}-V.App.ps1"]
+    assert json.loads(files["tanium-deploy-metadata.json"])["diskSpaceMB"] == 3
+    readme = files["README.md"]
+    assert "They run as SYSTEM." in readme
+    assert f"- **SHA-256**: `{'ab' * 32}`" in readme
+    assert readme.count(NAME) == 1
+    assert 'regex "NAME" where Type' in readme
+    assert "removes every version of this architecture. When only one for another" in readme
+    write_package(tmp_path, make_item(tmp_path, kind="inno"), MACHINE)
+    assert "removes every version. The logs" in read(tmp_path)["README.md"]
+
+
+def test_a_package_for_one_user(tmp_path: Path) -> None:
+    write_package(tmp_path, make_item(tmp_path, USER, "inno", scope="user"), USER)
+    files = read(tmp_path)
+    assert "$UserScope = $true" in files["Remove-V.App.ps1"]
+    assert "run as the **active user**" in files["README.md"]
+    assert "refuse to run as SYSTEM" in files["README.md"]
+    assert "The logs are in\nthe user's `TEMP` folder" in files["README.md"]
+
+
+def test_an_installer_that_cannot_update(tmp_path: Path) -> None:
+    write_package(tmp_path, make_item(tmp_path, upgrade_behavior="deny"), MACHINE)
+    files = read(tmp_path)
+    assert "Update-V.App.ps1" not in files
+    metadata = json.loads(files["tanium-deploy-metadata.json"])
+    assert "updateOperation" not in metadata
+    assert metadata["updateDetection"] is None
+    assert "**Update**: none" in files["README.md"]
+    assert "Update detection" not in files["README.md"]
+
+
+def test_the_readme_says_when_an_update_removes_the_older_version(tmp_path: Path) -> None:
+    for behavior, is_said in (("install", False), ("uninstallPrevious", True)):
+        write_package(tmp_path, make_item(tmp_path, upgrade_behavior=behavior), MACHINE)
+        assert ("Then run the install operation" in read(tmp_path)["README.md"]) is is_said
+
+
+def test_the_readme_says_what_the_rules_cannot_do(tmp_path: Path, details: mock.Mock) -> None:
+    write_package(tmp_path, make_item(tmp_path, display_publisher="Other"), MACHINE)
+    readme = read(tmp_path)["README.md"]
+    assert "also the publisher Other or Vendor, or a\nproduct code (a GUID)" in readme
+    details.return_value = MSIX
+    write_package(tmp_path, make_item(tmp_path, kind="msix", scope=""), MACHINE)
+    readme = read(tmp_path)["README.md"]
+    assert "The scripts look for the MSIX package `V.App_id`." in readme
+    assert "Each user gets it at the next sign-in" in readme
+
+
+def test_the_name_in_an_msi_file_cannot_format_the_readme(
+    tmp_path: Path, details: mock.Mock
+) -> None:
+    details.return_value = MsiProduct("App` **x**", "1.10", "Vendor", CODE, "")
+    write_package(tmp_path, make_item(tmp_path), MACHINE)
+    name = "other software named 'App` **x**' (winget has another name for this one)"
+    assert f"winget also has `` {name} ``." in read(tmp_path)["README.md"]
+
+
+def test_text_cannot_format_the_readme(tmp_path: Path) -> None:
+    package = make_package("<img> [a](b) `c` ``d", "1.0_1 #2~")
+    write_package(tmp_path, make_item(tmp_path, package=package, kind="inno"), MACHINE)
+    readme = read(tmp_path)["README.md"]
+    assert r"# \<img\> \[a\](b) \`c\` \`\`d 1.0\_1 \#2\~" in readme
+    # As code, between more backticks than there are in the text
+    assert "stands for ``` ^<img> +\\[a\\]" in readme
+
+
+@pytest.mark.parametrize(
+    "address", ["https://example.com/a_b", "HTTP://x", "www.example.com", "me@example.com"]
+)
+def test_an_address_is_no_link_in_the_readme(tmp_path: Path, address: str) -> None:
+    package = replace(make_package(f"App {address} *x*"), homepage=address)
+    write_package(tmp_path, make_item(tmp_path, package=package, kind="inno"), MACHINE)
+    readme = read(tmp_path)["README.md"]
+    assert rf"# App `{address}` \*x\* 1.10" in readme
+    assert f"- **Homepage**: `{address}`\n" in readme
+
+
+def make_old(folder: Path) -> None:
+    """Fill a folder with what every package has."""
+    for name in ("tanium-deploy-metadata.json", "README.md", "Remove-V.App.ps1"):
+        (folder / name).write_text("good")
+
+
+def test_a_new_package_takes_the_place_of_the_old_one(tmp_path: Path) -> None:
+    folder = tmp_path / "packages" / "app"
+    for version in ("1", "2"):
+        with replacing(folder) as new:
+            assert new.parent == folder.parent
+            write_package(new, make_item(new), MACHINE)
+            (new / version).touch()
+    assert not (folder / "1").exists()
+    assert (folder / "2").exists()
+    assert list(folder.parent.iterdir()) == [folder]
+
+
+@pytest.mark.parametrize("error", [ValueError("no file"), KeyboardInterrupt()])
+def test_a_failed_build_changes_nothing(tmp_path: Path, error: BaseException) -> None:
+    folder = tmp_path / "app"
+    with pytest.raises(type(error)), replacing(folder):
+        raise error
+    assert list(tmp_path.iterdir()) == []
+    with replacing(folder) as new:
+        make_old(new)
+    with pytest.raises(type(error)), replacing(folder) as new:
+        (new / "tanium-deploy-metadata.json").touch()
+        raise error
+    assert list(tmp_path.iterdir()) == [folder]
+    assert (folder / "tanium-deploy-metadata.json").read_text() == "good"
+
+
+def test_an_interrupted_swap_gives_the_old_package_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = tmp_path / "app"
+    with replacing(folder) as new:
+        make_old(new)
+    rename = Path.rename
+
+    def fail_once(path: Path, target: Path) -> Path:
+        if target == folder:
+            monkeypatch.setattr(Path, "rename", rename)
+            raise OSError("in use")
+        return rename(path, target)
+
+    monkeypatch.setattr(Path, "rename", fail_once)
+    with pytest.raises(OSError, match="in use"), replacing(folder):
+        pass
+    assert list(tmp_path.iterdir()) == [folder]
+    assert (folder / "tanium-deploy-metadata.json").read_text() == "good"
+
+
+def test_only_a_package_is_replaced(tmp_path: Path) -> None:
+    folder = tmp_path / "app"
+    folder.mkdir()
+    (folder / "notes.txt").touch()
+    with pytest.raises(ValueError, match="not a package, so it is not replaced"), replacing(folder):
+        pass
+    # A copy of one file does not make it one
+    (folder / "tanium-deploy-metadata.json").touch()
+    with pytest.raises(ValueError, match="not a package, so it is not replaced"), replacing(folder):
+        pass
+    assert len(list(folder.iterdir())) == 2
+    for path in folder.iterdir():
+        path.unlink()
+    with replacing(folder) as new:
+        (new / "a").touch()
+    assert (folder / "a").exists()
+
+
+@pytest.mark.parametrize("before", ["nothing", "an empty folder", "a package"])
+def test_a_folder_that_changes_during_the_build_is_kept(tmp_path: Path, before: str) -> None:
+    folder = tmp_path / "app"
+    if before != "nothing":
+        folder.mkdir()
+    if before == "a package":
+        make_old(folder)
+    with pytest.raises(ValueError, match="has changed during the build"), replacing(folder) as new:
+        (new / "a").touch()
+        folder.mkdir(exist_ok=True)
+        (folder / "notes.txt").write_text("mine")
+    assert list(tmp_path.iterdir()) == [folder]
+    assert (folder / "notes.txt").read_text() == "mine"
+    assert not (folder / "a").exists()
+
+
+def test_the_old_package_is_never_lost(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Somebody else puts another folder in its place between the two steps."""
+    folder = tmp_path / "app"
+    folder.mkdir()
+    make_old(folder)
+    rename = Path.rename
+
+    def interfere(path: Path, target: Path) -> Path:
+        if target == folder:
+            folder.mkdir()
+            (folder / "theirs").touch()
+        return rename(path, target)
+
+    monkeypatch.setattr(Path, "rename", interfere)
+    is_moved = pytest.raises(ValueError, match=r"What was in .*app is now in ")
+    with is_moved as caught, replacing(folder):
+        pass
+    (old,) = (path for path in tmp_path.iterdir() if path != folder)
+    assert str(old) in str(caught.value)
+    assert (old / "README.md").read_text() == "good"
+    assert [path.name for path in folder.iterdir()] == ["theirs"]
+
+
+def test_a_link_or_a_file_is_not_replaced(tmp_path: Path) -> None:
+    package, link, broken, file = (tmp_path / name for name in ("app", "link", "broken", "file"))
+    with replacing(package) as new:
+        make_old(new)
+    link.symlink_to(package)
+    broken.symlink_to(tmp_path / "nowhere")
+    file.touch()
+    for path in (link, broken, file):
+        with pytest.raises(ValueError, match=f"link or a file.*{path.name}$"), replacing(path):
+            pass
+    assert sorted(tmp_path.iterdir()) == sorted([package, link, broken, file])
+    assert link.is_symlink()
+    assert (package / "tanium-deploy-metadata.json").read_text() == "good"
+
+
+def test_a_junction_is_not_replaced(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Windows has another kind of link to a folder, which only Python on Windows can see."""
+    folder = tmp_path / "app"
+    with replacing(folder) as new:
+        make_old(new)
+    monkeypatch.setattr(Path, "is_junction", lambda path: path == folder)
+    with pytest.raises(ValueError, match="link or a file"), replacing(folder):
+        pass
 
 
 def test_an_unknown_name_leaves_only_the_code_of_the_file(
