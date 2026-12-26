@@ -105,12 +105,14 @@ function Get-AppxPackage { param($Name, [switch]$AllUsers)
     Get-State | Where-Object { $_.Root -eq 'user' -and $_.Name -eq $Name } }
 function Get-AppxProvisionedPackage { param([switch]$Online)
     Get-State | Where-Object { $_.Root -eq 'all' } }
-function Add-AppxPackage { param($Path) Add-Call "add $(Split-Path -Leaf $Path)"; Set-NextState }
+function Add-AppxPackage { param($Path, $DependencyPath)
+    Add-Call "add $(Split-Path -Leaf $Path) $DependencyPath"; Set-NextState }
 function Remove-AppxPackage { param($Package, [switch]$AllUsers)
     Add-Call "remove $Package AllUsers=$AllUsers"; Set-NextState }
 function Add-AppxProvisionedPackage {
-    param([switch]$Online, $PackagePath, [switch]$SkipLicense)
-    Add-Call "provision $(Split-Path -Leaf $PackagePath) SkipLicense=$SkipLicense"; Set-NextState }
+    param([switch]$Online, $PackagePath, [switch]$SkipLicense, $DependencyPackagePath)
+    $Name = Split-Path -Leaf $PackagePath
+    Add-Call "provision $Name SkipLicense=$SkipLicense $DependencyPackagePath"; Set-NextState }
 function Remove-AppxProvisionedPackage {
     param([switch]$Online, [switch]$AllUsers, $PackageName)
     Add-Call "deprovision $PackageName AllUsers=$AllUsers"; Set-NextState }
@@ -997,6 +999,100 @@ def test_a_user_installs_in_the_own_profile(computer: Computer) -> None:
     computer.fails("as the active user", remove(make_software(), user=True), system=True)
 
 
+@needs_powershell
+def test_dependencies_come_first_unless_they_are_there(computer: Computer) -> None:
+    versions = {"One": "2.0", "Two": "", "Three": "3.0"}
+    dependencies = [
+        replace(make_software("exe", package=make_package(name), version="9.0"), needed=version)
+        for name, version in versions.items()
+    ]
+    one, two, three = (
+        entry(version or "0.1", DisplayName=name, Key=name) for name, version in versions.items()
+    )
+    computer.set(two)
+    script = install(make_software(), dependencies=dependencies)
+    computer.succeeds("Installed: App 1.10", script, [one, two], [one, two, three], [entry()])
+    first = [call.split(" | ")[1].split()[0] for call in computer.calls]
+    assert first == ["/quiet", "/quiet", "/i"]
+
+
+@needs_powershell
+def test_the_error_names_everything_that_is_missing(computer: Computer) -> None:
+    dependency = make_software(
+        "exe", package=make_package("One"), version="2.0", upgrade_behavior="uninstallPrevious"
+    )
+    one = entry("1.0", DisplayName="One", Key="One_is1", UninstallString=computer.uninstaller)
+    app = entry("1.9")
+    for update in (False, True):
+        script = install(make_software(), dependencies=[dependency], update=update)
+        for left, names in (([app], "One"), ([], "One and App")):
+            computer.set(one, app)
+            message = f"The older version of {names} has already been removed"
+            computer.fails(message, script, left, codes="0,1")
+        # An installer before it can take the software with it. It is not installed as if new
+        new = {**one, "DisplayVersion": "2.0"}
+        computer.set(app)
+        before = len(computer.work)
+        computer.fails("App has been removed while the script ran. The older", script, [new])
+        assert len(computer.work) == before + 1
+        # Nothing was there before, so nothing is missing
+        computer.set(app)
+        result = computer.run(script, codes="1")
+        assert "failed with exit code 1" in result.stderr
+        assert "already been removed" not in result.stderr
+
+
+@needs_powershell
+def test_a_dependency_can_go_before_its_turn(computer: Computer) -> None:
+    """It is needed, so it is installed again."""
+    one, two = (
+        make_software("exe", package=make_package(name), version="2.0") for name in ("One", "Two")
+    )
+    old = entry("1.0", DisplayName="Two", Key="Two")
+    new = [entry("2.0", DisplayName=name, Key=name) for name in ("One", "Two")]
+    script = install(make_software(), dependencies=[one, two])
+    computer.set(old)
+    computer.succeeds("Installed: App 1.10", script, new[:1], new, [entry()])
+    assert len(computer.work) == 3
+
+
+@needs_powershell
+def test_a_dependency_without_a_version(computer: Computer) -> None:
+    """It is good enough when any version is, and never when a certain one is needed."""
+    there = entry(DisplayName="One", Key="One", DisplayVersion=None)
+    for needed, calls in (("", 1), ("2.0", 2)):
+        dependency = make_software("exe", package=make_package("One"), version="2.0")
+        script = install(make_software(), dependencies=[replace(dependency, needed=needed)])
+        computer.set(there)
+        steps = [[entry("2.0", DisplayName="One", Key="One")]] * (calls - 1)
+        before = len(computer.work)
+        computer.succeeds("Installed: App 1.10", script, *steps, [entry()])
+        assert len(computer.work) - before == calls
+
+
+@needs_powershell
+def test_a_failed_dependency_stops_the_installation(computer: Computer) -> None:
+    dependency = make_software("exe", package=make_package("One"), version="")
+    script = install(make_software(), dependencies=[dependency])
+    computer.fails("The installer failed with exit code 1", script, codes="1")
+    assert len(computer.calls) == 1
+    # Only what is missing is named: here the older version of the dependency has a new one
+    dependency = replace(
+        make_software("exe", package=make_package("One"), upgrade_behavior="uninstallPrevious"),
+        version="2.0",
+    )
+    script = install(make_software(), dependencies=[dependency])
+    old = entry("1.0", DisplayName="One", UninstallString=computer.uninstaller)
+    results: tuple[list[dict[str, Any]], ...] = ([], [{**old, "DisplayVersion": "2.0"}])
+    computer.set(old)
+    computer.fails("The older version of One has already been removed", script, [], codes="0,1")
+    computer.set(old)
+    result = computer.run(script, *results, codes="0,0,1")
+    assert result.returncode == 1
+    assert "exit code 1" in result.stderr
+    assert "has already been removed" not in result.stderr
+
+
 # In each program that was made with NSIS, after its own code
 NSIS = bytes(516) + b"\xef\xbe\xad\xdeNullsoftInst"
 GUID_CALL = f"msiexec.exe | /x {CODE} /quiet /norestart"
@@ -1442,7 +1538,7 @@ def test_msix_for_all_users(computer: Computer) -> None:
     computer.set(old, new, user)
     computer.succeeds("App is removed", remove(APP), [new, user], [user], [])
     assert computer.calls == [
-        "provision app.exe SkipLicense=True",
+        "provision app.exe SkipLicense=True ",
         "deprovision app_1.9.0.0_all_id AllUsers=True",
         "deprovision app_1.10.0.0_all_id AllUsers=True",
         "remove app_1.9.0.0_user_id AllUsers=True",
@@ -1472,7 +1568,7 @@ def test_an_msix_app_that_only_some_users_have(computer: Computer) -> None:
     computer.set(user)
     computer.succeeds("App is removed", remove(APP), [])
     assert computer.calls == [
-        "provision app.exe SkipLicense=True",
+        "provision app.exe SkipLicense=True ",
         "remove app_5.0.0.0_user_id AllUsers=True",
     ]
 
@@ -1524,7 +1620,7 @@ def test_a_user_keeps_a_newer_msix_app(computer: Computer) -> None:
     # Without AllUsers, which would take it from the user too
     assert computer.calls == [
         "deprovision app_1.9.0.0_all_id AllUsers=False",
-        "provision app.exe SkipLicense=True",
+        "provision app.exe SkipLicense=True ",
     ]
     # Also when the user gets it only while the script runs
     script = install(app, update=True)
@@ -1588,7 +1684,35 @@ def test_msix_for_one_user(computer: Computer) -> None:
     computer.succeeds("Installed: Vendor.App 1.10.0.0", install(APP, user=True), [app])
     computer.succeeds("nothing to do", install(APP, user=True))
     computer.succeeds("App is removed", remove(APP, user=True), [])
-    assert computer.calls == ["add app.exe", "remove app_1.10.0.0_user_id AllUsers=False"]
+    assert computer.calls == ["add app.exe ", "remove app_1.10.0.0_user_id AllUsers=False"]
+
+
+@needs_powershell
+@pytest.mark.parametrize("user", [False, True])
+def test_frameworks_are_checked_and_added_with_the_app(computer: Computer, user: bool) -> None:
+    framework = make_software("appx", identity="Vendor.Framework_id")
+    script = install(replace(APP, frameworks=(framework, framework)), user=user)
+    app = for_a_user("1.10.0.0") if user else provisioned("1.10.0.0")
+    computer.succeeds("Installed: Vendor.App 1.10.0.0", script, [app])
+    assert computer.calls[0].endswith(f" {computer.setup} {computer.setup}")
+
+    computer.set()
+    changed = replace(framework, installer=replace(framework.installer, sha256="00" * 32))
+    computer.fails("Not the file", install(replace(APP, frameworks=(changed,)), user=user))
+    assert len(computer.calls) == 1
+    # Its file is checked again after the older version is removed
+    other = replace(framework, file_name="framework.appx")
+    part = computer.package / other.file_name
+    part.write_bytes(SETUP)
+    old = for_a_user("1.9.0.0") if user else provisioned("1.9.0.0")
+    previous = replace(APP.installer, upgrade_behavior="uninstallPrevious")
+    script = install(replace(APP, installer=previous, frameworks=(other,)), user=user)
+    call = "        Remove-Installed $Software $Older $Kept\n"
+    assert script.count(call) == 1
+    computer.set(old)
+    change = f"{call}        Set-Content -LiteralPath '{part}' 'changed'\n"
+    computer.fails("Not the file", script.replace(call, change), [])
+    assert len(computer.calls) == 2
 
 
 @needs_powershell
@@ -1658,7 +1782,7 @@ def test_hostile_text_is_only_text(computer: Computer, quote: str) -> None:
         codes={1: evil},
         upgrade_arguments=evil,
     )
-    script = install(software)
+    script = install(software, dependencies=[software])
     computer.fails("exit code 1", script, codes="1")
     command = f'"{computer.uninstaller}" /q'
     computer.set(entry(DisplayName=evil, Publisher=evil, QuietUninstallString=command, Key="x"))

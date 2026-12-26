@@ -2,6 +2,7 @@
 
 import functools
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -281,9 +282,9 @@ function Test-UpToDate {
     foreach ($Entry in $Entries) {
         # An app that only some users have does not make it one for all
         if (-not $UserScope -and $Entry.Kind -eq 'for some users') { continue }
-        # Without a version, nothing shows that it is this one
-        if (-not $Entry.Version.Trim()) { continue }
-        if ((Compare-Version $Entry.Version $Software.Version) -ge 0) { return $true }
+        # Without a version, nothing shows that it is this one. Some software is needed in any
+        if ($Software.Needed -and -not $Entry.Version.Trim()) { continue }
+        if ((Compare-Version $Entry.Version $Software.Needed) -ge 0) { return $true }
     }
     return $false
 }
@@ -516,6 +517,9 @@ function Remove-Installed {
 """
 
 _INSTALL = r"""
+# What the software needs, in the order to install it
+$Dependencies = __DEPENDENCIES__
+
 # Other users can write to the machine's TEMP, and a user may not write to this folder. Each
 # run has its own, so that nothing of another one is in it
 $Unpacked = Join-Path $PSScriptRoot "unpacked-$PID"
@@ -578,6 +582,7 @@ function Install-Software {
 
     Write-Host "Installing $($Software.Name) $($Software.Version)"
     $Path = Get-Installer $Software
+    $Frameworks = @($Software.Frameworks | ForEach-Object { Get-Installer $_ })
     # That can take a while, so look again: somebody else can have changed the software
     $Installed = @(Get-Installed $Software)
     if (Test-UpToDate $Software) {
@@ -585,7 +590,9 @@ function Install-Software {
         return
     }
     Assert-NoRival $Software
-    if ($WasInstalled -and -not $Installed) { throw "$($Software.Name) has been removed while the script ran" }
+    if ($Software -eq $Main -and $Main.Old -and -not $Installed) {
+        throw "$($Main.Name) has been removed while the script ran"
+    }
     $Similar = @(Get-Similar $Software)
     if ($Similar) { Write-Warning "Other software with this name is left alone: $(Format-Entry $Similar)" }
     $Unknown = Format-Unreadable $Software
@@ -611,8 +618,9 @@ function Install-Software {
         Remove-Installed $Software $Older $Kept
         # Nothing is left to upgrade
         $Installed = @()
-        # That can take a while, so check the file again right before it runs
+        # That can take a while, so check the files again right before they are used
         $Path = Get-Installer $Software
+        $Frameworks = @($Software.Frameworks | ForEach-Object { Get-Installer $_ })
     }
     $Arguments = $Software.Arguments
     if ($Installed) { $Arguments = "$Arguments $($Software.UpgradeArguments)".Trim() }
@@ -622,6 +630,7 @@ function Install-Software {
         $Arguments = "/i `"$Path`" $Arguments"
         $Path = 'msiexec.exe'
     }
+    $Extra = @{}
 
     # An MSIX package has nothing to do with these entries, so they must not stop it
     $Types = @(if (-not $Software.Identity) { $Roots.Keys })
@@ -633,10 +642,14 @@ function Install-Software {
         return
     }
     Assert-NoRival $Software
-    if ($Software.Identity -and $UserScope) { Add-AppxPackage -Path $Path }
+    if ($Software.Identity -and $UserScope) {
+        if ($Frameworks) { $Extra.DependencyPath = $Frameworks }
+        Add-AppxPackage -Path $Path @Extra
+    }
     elseif ($Software.Identity) {
+        if ($Frameworks) { $Extra.DependencyPackagePath = $Frameworks }
         # For all users; those who are signed in now get it when they sign in again
-        Add-AppxProvisionedPackage -Online -PackagePath $Path -SkipLicense | Out-Null
+        Add-AppxProvisionedPackage -Online -PackagePath $Path -SkipLicense @Extra | Out-Null
     }
     else {
         $Code = Invoke-Program $Path $Arguments
@@ -647,7 +660,7 @@ function Install-Software {
     $Found = Format-Entry @(Get-Current $Software)
     if (-not $Done) {
         $New = Get-Entry $Types | Where-Object { "$($_.Path)|$($_.Name)|$($_.Version)" -notin $Before }
-        throw "The installer reported success, but $($Software.Name) $($Software.Version) is not installed. Found: $Found. Not certain: $(Format-Similar $Software). New in Windows' list: $(Format-Entry @($New))$(if ($RestartNeeded) { '. The installer asks for a restart: restart the computer, and then run this again' })"
+        throw "The installer reported success, but $($Software.Name) $($Software.Needed) is not installed. Found: $Found. Not certain: $(Format-Similar $Software). New in Windows' list: $(Format-Entry @($New))$(if ($RestartNeeded) { '. The installer asks for a restart: restart the computer, and then run this again' })"
     }
     Write-Host "Installed: $Found"
 }
@@ -657,18 +670,25 @@ __USER_CHECK__    if (Test-UpToDate $Main) {
         Write-Host "$($Main.Name) $($Main.Version) or newer is installed: nothing to do"
     }
     else {
-        $WasInstalled = @(Get-Installed $Main)
-__UPDATE_CHECK__        try { Install-Software $Main }
+        # A failure can leave these missing
+        foreach ($Software in $Dependencies + $Main) { $Software.Old = @(Get-Installed $Software) }
+__UPDATE_CHECK__        try {
+            foreach ($Software in $Dependencies + $Main) {
+                if (-not (Test-UpToDate $Software)) { Install-Software $Software }
+            }
+        }
         catch {
             $Problem = $_
-            if (-not $WasInstalled) { throw }
-            try { $IsMissing = Test-Missing $Main $WasInstalled }
-            catch { throw "$Problem. It is not known whether $($Main.Name) is still installed: $_" }
-            if (-not $IsMissing) { throw $Problem }
-            if ($Unknown = Format-Unreadable $Main) {
-                throw "$Problem. It is not known whether $($Main.Name) is still installed, because these entries cannot be read: $Unknown"
+            $WereInstalled = @($Dependencies + $Main | Where-Object { $_.Old })
+            if (-not $WereInstalled) { throw }
+            try { $Missing = @($WereInstalled | Where-Object { Test-Missing $_ $_.Old }) }
+            catch { throw "$Problem. It is not known whether $($WereInstalled.Name -join ' and ') is still installed: $_" }
+            if (-not $Missing) { throw $Problem }
+            $Names = $Missing.Name -join ' and '
+            if ($Unknown = $Missing | ForEach-Object { Format-Unreadable $_ } | Select-Object -First 1) {
+                throw "$Problem. It is not known whether $Names is still installed, because these entries cannot be read: $Unknown"
             }
-            throw "$Problem. The older version of $($Main.Name) has already been removed, so it is missing now. Run the INSTALL operation of this package: an update needs an installed version"
+            throw "$Problem. The older version of $Names has already been removed, so it is missing now. Run the INSTALL operation of this package: an update needs an installed version"
         }
     }
 """
@@ -714,7 +734,7 @@ _USER_CHECK = r"""    if ([Security.Principal.WindowsIdentity]::GetCurrent().IsS
         throw 'This package is for one user: let Tanium run its commands as the active user'
     }
 """
-_UPDATE_CHECK = r"""        if (-not $WasInstalled) {
+_UPDATE_CHECK = r"""        if (-not $Main.Old) {
             throw "$($Main.Name)$($Main.Range) is not installed. Not certain: $(Format-Similar $Main)"
         }
 """
@@ -724,8 +744,10 @@ _UPDATE_CHECK = r"""        if (-not $WasInstalled) {
 class Software:
     """One program that a script installs or removes.
 
-    ``version`` is the one that the installer brings, as Windows shows it. ``identity`` is the
-    name of an MSIX package with the ID of its publisher.
+    ``version`` is the one that the installer brings, as Windows shows it, and ``needed``
+    the oldest one that is good enough when that is another. ``identity`` is the name of an
+    MSIX package with the ID of its publisher, and ``frameworks`` are the MSIX packages that
+    Windows adds together with it.
     """
 
     package: Package
@@ -733,6 +755,8 @@ class Software:
     file_name: str
     installer: Installer
     identity: str = ""
+    needed: str | None = None
+    frameworks: tuple["Software", ...] = ()
 
     def __post_init__(self) -> None:
         """Refuse an MSIX file without its identity: no script may run it as a program.
@@ -834,6 +858,7 @@ def _describe(software: Software, user: bool) -> str:
         "Id": software.package.id,
         "Name": software.package.name,
         "Version": software.version,
+        "Needed": software.version if software.needed is None else software.needed,
         "NamePattern": software.name_pattern,
         "Lowest": limits.lowest,
         "Below": limits.below,
@@ -858,6 +883,14 @@ def _describe(software: Software, user: bool) -> str:
         "UpgradeArguments": installer.upgrade_arguments,
         "SuccessCodes": installer.success_codes,
         "Codes": installer.codes,
+        "Frameworks": [
+            {
+                "File": framework.file_name,
+                "Hash": framework.installer.sha256,
+                "NestedFile": framework.installer.nested_file,
+            }
+            for framework in software.frameworks
+        ],
     }
     lines = "".join(f"    {name} = {_to_powershell(value)}\n" for name, value in values.items())
     return f"@{{\n{lines}}}"
@@ -886,6 +919,7 @@ def generate_install_script(
     script: str,
     main: Software,
     user: bool = False,
+    dependencies: Sequence[Software] = (),
     update: bool = False,
 ) -> str:
     """Generate the script that installs a program, or updates it.
@@ -894,6 +928,7 @@ def generate_install_script(
         script: Name of the script without its extension, for the log
         main: The program
         user: Install for the active user instead of the computer
+        dependencies: What to install first, in this order
         update: Fail when no version is installed yet
 
     Returns:
@@ -905,6 +940,7 @@ def generate_install_script(
         script,
         main,
         user,
+        DEPENDENCIES=f"@({', '.join(_describe(item, user) for item in dependencies)})",
         UPDATE_CHECK=_UPDATE_CHECK if update else "",
     )
     return text + _CLEANUP
