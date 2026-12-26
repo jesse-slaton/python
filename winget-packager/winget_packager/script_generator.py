@@ -379,9 +379,8 @@ function Test-Gone {
 }
 
 function Remove-Installed {
-    param($Software)
+    param($Software, $Installed)
 
-    $Installed = @(Get-Installed $Software)
     $Everywhere = Get-Everywhere $Software
     $Others = @(Get-Listed $Everywhere | Where-Object { $_.Path -notin $Installed.Path } |
             ForEach-Object { Get-EntryText $_ })
@@ -450,9 +449,37 @@ function Install-Software {
 
     Write-Host "Installing $($Software.Name) $($Software.Version)"
     $Path = Get-Installer $Software
+    # That can take a while, so look again: somebody else can have changed the software
+    $Installed = @(Get-Installed $Software)
+    if ($WasInstalled -and -not $Installed) { throw "$($Software.Name) has been removed while the script ran" }
+    if (Test-UpToDate $Software) {
+        Write-Host "Installed meanwhile: $(Format-Entry $Installed)"
+        return
+    }
     $Similar = @(Get-Similar $Software)
     if ($Similar) { Write-Warning "Other software with this name is left alone: $(Format-Entry $Similar)" }
+    if (-not $Installed -and $Unreadable.Count -gt 0 -and $Software.UpgradeBehavior -ne 'install') {
+        throw "It is not certain that no older version of $($Software.Name) is installed, because these entries cannot be read: $($Unreadable.Keys -join '; ')"
+    }
+    if ($Installed -and $Software.UpgradeBehavior -eq 'deny') {
+        throw "$($Software.Name) is installed, and this installer cannot update it"
+    }
+    if ($Software.UpgradeBehavior -eq 'uninstallPrevious') {
+        if ($Similar -and -not $Installed) {
+            throw "The older version must be removed first, and it is not certain that this is one: $(Format-Entry $Similar)"
+        }
+        Remove-Installed $Software $Installed
+        if (Test-UpToDate $Software) {
+            Write-Host "Installed meanwhile: $(Format-Entry @(Get-Installed $Software))"
+            return
+        }
+        # Nothing is left to upgrade
+        $Installed = @()
+        # That can take a while, so check the file again right before it runs
+        $Path = Get-Installer $Software
+    }
     $Arguments = $Software.Arguments
+    if ($Installed) { $Arguments = "$Arguments $($Software.UpgradeArguments)".Trim() }
 
     $Before = @(Get-Entry @($Roots.Keys) | ForEach-Object { "$($_.Path)|$($_.Name)|$($_.Version)" })
     $InstallerLog = [IO.Path]::ChangeExtension($LogPath, "$($Software.File).log")
@@ -478,7 +505,19 @@ __USER_CHECK__    if (Test-UpToDate $Main) {
         Write-Host "$($Main.Name) $($Main.Version) or newer is installed: nothing to do"
     }
     else {
-        Install-Software $Main
+        $WasInstalled = @(Get-Installed $Main).Count -gt 0
+__UPDATE_CHECK__        try { Install-Software $Main }
+        catch {
+            $Problem = $_
+            if (-not $WasInstalled) { throw }
+            try { $IsInstalled = @(Get-Installed $Main).Count -gt 0 }
+            catch { throw "$Problem. It is not known whether $($Main.Name) is still installed: $_" }
+            if ($IsInstalled) { throw $Problem }
+            if ($Unreadable.Count -gt 0) {
+                throw "$Problem. It is not known whether $($Main.Name) is still installed, because these entries cannot be read: $($Unreadable.Keys -join '; ')"
+            }
+            throw "$Problem. The older version of $($Main.Name) has already been removed, so it is missing now. Run the INSTALL operation of this package: an update needs an installed version"
+        }
     }
 """
 
@@ -496,7 +535,7 @@ __USER_CHECK__    $Installed = @(Get-Installed $Main)
     $Similar = @(Get-Similar $Main)
     if ($Installed) {
         if ($Similar) { Write-Warning "This is not certain to be the same, so it is left alone: $(Format-Entry $Similar)" }
-        Remove-Installed $Main
+        Remove-Installed $Main $Installed
         if ($Other = @(Get-Elsewhere $Main)) {
             Write-Warning "$($Main.Name) is also installed as $(Format-Entry $Other), which this package is not for"
         }
@@ -522,6 +561,10 @@ _RESTART = r"""    foreach ($Text in $Unreadable.Keys) { Write-Warning "An entry
 _USER_CHECK = r"""    if ([Security.Principal.WindowsIdentity]::GetCurrent().IsSystem) {
         throw 'This package is for one user: let Tanium run its commands as the active user'
     }
+"""
+_UPDATE_CHECK = r"""        if (-not $WasInstalled) {
+            throw "$($Main.Name) is not installed. Not certain: $(Format-Entry @(Get-Similar $Main))"
+        }
 """
 
 
@@ -594,11 +637,13 @@ def _describe(software: Software, user: bool) -> str:
             dict.fromkeys(filter(None, (installer.display_publisher, software.package.publisher)))
         ),
         "Types": software.types(user),
+        "UpgradeBehavior": installer.upgrade_behavior,
         "File": software.file_name,
         "Hash": installer.sha256,
         "NestedFile": installer.nested_file,
         "IsMsi": installer.type in MSI_TYPES,
         "Arguments": installer.arguments,
+        "UpgradeArguments": installer.upgrade_arguments,
         "SuccessCodes": installer.success_codes,
         "Codes": installer.codes,
     }
@@ -606,7 +651,7 @@ def _describe(software: Software, user: bool) -> str:
     return f"@{{\n{lines}}}"
 
 
-def _fill(template: str, action: str, script: str, main: Software, user: bool) -> str:
+def _fill(template: str, action: str, script: str, main: Software, user: bool, **more: str) -> str:
     """Put the values of a package into a script template, and end the script."""
     values = {
         "ACTION": action,
@@ -617,19 +662,26 @@ def _fill(template: str, action: str, script: str, main: Software, user: bool) -
         "USER_CHECK": _USER_CHECK if user else "",
         "LEGAL_FORMS": _to_powershell(LEGAL_FORMS),
         "MAIN": _describe(main, user),
+        **more,
     }
     # In one pass, so that no value is taken for a template
     text = re.sub("__([A-Z_]+?)__", lambda match: values[match[1]], _HEADER + template + _RESTART)
     return text + script_end(action)
 
 
-def generate_install_script(script: str, main: Software, user: bool = False) -> str:
-    """Generate the script that installs a program.
+def generate_install_script(
+    script: str,
+    main: Software,
+    user: bool = False,
+    update: bool = False,
+) -> str:
+    """Generate the script that installs a program, or updates it.
 
     Args:
         script: Name of the script without its extension, for the log
         main: The program
         user: Install for the active user instead of the computer
+        update: Fail when no version is installed yet
 
     Returns:
         PowerShell script content
@@ -639,7 +691,15 @@ def generate_install_script(script: str, main: Software, user: bool = False) -> 
     """
     if main.installer.type in MSIX_TYPES:
         raise ValueError(f"The installer type {main.installer.type} is not supported yet")
-    return _fill(_INSTALL, "Install", script, main, user) + _CLEANUP
+    text = _fill(
+        _INSTALL,
+        "Update" if update else "Install",
+        script,
+        main,
+        user,
+        UPDATE_CHECK=_UPDATE_CHECK if update else "",
+    )
+    return text + _CLEANUP
 
 
 def generate_remove_script(script: str, main: Software, user: bool = False) -> str:

@@ -79,6 +79,7 @@ function Start-Process { param($FilePath, $ArgumentList, [switch]$PassThru)
     Add-Call "$FilePath | $ArgumentList"
     if (Test-Path -LiteralPath $FilePath) { Copy-Item -LiteralPath $FilePath (Join-Path $env:STATE 'ran') }
     $Code = ([int[]]($env:CODES -split ','))[$global:Runs]
+    if ($env:CHANGE) { Set-Content -LiteralPath $env:CHANGE 'changed' }
     # As in Windows PowerShell: no exit code before the program ends, or without a handle
     $Process = [pscustomobject]@{ Code = [int]$Code; HasHandle = $false; Ended = $false }
     $Process | Add-Member ScriptProperty Handle { $this.HasHandle = $true; 1 }
@@ -297,16 +298,139 @@ def test_an_msix_file_is_not_run_as_a_program() -> None:
 @needs_powershell
 def test_a_changed_file_is_not_run(computer: Computer) -> None:
     computer.setup.write_bytes(b"something else")
-    computer.fails("Not the file that this package was built with", install(make_software()))
+    computer.set(entry("1.0"))
+    software = make_software(upgrade_behavior="uninstallPrevious")
+    computer.fails("Not the file that this package was built with", install(software))
     assert computer.calls == []
 
 
 @needs_powershell
+def test_the_file_is_checked_again_after_a_removal(computer: Computer) -> None:
+    computer.set(entry("1.9", Key=CODE, WindowsInstaller=1))
+    script = install(make_software(upgrade_behavior="uninstallPrevious"))
+    computer.fails("Not the file", script, [], [entry()], CHANGE=str(computer.setup))
+    assert len(computer.calls) == 1
+
+
+@needs_powershell
+@pytest.mark.parametrize("update", [False, True])
 @pytest.mark.parametrize("version", ["1.10", "1.10.0", "2.0"])
-def test_the_same_or_a_newer_version_is_left_alone(computer: Computer, version: str) -> None:
+def test_the_same_or_a_newer_version_is_left_alone(
+    computer: Computer, update: bool, version: str
+) -> None:
     computer.set(entry("1.0", Key="old"), entry(version))
-    computer.succeeds("nothing to do", install(make_software()))
+    computer.succeeds("nothing to do", install(make_software(), update=update))
     assert computer.calls == []
+
+
+@needs_powershell
+def test_update_needs_an_installed_version(computer: Computer) -> None:
+    script = install(make_software(upgrade_arguments="/up"), update=True)
+    computer.fails("App is not installed", script)
+    assert computer.calls == []
+    computer.set(entry("1.9"))
+    computer.succeeds("Installed: App 1.10", script, [entry()])
+    assert computer.calls[0].endswith("/quiet /up")
+
+
+@needs_powershell
+def test_the_upgrade_behavior(computer: Computer) -> None:
+    old = entry("1.9", Key=CODE, WindowsInstaller=1)
+    computer.set(old)
+    computer.fails("cannot update it", install(make_software(upgrade_behavior="deny")))
+    assert computer.calls == []
+    software = make_software(upgrade_behavior="uninstallPrevious", upgrade_arguments="/up")
+    computer.succeeds("Installed: App 1.10", install(software), [], [entry()])
+    assert [call.split()[:3] for call in computer.calls] == [
+        ["msiexec.exe", "|", "/x"],
+        ["msiexec.exe", "|", "/i"],
+    ]
+    # Nothing was there to upgrade any more
+    assert computer.calls[1].endswith(" /quiet")
+
+
+@needs_powershell
+def test_an_update_that_fails_after_the_removal_says_what_to_do(computer: Computer) -> None:
+    old = entry("1.9", Key=CODE, WindowsInstaller=1)
+    software = make_software(upgrade_behavior="uninstallPrevious")
+    update, missing = install(software, update=True), "Run the INSTALL operation of this package"
+    computer.set(old)
+    computer.fails("exit code 5. The older version of App has", update, [], codes="0,5")
+    computer.set(old)
+    computer.fails(missing, update, [], [])
+    computer.set(old)
+    computer.fails(missing, update, [], CHANGE=str(computer.setup))
+    computer.setup.write_bytes(SETUP)
+    computer.fails("App is not installed", update)
+    computer.succeeds("Installed: App 1.10", install(software), [entry()])
+    # Nothing is missing when the removal fails
+    computer.set(old)
+    result = computer.run(update, codes="5")
+    assert result.returncode == 1
+    assert "INSTALL operation" not in result.stderr
+    # Nor when the installer has done its work and still reports a failure
+    computer.set(old)
+    result = computer.run(update, [], [entry()], codes="0,5")
+    assert "failed with exit code 5" in result.stderr
+    assert "INSTALL operation" not in result.stderr
+    # Whatever fails after the removal, also the last look at the list
+    computer.set(old)
+    last = "    # The removal of one entry can bring back another"
+    assert update.count(last) == 1
+    broken = update.replace(last, f"    throw 'broken'\n{last}")
+    computer.fails("broken. The older version of App has", broken, [])
+    # And when the list cannot be read any more
+    computer.set(old)
+    root = "HKLM:\\no\\Uninstall"
+    blind = update.replace("$Problem = $_", f"$Problem = $_; $Roots['64-bit HKLM'] = '{root}'")
+    message = "code 5. It is not known whether App is still installed"
+    computer.fails(message, blind, [], codes="0,5", UNREADABLE=root)
+    computer.set(old)
+    computer.fails(message, update, [], [entry(Broken="denied")], codes="0,5")
+
+
+@needs_powershell
+@pytest.mark.parametrize("key", ["App_is1", "another"])
+def test_only_the_version_that_was_checked_is_removed(computer: Computer, key: str) -> None:
+    """Somebody else installs a newer one right before the removal, in its place or another."""
+    script = install(make_software("inno", upgrade_behavior="uninstallPrevious"), update=True)
+    call = "        Remove-Installed $Software $Installed"
+    assert script.count(call) == 1
+    script = script.replace(call, f"        Set-NextState\n{call}")
+    computer.set(entry("1.9", UninstallString=computer.uninstaller))
+    newer = entry("2.0", Key=key, UninstallString=computer.uninstaller)
+    if key == "another":
+        computer.succeeds("Installed meanwhile: App 2.0", script, [newer])
+    else:
+        computer.fails("has changed while the script ran", script, [newer])
+    assert computer.work == []
+
+
+@needs_powershell
+@pytest.mark.parametrize("behavior", ["install", "uninstallPrevious", "deny"])
+@pytest.mark.parametrize("update", [False, True])
+def test_the_software_can_change_while_the_installer_is_unpacked(
+    computer: Computer, behavior: str, update: bool
+) -> None:
+    script = install(make_software(upgrade_behavior=behavior), update=update)
+    before = "    # That can take a while, so look again"
+    script = script.replace(before, f"    Set-NextState\n{before}", 1)
+    computer.set(entry("1.9"))
+    computer.fails("App has been removed while the script ran", script, [])
+    computer.set(entry("1.9"))
+    computer.succeeds("Installed meanwhile: App 1.11", script, [entry("1.11")])
+    assert computer.work == []
+
+
+@needs_powershell
+def test_an_unreadable_entry_can_be_an_older_version(computer: Computer) -> None:
+    secret = entry(DisplayName="?", Key="secret", Broken="denied")
+    for behavior in ("uninstallPrevious", "deny"):
+        computer.set(secret)
+        script = install(make_software(upgrade_behavior=behavior))
+        computer.fails("not certain that no older version of App is installed", script)
+    assert computer.work == []
+    computer.succeeds("Installed: App 1.10", install(make_software()), [secret, entry()])
 
 
 @needs_powershell
@@ -452,10 +576,18 @@ def test_another_publishers_software_is_never_touched(computer: Computer) -> Non
     known = "App 1.0 by 'Someone else', key fake"
     computer.set(SIMILAR)
     computer.fails(f"certain that this is App by Vendor: {known}", remove(software))
+    computer.fails(
+        f"App is not installed. Not certain: {known}",
+        install(software, update=True),
+    )
+    previous = make_software("inno", upgrade_behavior="uninstallPrevious")
+    computer.fails(f"not certain that this is one: {known}", install(previous))
     assert computer.calls == []
 
     computer.succeeds(f"left alone: {known}", install(software), [SIMILAR, entry()])
     old = entry("1.9", UninstallString=computer.uninstaller)
+    computer.set(SIMILAR, old)
+    computer.succeeds("Installed: App 1.10", install(previous), [SIMILAR], [SIMILAR, entry()])
     computer.set(SIMILAR, old)
     computer.succeeds(f"left alone: {known}", remove(software), [SIMILAR])
     assert not [call for call in computer.calls if "fake" in call]
@@ -737,6 +869,10 @@ def test_an_entry_that_moves_is_not_gone(
     message = "It is in Windows' list again: App 1.9"
     computer.set(old)
     computer.fails(message, remove(make_software(kind)), moved, codes=code)
+    computer.set(old)
+    update = install(make_software(kind, upgrade_behavior="uninstallPrevious"), update=True)
+    computer.fails(message, update, moved, [*moved, entry()], codes=f"{code},0")
+    assert len(computer.work) == 2
 
 
 @needs_powershell
@@ -892,8 +1028,10 @@ def test_what_was_there_before_does_not_stop_a_removal(computer: Computer) -> No
 def test_an_entry_that_loses_its_name_in_a_failure_is_not_gone(computer: Computer) -> None:
     old = entry("1.9", UninstallString=computer.uninstaller)
     nameless = [{**old, "DisplayName": None}]
-    computer.set(old)
-    computer.fails("failed with exit code 7", remove(make_software("inno")), nameless, codes="7")
+    script = install(make_software("inno", upgrade_behavior="uninstallPrevious"), update=True)
+    for failing in (remove(make_software("inno")), script):
+        computer.set(old)
+        computer.fails("failed with exit code 7", failing, nameless, [entry()], codes="7,0")
     # Windows Installer says that it does not know the product, and leaves the key for good
     computer.set(old)
     computer.fails("App is still installed", remove(make_software("inno")), nameless, codes="1605")
@@ -901,6 +1039,29 @@ def test_an_entry_that_loses_its_name_in_a_failure_is_not_gone(computer: Compute
     for code in ("0", "3010", "1641"):
         computer.set(old)
         computer.succeeds("App is removed", remove(make_software("inno")), nameless, codes=code)
+
+
+@needs_powershell
+@pytest.mark.parametrize("change", CHANGES)
+def test_a_new_version_waits_for_the_end_of_the_old_one(
+    computer: Computer, change: dict[str, Any]
+) -> None:
+    old = entry("1.9", UninstallString=computer.uninstaller)
+    new = entry()
+    software = make_software("inno", upgrade_behavior="uninstallPrevious")
+    computer.set(old)
+    changed = [{**old, **change}]
+    script = install(software, update=True)
+    computer.fails("failed with exit code 7", script, changed, [new], codes="7,0")
+    computer.set(old)
+    computer.fails("App is still installed", script, changed)
+    assert len(computer.work) == 2
+    # The new installer runs only after the entry has gone
+    computer.set(old)
+    results: tuple[list[dict[str, Any]], ...] = (changed, changed, [], [new])
+    computer.succeeds("Installed: App 1.10", script, *results, AFTER_SLEEP="1")
+    last = computer.calls[-4:]
+    assert [call.startswith("sleep") for call in last] == [False, True, True, False]
 
 
 @needs_powershell
@@ -980,6 +1141,7 @@ def test_hostile_text_is_only_text(computer: Computer, quote: str) -> None:
         product_codes=(evil,),
         upgrade_codes=(evil,),
         codes={1: evil},
+        upgrade_arguments=evil,
     )
     script = install(software)
     computer.fails("exit code 1", script, codes="1")
