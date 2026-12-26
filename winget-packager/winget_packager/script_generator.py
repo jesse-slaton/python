@@ -668,8 +668,10 @@ function Install-Software {
 }
 
 try {
-__USER_CHECK__    # Also what the software needs, so that running this again can repair it
-    if (-not ($Dependencies + $Main | Where-Object { -not (Test-UpToDate $_) })) {
+__USER_CHECK__    # Also what the software needs, so that running this again can repair it. What nothing tells
+    # from another package is good enough here, because the software is there and works with it
+    $Missing = @($Dependencies | Where-Object { -not (Test-UpToDate $_ (Get-Current $_)) })
+    if (-not $Missing -and (Test-UpToDate $Main)) {
         Write-Host "$($Main.Name) $($Main.Version) or newer is installed: nothing to do"
     }
     else {

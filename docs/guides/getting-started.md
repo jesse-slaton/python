@@ -147,7 +147,8 @@ winget-packager 7zip.7zip --output packages
 
 The result is a folder with the installer, the scripts to install, update and remove it, the
 Tanium Deploy metadata and a README with the next steps. The installer has the SHA-256 from
-winget's manifest, and the scripts check that again on each computer. Try the package on one
+winget's manifest, and the scripts check that again on each computer. When the software needs
+other packages first, they are in the folder `dependencies`. Try the package on one
 computer first: its README says what to compare. The
 [command line page](https://jesse-slaton.github.io/python/reference/cli/winget-packager/)
 lists every option.

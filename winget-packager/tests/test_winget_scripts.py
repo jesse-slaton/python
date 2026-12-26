@@ -1075,6 +1075,25 @@ def test_a_dependency_without_a_version(computer: Computer) -> None:
 
 
 @needs_powershell
+def test_a_dependency_that_nothing_tells_from_another_package(computer: Computer) -> None:
+    """It is not installed over that, but it does not disturb what is there already."""
+    package = make_package("One")
+    package = replace(package, rivals=(Rival("Vendor.One.Beta", ("1.8", "2.1")),))
+    package = replace(package, versions=("1.9", "2.0"))
+    dependency = make_software("exe", package=package, version="2.0")
+    one = entry("2.0", DisplayName="One", Key="One")
+    script = install(make_software(), dependencies=[dependency])
+    computer.succeeds("Installed: App 1.10", script, [one], [one, entry()])
+    computer.succeeds("nothing to do", script)
+    assert len(computer.work) == 2
+    # One that is too old, and one that is there before the software
+    for there in ([{**one, "DisplayVersion": "1.9"}, entry()], [one]):
+        computer.set(*there)
+        computer.fails("not certain what this is: One", script)
+    assert len(computer.work) == 2
+
+
+@needs_powershell
 def test_a_dependency_that_is_missing_at_the_end(computer: Computer) -> None:
     """The installer of the software takes it away, and running the script again repairs it."""
     dependency = make_software("exe", package=make_package("One"), version="2.0")
