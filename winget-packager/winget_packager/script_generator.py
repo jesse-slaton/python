@@ -1008,9 +1008,17 @@ class Software:
         return tuple(code for code in codes if bare_code(code) not in shared)
 
     @property
-    def is_recognized(self) -> bool:
-        """Whether the scripts can ever be certain that an entry is this software."""
-        return not self.limits.exact or bool(self.exact_codes) or self.can_record
+    def is_older_recognized(self) -> bool:
+        """Whether the scripts can ever be certain that an entry is an older version of this.
+
+        A product code of the version in the package shows only that this one is there.
+        """
+        own = {bare_code(code) for code in self.installer.product_codes}
+        return (
+            not self.limits.exact
+            or self.can_record
+            or any(bare_code(code) not in own for code in self.exact_codes)
+        )
 
     @property
     def can_record(self) -> bool:

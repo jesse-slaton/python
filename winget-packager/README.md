@@ -107,8 +107,9 @@ own, so only the HTTPS connection to Microsoft protects it. The source gives onl
 version, for the market US. It often does not say under which name Windows lists the software,
 so compare the rules with care. It also does not say which other products have the same name, so
 the scripts trust only the product code of an MSI file or a bundle, and only that of this
-version. **With any other installer they install the product, but never update or remove it.**
-The metadata then has no update operation, because Tanium would start it again and again.
+version. So they remove an MSI file or a bundle of the version in the package, but update no older
+one. **With any other installer they install the product, but never update or remove it.** The
+metadata has no update operation in both cases, because Tanium would start it again and again.
 Use the same software from winget's own source for that.
 
 All other products are MSIX packages that Microsoft gives only to a signed-in computer, or
@@ -206,8 +207,8 @@ update again and again.
   a network. An entry without such a program is recorded only when its key is a product code.
 - **Nothing is recorded** when several entries are new, when an entry names no such program, when
   winget lists the same version for another package with this name, or when it lists no
-  readable version of one. For the last two, the metadata has no update operation, unless a
-  product code tells the packages apart.
+  readable version of one. For the last two, the metadata has no update operation, unless
+  winget lists a product code of an older version that only this package has.
 - **An older version beside the new one** stays in the record, and is removed with it.
 - **A script with administrator rights** does not trust a record in `HKCU`, because any program
   of that user can write there.

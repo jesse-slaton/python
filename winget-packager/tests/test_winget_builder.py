@@ -747,7 +747,9 @@ def test_a_store_product_has_one_unknown_rival(tmp_path: Path, details: mock.Moc
     assert f"This can be mistaken for `{StoreSource.UNKNOWN.id}`.\n" in readme
     assert "winget also has" not in readme + "".join(item.warnings)
     assert "- **Homepage**: not given\n- **License**: not given. Nobody was asked" in readme
-    assert "updateOperation" in read(tmp_path)["tanium-deploy-metadata.json"]
+    # The code in the file is that of this version, so no older one can be recognized
+    assert "updateOperation" not in read(tmp_path)["tanium-deploy-metadata.json"]
+    assert "the remove script removes only the version in this package" in readme
 
 
 def test_no_update_is_suggested_that_would_always_refuse(tmp_path: Path) -> None:
@@ -773,10 +775,24 @@ def test_a_record_is_enough_for_an_update(tmp_path: Path, version: str) -> None:
     item = make_item(tmp_path, kind="inno", package=package)
     write_package(tmp_path, item, MACHINE)
     files, can_record = read(tmp_path), version == "1.11"
-    assert item.software.is_recognized is item.software.can_record is can_record
+    assert item.software.is_older_recognized is item.software.can_record is can_record
     assert ("updateOperation" in json.loads(files["tanium-deploy-metadata.json"])) is can_record
     assert ("**Update**: none. The update script refuses" in files["README.md"]) is not can_record
     assert ("the update fails each time that Tanium starts it" in files["README.md"]) is can_record
+
+
+@pytest.mark.parametrize(
+    ("codes", "is_updated"), [((), False), ((CODE,), False), ((CODE.replace("1}", "2}"),), True)]
+)
+def test_the_code_of_an_older_version_is_enough_for_an_update(
+    tmp_path: Path, codes: tuple[str, ...], is_updated: bool
+) -> None:
+    same = replace(BETA, versions=("1.10",), lists_codes=True)
+    package = replace(make_package(), rivals=(same,), known_codes=codes)
+    item = make_item(tmp_path, package=package, product_codes=(CODE,))
+    assert not item.software.can_record
+    assert item.software.exact_codes
+    assert item.software.is_older_recognized is is_updated
 
 
 def test_the_readme_explains_a_dependency_with_rivals(tmp_path: Path) -> None:

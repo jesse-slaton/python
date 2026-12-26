@@ -420,7 +420,7 @@ def generate_metadata(
     script = safe_name(package.id)
     install_timeout = _TIMEOUT * (1 + len(item.first))
     # A rule for an update that always refuses would start it again and again
-    can_update = _has_update(item.software) and item.software.is_recognized
+    can_update = _has_update(item.software) and item.software.is_older_recognized
     return TaniumDeployMetadata(
         vendor=package.publisher,
         product_name=package.name,
@@ -509,9 +509,12 @@ def _describe_update(software: Software, metadata: TaniumDeployMetadata) -> str:
         return f"- **Update**: `{metadata.update_command}`\n"
     if not _has_update(software):
         return "- **Update**: none, because this installer cannot replace an older version\n"
-    return """\
+    remove = "and so does the remove script"
+    if software.exact_codes:
+        remove = "and the remove script removes only the version in this package"
+    return f"""\
 - **Update**: none. The update script refuses to work as long as you do not change the scripts as
-  described below, and so does the remove script
+  described below, {remove}
 """
 
 
