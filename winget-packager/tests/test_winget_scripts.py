@@ -95,10 +95,10 @@ function New-Object { param($TypeName, $ArgumentList, $Property, $ComObject)
     [pscustomobject]@{} | Add-Member ScriptMethod RelatedProducts { param($Code)
         Get-State | Where-Object { $_.UpgradeCode -eq $Code } | ForEach-Object { $_.Key } } -PassThru |
         Add-Member ScriptMethod ProductInfo { param($Code, $Name)
-            # $env:PRODUCT is the only one that Windows Installer knows, as {code}=name=publisher
-            $Known, $Product, $Publisher = $env:PRODUCT -split '='
+            # $env:PRODUCT is the only one that Windows Installer knows, as {code}=name=publisher=version
+            $Known, $Product, $Publisher, $Version = $env:PRODUCT -split '='
             if ($Code -ne $Known) { throw 'unknown product' }
-            @{ InstalledProductName = $Product; Publisher = $Publisher }[$Name] } -PassThru
+            @{ InstalledProductName = $Product; Publisher = $Publisher; VersionString = $Version }[$Name] } -PassThru
 }
 """
 
@@ -671,7 +671,7 @@ def test_the_older_package_leaves_the_newer_alone(computer: Computer) -> None:
     computer.set(entry("3.2.6"), entry("3"))
     computer.succeeds("App before version 3 is not installed", remove(software))
     # Nothing shows which one this is
-    for version in (None, "latest", "2,6,0,0", "2 Update 6", "2-6", "2_6", "2 (3), 6"):
+    for version in (None, "latest", ".", "2,6,0,0", "2 Update 6", "2-6", "2_6", "2 (3), 6"):
         computer.set(entry(DisplayVersion=version))
         computer.fails("Nothing is removed, because it is not certain", remove(software))
     for version in ("2.9 (456)", "2.0-rc.4", "2.0 beta 5"):
@@ -727,6 +727,76 @@ def test_packages_that_nothing_tells_apart_are_refused(computer: Computer) -> No
     computer.set()
     message = "App 1.10 is not installed. Found: App 1.9"
     computer.fails(message, install(software), [entry("1.9")])
+
+
+@needs_powershell
+def test_a_new_version_without_its_number_is_not_missing(computer: Computer) -> None:
+    """The installer has listed it, but not finished."""
+    software = make_software(
+        "inno", package=GIMP, version="3.2.6", upgrade_behavior="uninstallPrevious"
+    )
+    computer.set(entry("3.0", UninstallString=computer.uninstaller))
+    new = [entry(DisplayVersion=None)]
+    result = computer.run(install(software), [], new, codes="0,5")
+    assert "failed with exit code 5" in result.stderr
+    assert "already been removed" not in result.stderr
+    # This is no success either
+    computer.set()
+    computer.fails("App 3.2.6 is not installed. Found: nothing", install(software), new)
+
+
+@needs_powershell
+@pytest.mark.parametrize("change", [{"DisplayVersion": "2.0"}, {"DisplayName": "Rest"}])
+def test_a_product_that_moves_is_known_by_its_code(
+    computer: Computer, change: dict[str, Any]
+) -> None:
+    old = entry("3.0", Key=CODE, WindowsInstaller=1)
+    moved = {**old, "Root": MACHINE32, **change}
+    script = remove(make_software("msi", package=GIMP, version="3.2.6"))
+    computer.set(old)
+    computer.fails("It is in Windows' list again: ", script, [moved])
+    # It is no problem when it was there before, or when Windows does not list it
+    computer.set(old, moved)
+    computer.succeeds("App is removed", script, [moved])
+    computer.set(old)
+    computer.succeeds("App is removed", script, [{**moved, "DisplayName": None}])
+
+
+@needs_powershell
+@pytest.mark.parametrize("behavior", ["install", "uninstallPrevious"])
+def test_the_last_look_is_right_before_the_installer(computer: Computer, behavior: str) -> None:
+    package = replace(CHANNEL, known_codes=(CODE.lower(),))
+    software = make_software("inno", package=package, upgrade_behavior=behavior)
+    script = install(software)
+    # The last thing that takes time is to read the list for the comparison afterwards
+    line = "    $Before = @("
+    assert script.count(line) == 1
+    script = script.replace(line, f"    Set-NextState\n{line}")
+    old, new = (entry(version, Key=CODE, WindowsInstaller=1) for version in ("1.9", "1.11"))
+    removed: list[Any] = [[]] * (behavior == "uninstallPrevious")
+    computer.set(old)
+    computer.succeeds("Installed meanwhile: App 1.11", script, *removed, [new])
+    computer.set(old)
+    computer.fails("it is not certain what this is: App 1.8", script, *removed, [entry("1.8")])
+    assert set(computer.work) <= {GUID_CALL}
+
+
+@needs_powershell
+def test_the_product_of_a_command_must_belong_to_this_package(computer: Computer) -> None:
+    app = entry("3.0", Key="x", UninstallString=f"msiexec.exe /x {CODE}")
+    script = remove(make_software("exe", package=GIMP, version="3.2.6"))
+    message = "not certain that the command of App, key x, removes it and not 'App' by 'Vendor'"
+    computer.set(app)
+    for version in ("2.10.38", "", "."):
+        computer.fails(message, script, PRODUCT=f"{CODE}=App=Vendor={version}")
+    computer.succeeds("App is removed", script, [], PRODUCT=f"{CODE}=App=Vendor=3.0.0")
+    # With a rival only the product code as the key is certain, so another one is never run
+    other = CODE.replace("1}", "2}")
+    package = replace(CHANNEL, known_codes=(CODE.lower(),))
+    computer.set(entry("1.9", Key=CODE, UninstallString=f"msiexec.exe /x {other}"))
+    script = remove(make_software("exe", package=package))
+    computer.fails("not clear which product", script, PRODUCT=f"{other}=App=Vendor=1.9")
+    assert len(computer.calls) == 1
 
 
 @needs_powershell

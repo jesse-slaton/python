@@ -46,14 +46,16 @@ def is_newer(version: str, other: str) -> bool:
 def _numbers(version: str) -> str:
     """Return the numbers that a version starts with: 9.0.0-rc.2 is a 9.0.0.
 
-    There are none when more digits follow that can belong to them, as in 2,6 or 2 Update 6.
+    There are none without a digit, as in ".", and when more digits follow that can belong to
+    them, as in 2,6 or 2 Update 6.
     A pre-release, a remark in brackets, and a build after three numbers, as in 8.1.25-0, do
     not change what the version is.
     """
     text = re.sub(r"^[^0-9.]+(?=[0-9])", "", version.strip())
     if UNCLEAR.search(text):
         return ""
-    return re.sub(r"[^0-9.].*", "", text)
+    numbers = re.sub(r"[^0-9.].*", "", text)
+    return numbers if re.search("[0-9]", numbers) else ""
 
 
 @dataclass(frozen=True)

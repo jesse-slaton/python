@@ -124,6 +124,21 @@ function Get-Entry {
 
 $Unclear = __UNCLEAR__
 
+# Whether a version belongs to this package: true, false, or nothing when that is not clear
+function Test-Limit {
+    param($Software, [string]$Version)
+
+    if (-not $Software.Lowest -and -not $Software.Below) { return $true }
+    # Only the numbers count: 9.0.0-rc.2 is a 9.0.0, although it is older than that. There are
+    # none without a digit, and when more digits can belong to them, as in 2,6 or 2 Update 6.
+    $Numbers = $Version.Trim() -replace '^[^0-9.]+(?=[0-9])'
+    if ($Numbers -match $Unclear) { return }
+    $Numbers = $Numbers -replace '[^0-9.].*'
+    if ($Numbers -notmatch '[0-9]') { return }
+    return (-not $Software.Lowest -or (Compare-Version $Numbers $Software.Lowest) -ge 0) -and
+        (-not $Software.Below -or (Compare-Version $Numbers $Software.Below) -lt 0)
+}
+
 # Everything in Windows' list that can be the software, in any version. Removing the wrong
 # software is worse than removing none, so Certain is true only when all of this is:
 # - It has the name.
@@ -140,18 +155,9 @@ function Get-Listed {
         $HasName = $Entry.Name -and $Entry.Name -match $Software.NamePattern
         $HasCode = $Entry.Id -in $Software.ProductCodes -or $Entry.Id -in $Related
         if (-not $HasName -and -not $HasCode) { continue }
-        # Only the numbers count: 9.0.0-rc.2 is a 9.0.0, although it is older than that. There
-        # are none when more digits can belong to them, as in 2,6 or 2 Update 6.
-        $Numbers = $Entry.Version.Trim() -replace '^[^0-9.]+(?=[0-9])'
-        $Numbers = $(if ($Numbers -match $Unclear) { '' } else { $Numbers -replace '[^0-9.].*' })
-        $Fits = $true
-        if ($Software.Lowest -or $Software.Below) {
-            $Fits = $Numbers -and
-                (-not $Software.Lowest -or (Compare-Version $Numbers $Software.Lowest) -ge 0) -and
-                (-not $Software.Below -or (Compare-Version $Numbers $Software.Below) -lt 0)
-            # It surely is another product
-            if ($Numbers -and -not $Fits) { continue }
-        }
+        $Fits = Test-Limit $Software $Entry.Version
+        # It surely is another product
+        if ($Fits -eq $false) { continue }
         $Publisher = Get-PublisherKey $Entry.Publisher
         $HasOrigin = $HasCode -or ($Publisher -and $Publisher -in $Publishers)
         $IsKnown = -not $Software.Rivals -or $Entry.Id -in $Software.ExactCodes
@@ -326,23 +332,25 @@ function Test-Nsis {
     return $Text.Contains((-join [char[]](0xEF, 0xBE, 0xAD, 0xDE)) + 'NullsoftInst')
 }
 
-# Stop unless Windows Installer knows a product by the name and the publisher of the software.
+# Stop unless what Windows Installer knows about a product is as certain as an entry has to be.
 # Only the command of an entry says that they belong together, and a wrong one would remove
 # something else.
 function Assert-Product {
     param($Software, $Entry, [string]$Code)
 
-    $Name, $Publisher = '', ''
+    $Name, $Publisher, $Version = '', '', ''
     try {
         $Installer = New-Object -ComObject WindowsInstaller.Installer
         $Name = [string]$Installer.ProductInfo($Code, 'InstalledProductName')
         $Publisher = [string]$Installer.ProductInfo($Code, 'Publisher')
+        $Version = [string]$Installer.ProductInfo($Code, 'VersionString')
     }
     catch { Write-Warning "Windows Installer does not tell what ${Code} is: $_" }
     $Key = Get-PublisherKey $Publisher
     $Publishers = @($Software.Publishers | ForEach-Object { Get-PublisherKey $_ })
-    if ($Name -notmatch $Software.NamePattern -or -not $Key -or $Key -notin $Publishers) {
-        throw "It is not certain that the command of $($Entry.Name), key $($Entry.Id), removes it and not '$Name' by '$Publisher': $Code"
+    if ($Name -notmatch $Software.NamePattern -or -not $Key -or $Key -notin $Publishers -or
+        -not (Test-Limit $Software $Version)) {
+        throw "It is not certain that the command of $($Entry.Name), key $($Entry.Id), removes it and not '$Name' by '$Publisher', version '$Version': $Code"
     }
 }
 
@@ -412,8 +420,13 @@ function Remove-Installed {
     param($Software, $Installed)
 
     $Everywhere = Get-Everywhere $Software
-    $Others = @(Get-Listed $Everywhere | Where-Object { $_.Path -notin $Installed.Path } |
-            ForEach-Object { Get-EntryText $_ })
+    $Codes = @(@($Installed.Id) -match '^\{[0-9A-Fa-f-]{36}\}$')
+    # What can be left: also a product by its code, whatever its name and version are now
+    $Find = {
+        Get-Listed $Everywhere | Where-Object { $_.HasOrigin -or $_.HasCode }
+        Get-Entry $Everywhere.Types | Where-Object { $_.Name -and $_.Id -in $Codes }
+    }
+    $Others = @(& $Find | ForEach-Object { Get-EntryText $_ })
     foreach ($Entry in $Installed) {
         $Gone = { Test-Gone $Software $Entry }
         # The removal of one entry can take others with it
@@ -444,8 +457,8 @@ function Remove-Installed {
     # The removal of one entry can bring back another, and an uninstaller can move its entry,
     # also to the other part of the list or over another entry
     $Left = @($Installed | Where-Object { -not (Test-Gone $Software $_) })
-    $Left += @(Get-Listed $Everywhere | Where-Object {
-            ($_.HasOrigin -or $_.HasCode) -and $_.Path -notin $Installed.Path -and (Get-EntryText $_) -notin $Others })
+    $Left += @(& $Find | Where-Object { $_.Path -notin $Installed.Path -and (Get-EntryText $_) -notin $Others } |
+            Sort-Object -Property Path -Unique)
     if ($Left) { throw "It is in Windows' list again: $(Format-Entry $Left)" }
 }
 """
@@ -488,7 +501,8 @@ function Get-Current {
 function Test-Missing {
     param($Software, $Old)
 
-    if (Get-Current $Software) { return $false }
+    # Also one that is not certain, such as a new version whose number is not there yet
+    if ((Get-Installed $Software) -or @(Get-Similar $Software).HasOrigin -contains $true) { return $false }
     return @($Old | Where-Object { -not (Test-Gone $Software $_) }).Count -eq 0
 }
 
@@ -531,11 +545,6 @@ function Install-Software {
             throw "The older version must be removed first, and it is not certain that this is one: $(Format-Similar $Software)"
         }
         Remove-Installed $Software $Installed
-        if (Test-UpToDate $Software) {
-            Write-Host "Installed meanwhile: $(Format-Entry @(Get-Installed $Software))"
-            return
-        }
-        Assert-NoRival $Software
         # Nothing is left to upgrade
         $Installed = @()
         # That can take a while, so check the file again right before it runs
@@ -543,14 +552,21 @@ function Install-Software {
     }
     $Arguments = $Software.Arguments
     if ($Installed) { $Arguments = "$Arguments $($Software.UpgradeArguments)".Trim() }
-
-    $Before = @(Get-Entry @($Roots.Keys) | ForEach-Object { "$($_.Path)|$($_.Name)|$($_.Version)" })
     $InstallerLog = [IO.Path]::ChangeExtension($LogPath, "$($Software.File).log")
     $Arguments = $Arguments.Replace('<LOGPATH>', $InstallerLog)
     if ($Software.IsMsi) {
         $Arguments = "/i `"$Path`" $Arguments"
         $Path = 'msiexec.exe'
     }
+
+    $Before = @(Get-Entry @($Roots.Keys) | ForEach-Object { "$($_.Path)|$($_.Name)|$($_.Version)" })
+
+    # The last look, right before the installer runs
+    if (Test-UpToDate $Software) {
+        Write-Host "Installed meanwhile: $(Format-Entry @(Get-Installed $Software))"
+        return
+    }
+    Assert-NoRival $Software
     $Code = Invoke-Program $Path $Arguments
     Assert-ExitCode $Code $Software.Codes $Software.SuccessCodes 'The installer'
 
