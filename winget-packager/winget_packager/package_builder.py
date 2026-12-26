@@ -1,10 +1,14 @@
-"""Downloads the installer of a package, and finds out how Windows will list its software."""
+"""Builds the package: its installer, and what Tanium Deploy must know about it."""
 
 import hashlib
+import math
 import re
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
 from pathlib import Path
+
+from tanium_common.metadata import TaniumDeployMetadata
+from tanium_common.powershell import script_command
 
 from .installer_files import MsixPackage, file_extension, inspect
 from .manifest import MSI_TYPES, VERSION, Installer, Package
@@ -12,6 +16,21 @@ from .matching import has_unusual_remark, is_known, names_series
 from .msi import MsiProduct
 from .script_generator import Software, describe_limits
 from .versions import Rival
+
+_WINDOWS = r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion"
+_ALL_USERS_APPS = (
+    r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Appx\AppxAllUserStore\Applications"
+)
+# Seconds. Manifests say nothing about time or memory, so these are starting points.
+_TIMEOUT = 60 * 60
+_MEMORY_MB = 512
+# Which computers can always run an installer, in Tanium's names
+_COMPUTERS = {
+    "x86": ("x86", "x64", "ARM64"),
+    "neutral": ("x86", "x64", "ARM64"),
+    "x64": ("x64",),
+    "arm64": ("ARM64",),
+}
 
 
 @dataclass(frozen=True)
@@ -23,6 +42,16 @@ class Target:
     os_edition_id: str | None = None
     os_product_name: str | None = None
     os_build: str | None = None
+
+
+@dataclass(frozen=True)
+class Rules:
+    """Suggested applicability rules, in the words of Tanium's documentation."""
+
+    name_pattern: str
+    requirements: str
+    update_detection: str
+    verification: str
 
 
 @dataclass(frozen=True)
@@ -164,3 +193,106 @@ def _find_warnings(software: Software, target: Target) -> Iterator[str]:
             "The manifest does not say that this installer works for one user. Make sure that it"
             " needs no administrator rights and installs into the profile of the user"
         )
+
+
+def generate_rules(item: Item, target: Target) -> Rules:
+    """Generate rules that find the software by its name in Windows' list."""
+    software, msix = item.software, item.msix
+    pattern, version = software.name_pattern, software.version
+    if msix:
+        # Tanium does not say which of its names an MSIX package has
+        names = (re.escape(name).replace(r"\ ", " ") for name in (msix.name, software.package.name))
+        pattern, version = f"^(?:{'|'.join(names)})$".replace('"', "."), msix.app_version
+    types = " or ".join(f'"{name}"' for name in software.types(target.user))
+    which = f'where Name matches regex "{pattern}" and Type is {types}'
+
+    def compare(operator: str, text: str) -> str:
+        return f'Installed Application Version is {operator} "{text}" {which}'
+
+    limits = software.limits
+    missing = [f'Installed Application Name does not match regex "{pattern}" where Type is {types}']
+    update = [compare("less than", version)]
+    verified = [compare("greater than or equal to", version)]
+    # Another product with this name does not stop an installation. When the name has the
+    # series there is none, and the hidden parts of .NET have versions such as 64.136.
+    is_shared = not names_series(software.package, software.installer.display_name)
+    if limits.lowest:
+        missing += [compare("less than", limits.lowest)] * is_shared
+        update.append(compare("greater than or equal to", limits.lowest))
+    if limits.below:
+        missing += [compare("greater than or equal to", limits.below)] * is_shared
+        verified.append(compare("less than", limits.below))
+    requirements = f"({' OR '.join(missing)})" if len(missing) > 1 else missing[0]
+    build = target.os_build or software.installer.minimum_build
+    conditions = (
+        ("CurrentBuild", "is greater than or equal to", build),
+        ("EditionID", "is equal to", target.os_edition_id),
+        ("ProductName", "is equal to", target.os_product_name),
+    )
+    conditions_met = [
+        rf'Registry Data "{_WINDOWS}\{name}" {operator} "{value}"'
+        for name, operator, value in conditions
+        if value
+    ]
+    verification = " AND ".join(verified)
+    if msix and not target.user:
+        # An app that is there for all users, but that nobody has used yet
+        verification += rf' OR Registry Path "{_ALL_USERS_APPS}\{msix.full_name}" exists'
+    return Rules(
+        name_pattern=pattern,
+        requirements=" AND ".join([requirements, *conditions_met]),
+        # Tanium applies the installation requirements only to installations
+        update_detection=" AND ".join([*update, *conditions_met]),
+        verification=verification,
+    )
+
+
+def generate_metadata(
+    item: Item, target: Target, size: int, icon: str | None = None
+) -> TaniumDeployMetadata:
+    """Generate suggested settings for Tanium Deploy.
+
+    Args:
+        item: The package and its installer
+        target: The computers that the package is for
+        size: Size of all files in the package, in bytes
+        icon: Name of the icon file
+    """
+    package, installer, rules = item.package, item.software.installer, generate_rules(item, target)
+    script = safe_name(package.id)
+    can_update = installer.upgrade_behavior != "deny"
+    excluded = [name.lower() for name in installer.unsupported_architectures]
+    computers = [
+        name
+        for name in ("x86", "x64", "ARM64")
+        # Windows for ARM runs x64 programs too, but only the operator knows if this one works
+        if name.lower() == target.architecture
+        or (name in _COMPUTERS[installer.architecture] and name.lower() not in excluded)
+    ]
+    return TaniumDeployMetadata(
+        vendor=package.publisher,
+        product_name=package.name,
+        product_version=package.version,
+        architecture=", ".join(computers),
+        # What Tanium advises
+        disk_space_mb=math.ceil(size * 3 / 1024**2),
+        memory_mb=_MEMORY_MB,
+        install_command=script_command(f"Install-{script}.ps1"),
+        install_timeout=_TIMEOUT,
+        install_success_codes=[0],
+        update_command=script_command(f"Update-{script}.ps1") if can_update else None,
+        update_timeout=_TIMEOUT,
+        update_success_codes=[0],
+        remove_command=script_command(f"Remove-{script}.ps1"),
+        remove_timeout=_TIMEOUT,
+        remove_success_codes=[0],
+        timeout_unit="seconds",
+        os_edition_id=target.os_edition_id,
+        os_product_name=target.os_product_name,
+        os_build=target.os_build or str(installer.minimum_build or "") or None,
+        self_service_name=package.name,
+        self_service_icon=icon,
+        install_requirements=rules.requirements,
+        update_detection=rules.update_detection if can_update else None,
+        install_verification=rules.verification,
+    )

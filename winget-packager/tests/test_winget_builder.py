@@ -1,4 +1,4 @@
-"""Tests for the installer of a package, and for what Windows will show of it."""
+"""Tests for the installer, the rules and the metadata of a package."""
 
 import re
 from dataclasses import replace
@@ -16,16 +16,19 @@ from winget_packager.package_builder import (
     Item,
     Target,
     fetch_item,
+    generate_metadata,
     safe_name,
 )
 from winget_packager.versions import Rival
 
 MACHINE, USER = Target(), Target(user=True)
 MSIX = MsixPackage("V.App", "3001.1.0.0", "1.1.0.0", "V.App_3001.1.0.0_neutral_~_id", False)
+NAME = r"^App(?:"
 CODE = "{AAAAAAAA-0000-0000-0000-000000000001}"
 # Other packages whose software has the same name
 OLDER, NEWER = Rival("V.App.0", ("0.9",)), Rival("V.App.3", ("3.0", "3.4"))
 BETA = Rival("V.App.Beta", ("1.11",))
+BUILD = r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion"
 
 
 def make_package(name: str = "App", version: str = "1.10") -> Package:
@@ -104,6 +107,19 @@ def test_a_framework_is_refused(tmp_path: Path, details: mock.Mock) -> None:
     details.return_value = framework
     with pytest.raises(ValueError, match=r"V\.App is a part of other apps"):
         make_item(tmp_path, kind="msix")
+
+
+def test_metadata(tmp_path: Path) -> None:
+    metadata = generate_metadata(make_item(tmp_path), MACHINE, 10 * 1024**2, "icon.ico").to_dict()
+    assert (metadata["vendor"], metadata["productName"]) == ("Vendor", "App")
+    assert metadata["productVersion"] == "1.10"
+    assert (metadata["diskSpaceMB"], metadata["memoryMB"]) == (30, 512)
+    assert metadata["selfService"] == {"name": "App", "icon": "icon.ico"}
+    assert metadata["timeoutUnit"] == "seconds"
+    for name in ("install", "update", "remove"):
+        operation = metadata[f"{name}Operation"]
+        assert operation["command"].endswith(f'-File ".\\{name.title()}-V.App.ps1"')
+        assert (operation["timeout"], operation["successCodes"]) == (3600, [0])
 
 
 def test_an_msi_file_knows_better_than_its_manifest(tmp_path: Path, details: mock.Mock) -> None:
@@ -200,6 +216,85 @@ def test_a_target_that_is_too_old_is_refused(tmp_path: Path) -> None:
     make_item(tmp_path, Target(os_build="19041"), minimum_build=19041)
 
 
+@pytest.mark.parametrize(
+    ("installer", "excluded", "computers"),
+    [
+        ("x64", (), "x64"),
+        ("arm64", (), "ARM64"),
+        ("x86", (), "x86, x64, ARM64"),
+        ("neutral", ("arm64",), "x86, x64"),
+    ],
+)
+def test_the_architecture_is_that_of_the_computer(
+    tmp_path: Path, installer: str, excluded: tuple[str, ...], computers: str
+) -> None:
+    item = make_item(tmp_path, architecture=installer, unsupported_architectures=excluded)
+    target = Target("arm64" if installer == "arm64" else "x64")
+    assert generate_metadata(item, target, 1).architecture == computers
+
+
+def test_the_target_is_always_one_of_the_computers(tmp_path: Path) -> None:
+    for installer, computers in (("x64", "x64, ARM64"), ("x86", "x86, x64, ARM64")):
+        item = make_item(tmp_path, Target("arm64"), architecture=installer)
+        assert generate_metadata(item, Target("arm64"), 1).architecture == computers
+
+
+@pytest.mark.parametrize(
+    ("target", "kind", "types"),
+    [
+        (MACHINE, "wix", '"64-bit HKLM"'),
+        (MACHINE, "inno", '"64-bit HKLM" or "32-bit HKLM"'),
+        (USER, "inno", '"Active User"'),
+    ],
+)
+def test_rules(tmp_path: Path, target: Target, kind: str, types: str) -> None:
+    metadata = generate_metadata(make_item(tmp_path, target, kind), target, 1).to_dict()
+    requirements, update, verification = (
+        metadata[name] for name in ("requirements", "updateDetection", "installVerification")
+    )
+    assert requirements.startswith(f'Installed Application Name does not match regex "{NAME}')
+    assert requirements.endswith(f'" where Type is {types}')
+    assert update.startswith(
+        f'Installed Application Version is less than "1.10" where Name matches regex "{NAME}'
+    )
+    assert verification.startswith(
+        'Installed Application Version is greater than or equal to "1.10" where Name matches'
+    )
+    assert update.endswith(f'" and Type is {types}')
+    assert verification.endswith(f'" and Type is {types}')
+
+
+def test_the_rules_have_the_limits_of_the_versions(tmp_path: Path) -> None:
+    package = replace(make_package(), versions=("1.10",), rivals=(OLDER, NEWER))
+    item = make_item(tmp_path, kind="wix", package=package)
+    metadata = generate_metadata(item, Target(os_build="22631"), 1)
+    which = f'where Name matches regex "{item.software.name_pattern}" and Type is "64-bit HKLM"'
+    version = "Installed Application Version is"
+    os_build = rf'Registry Data "{BUILD}\CurrentBuild" is greater than or equal to "22631"'
+    assert metadata.install_requirements == (
+        f'(Installed Application Name does not match regex "{item.software.name_pattern}" where'
+        f' Type is "64-bit HKLM" OR {version} less than "1" {which}'
+        f' OR {version} greater than or equal to "3" {which}) AND {os_build}'
+    )
+    assert metadata.update_detection == (
+        f'{version} less than "1.10" {which} AND {version} greater than or equal to "1" {which}'
+        f" AND {os_build}"
+    )
+    assert metadata.install_verification == (
+        f'{version} greater than or equal to "1.10" {which} AND {version} less than "3" {which}'
+    )
+
+
+def test_a_name_with_the_series_needs_no_version_to_be_missing(tmp_path: Path) -> None:
+    """Hidden parts of .NET have the name of the runtime and versions such as 64.136."""
+    package = replace(make_package(version="8.0.34"), id="V.App.8")
+    item = make_item(tmp_path, kind="burn", package=package, display_name="App - 8.0.34 (x64)")
+    metadata = generate_metadata(item, MACHINE, 1)
+    assert "Version" not in str(metadata.install_requirements)
+    assert 'Version is less than "9"' in str(metadata.install_verification)
+    assert 'Version is greater than or equal to "8"' in str(metadata.update_detection)
+
+
 @pytest.mark.parametrize("version", ['1.0" OR "', "\u0661"])
 def test_a_version_cannot_change_a_rule(tmp_path: Path, version: str) -> None:
     with pytest.raises(ValueError, match="unexpected version in Windows' list"):
@@ -209,6 +304,54 @@ def test_a_version_cannot_change_a_rule(tmp_path: Path, version: str) -> None:
 def test_a_series_that_nothing_shows_is_refused(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match=r"V\.App\.7 is for the series 7, but Windows lists it"):
         make_item(tmp_path, package=replace(make_package(), id="V.App.7"))
+
+
+def test_an_installer_that_cannot_update(tmp_path: Path) -> None:
+    metadata = generate_metadata(make_item(tmp_path, upgrade_behavior="deny"), MACHINE, 1).to_dict()
+    assert "updateOperation" not in metadata
+    assert metadata["updateDetection"] is None
+
+
+def test_windows_requirements(tmp_path: Path) -> None:
+    item = make_item(tmp_path, minimum_build=19041)
+    metadata = generate_metadata(item, MACHINE, 1).to_dict()
+    lowest = rf'Registry Data "{BUILD}\CurrentBuild" is greater than or equal to'
+    assert metadata["requirements"].endswith(f' AND {lowest} "19041"')
+    assert metadata["osRequirements"]["build"] == "19041"
+
+    target = Target(os_edition_id="Enterprise", os_product_name="Windows 10 Pro", os_build="22631")
+    metadata = generate_metadata(item, target, 1).to_dict()
+    # Tanium applies the installation requirements only to installations
+    conditions = metadata["requirements"].split(" AND ")[1:]
+    assert len(conditions) == 3
+    assert metadata["updateDetection"].endswith(" AND ".join(["", *conditions]))
+    assert "Registry" not in metadata["installVerification"]
+    assert metadata["osRequirements"] == {
+        "editionId": "Enterprise",
+        "productName": "Windows 10 Pro",
+        "build": "22631",
+    }
+    assert metadata["requirements"].endswith(
+        rf' AND {lowest} "22631" AND Registry Data "{BUILD}\EditionID" is equal to "Enterprise"'
+        rf' AND Registry Data "{BUILD}\ProductName" is equal to "Windows 10 Pro"'
+    )
+    assert generate_metadata(make_item(tmp_path), MACHINE, 1).os_build is None
+
+
+def test_rules_for_an_msix_package(tmp_path: Path, details: mock.Mock) -> None:
+    details.return_value = MSIX
+    package = make_package('App "X"')
+    metadata = generate_metadata(make_item(tmp_path, kind="msix", package=package), MACHINE, 1)
+    which = r'where Name matches regex "^(?:V\.App|App .X.)$" and Type is "MSIX/APPX"'
+    installed = "Installed Application Version is"
+    assert metadata.update_detection == f'{installed} less than "1.1.0.0" {which}'
+    path = r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Appx\AppxAllUserStore\Applications"
+    assert metadata.install_verification == (
+        f'{installed} greater than or equal to "1.1.0.0" {which}'
+        rf' OR Registry Path "{path}\V.App_3001.1.0.0_neutral_~_id" exists'
+    )
+    metadata = generate_metadata(make_item(tmp_path, USER, "msix"), USER, 1)
+    assert "Registry Path" not in str(metadata.install_verification)
 
 
 def test_an_unknown_name_leaves_only_the_code_of_the_file(
