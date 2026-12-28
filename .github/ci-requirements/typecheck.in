@@ -4,7 +4,7 @@
 # Keep both files in one commit; never edit the .lock by hand.
 # Typecheck job: mypy, stubs, both projects' runtime requirements, and nox
 # (noxfile.py is type-checked; -r keeps its pin in one place).
-mypy==2.4.1
+mypy==2.5.0
 types-requests==2.33.0.20261030
 -r nox.in
 types-PyYAML==6.0.12.20261206
