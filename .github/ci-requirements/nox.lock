@@ -24,9 +24,9 @@ distlib==0.4.5 \
     --hash=sha256:0e40821787eb8831fad1a5a240bc1492f4b206dac47b2f6307576109a6539020 \
     --hash=sha256:5ecb9de421959c555a9c322614685c4584c5875030047663ae54042ffca80a61
     # via virtualenv
-filelock==4.5.0 \
-    --hash=sha256:1b2ac1aef79147ee7493314a3e2699cf5d84987f18880b3fd6454fbd16c65a7b \
-    --hash=sha256:a8ddb01559ffd4c9c946fca85ab44e6f02510d6274b95a6a6c465644b953fa36
+filelock==4.7.0 \
+    --hash=sha256:4683ff145006a0a568ae9ebcacedab5b7c36974ff1852beb8d24eb543b68769b \
+    --hash=sha256:e8bd243a446fc6d5b72beaf66ea9c8fe861b9c9282cd22866c41e9899182c076
     # via
     #   python-discovery
     #   virtualenv
@@ -45,19 +45,19 @@ packaging==26.4 \
     #   dependency-groups
     #   nox
     #   virtualenv
-platformdirs==4.14.10 \
-    --hash=sha256:07e98f10d92bf06a67da3ed7c0ddaf972b44d2325294e42e63bf7ac56eb98207 \
-    --hash=sha256:4c3da89ceb5c706064290a7c1e38bda618f8efeeecb10b738312a35ed6d9e2f0
+platformdirs==4.16.0 \
+    --hash=sha256:95b650a05a7ff99a7b1dc618e19ae3fd4711431d0bd42fef3ece7d4014b6a2ef \
+    --hash=sha256:b1e850499b77dd0c1d949a34c72f54efa964c59e66eb94bcc9ea05ceeb33dc18
     # via
     #   nox
     #   virtualenv
-python-discovery==1.9.11 \
-    --hash=sha256:08c3b3f48ddd712f537bd7b85998529fadcc258102aaa859f2f9fcc8ee3d479e \
-    --hash=sha256:d6807cc4100f1479bf06e0758bccd07e51781da9562cae90ab24252516f0fc66
+python-discovery==1.9.15 \
+    --hash=sha256:00d778df9a6305af0e7dbbe86a5c383f9e6e7480e847b4d7fa0b7675f4c4a63f \
+    --hash=sha256:8d15f34d9132be6d6c9aa3293f46a793341172c5f12aeefd591daa3adcc61d12
     # via
     #   nox
     #   virtualenv
-virtualenv==21.17.3 \
-    --hash=sha256:a914ca41ce500372d067a82ca456f50f337b69052ea92ce6e6fbf960d7a4f67f \
-    --hash=sha256:f5b1a2beba2fcb0c0c2a2eed7ba25af330f213d67b31eb6ffca64a3151fe7997
+virtualenv==21.19.0 \
+    --hash=sha256:123b198e16bd4700b02c01513d1c3c4e97fb0efb19cdb76c434bb1a3585e9d05 \
+    --hash=sha256:184ab6a8b4653ad148ab9bedab2c8b5c79c83736b3a7ece1d5c629780cccbb5b
     # via nox
